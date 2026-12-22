@@ -1,5 +1,6 @@
-#include "../../clib/clib_vector.h"
 // this file checks administrator requests for passwords, bans, groups, icons, identities and logs
+
+#include "../../clib/clib_vector.h"
 #include "client_msg.h"
 #include "../../core/permissions.h"
 #include "../../core/audio_channel.h"
@@ -17,103 +18,17 @@
 #include "../../../third-party/eteran-cvector/cvector.h"
 #include "../../../third-party/zhicheng/base64.h"
 
-// declarations
+// static function declarations
+static void _client_msg_administration_internal__refresh_guest_membership(client_t *client);
 static boole _client_msg_administration_internal__is_admin_password_message_valid(cJSON *json_root);
 static boole _client_msg_administration_internal__is_add_group_to_client_valid(cJSON *json_root);
 static boole _client_msg_administration_internal__is_remove_group_from_client_valid(cJSON *json_root);
 static boole _client_msg_administration_internal__is_process_server_settings_icon_upload_message_valid(cJSON *json_root);
 static boole _client_msg_administration_internal__is_process_server_settings_add_new_group_message_valid(cJSON *json_root);
 static boole _client_msg_administration_internal__is_kick_ban_request_valid(cJSON *json_root);
-static void _client_msg_administration_internal__refresh_guest_membership(client_t *client);
 
 /**
- * @brief updates Guest membership and tells connected clients when it changes
- *
- * @param client -> client being updated with the clients and groups locks held
- */
-static void _client_msg_administration_internal__refresh_guest_membership(client_t *client)
-{
-    uint64 i = 0;
-    boole had_guest = FALSE;
-    boole has_guest = FALSE;
-
-    // check old Guest membership
-    for (i = 0; i < cvector_size(client->group_ids); i++)
-    {
-        if ((uint64)client->group_ids[i] == g_guest_group_id)
-        {
-            had_guest = TRUE;
-        }
-    }
-
-    // update Guest membership
-    permissions__refresh_guest_membership(client);
-
-    // check new Guest membership
-    for (i = 0; i < cvector_size(client->group_ids); i++)
-    {
-        if ((uint64)client->group_ids[i] == g_guest_group_id)
-        {
-            has_guest = TRUE;
-        }
-    }
-
-    // send the membership change
-    if (had_guest == FALSE && has_guest == TRUE)
-    {
-        server_msg__administration__send_add_group_to_client_event_to_all_clients(client, g_guest_group_id);
-    }
-    else if (had_guest == TRUE && has_guest == FALSE)
-    {
-        server_msg__administration__send_remove_group_from_client_event_to_all_clients(client, g_guest_group_id);
-    }
-}
-
-/**
- * @brief checks that an admin-password request contains a nonempty password within the size limit
- *
- * @param cJSON* json_root -> parsed client request
- *
- * @return boole -> TRUE when the password field is valid; this does not check the password itself
- */
-static boole _client_msg_administration_internal__is_admin_password_message_valid(cJSON *json_root)
-{
-    cJSON *json_admin_password = NULL_POINTER;
-    cJSON *json_message_object = NULL_POINTER;
-    int64 password_length = 0;
-
-    // read the message object
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-
-    // check password is text
-    json_admin_password = cJSON_GetObjectItemCaseSensitive(json_message_object, "value");
-    if (cJSON_IsString(json_admin_password) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_admin_password_message_valid cJSON_IsString(json_admin_password) \n");
-        return FALSE;
-    }
-
-    // refuse missing text
-    if (json_admin_password->valuestring == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_admin_password_message_valid json_admin_password->valuestring == NULL_POINTER \n");
-        return FALSE;
-    }
-
-    // check the password length
-    password_length = clib__utf8_string_length_check_max_length(json_admin_password->valuestring, ADMIN_PASSWORD_MAX_LENGTH);
-    if (password_length == -1 || password_length == 0)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_admin_password_message_valid json_admin_password length is wrong \n");
-        return FALSE;
-    }
-
-    return TRUE;
-}
-
-/**
- * @brief processes an admin-password message, granting the client admin rights if the password
- *        matches
+ * @brief checks the administrator password before granting access
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 sender_client_id -> id of the client that sent the request
@@ -159,14 +74,15 @@ void client_msg__administration__process_admin_password_message(cJSON *json_root
         goto label_client_msg__process_admin_password_message_end;
     }
 
-    // compare the password
+    // reject disabled password login
     json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
     admin_password = cJSON_GetObjectItemCaseSensitive(json_message_object, "value");
 
-    if (util__password_matches(admin_password->valuestring, g_server_settings.admin_password) == FALSE)
+    if (!g_server_settings.is_admin_password_login_enabled || !util__password_matches(admin_password->valuestring, g_server_settings.admin_password))
     {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", sender_client_id, "admin password is not correct \n");
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", sender_client_id, "admin password login rejected \n");
         server_logs__admin_password_failed(client->username, client->ip_address);
+        server_msg__administration__send_access_denied_to_single_client(client, "Incorrect administrator password.");
         goto label_client_msg__process_admin_password_message_end;
     }
 
@@ -218,13 +134,12 @@ void client_msg__administration__process_admin_password_message(cJSON *json_root
             server_msg__profile__send_client_country_code_changed_to_all_clients(client);
         }
 
-        // tie this identity to its groups in ram right away, so a reconnect restores admin within this
-        // server run even before any disk save. persistence to disk still needs a settings save
+        // restore membership immediately on reconnect and persist it at the next save
         _client_msg_administration_internal__refresh_guest_membership(client);
         identity_store__sync_client_identity_in_store(client);
         clib__unlock(&g_groups_global_rwlock_guard);
 
-        // the setup admin password was typed in cleartext; on the first admin login, ask for a one-time change
+        // ask the first administrator to replace the setup password
         if (g_server_settings.is_admin_password_initial == TRUE)
         {
             server_msg__administration__send_force_admin_password_change_to_single_client(client);
@@ -244,8 +159,7 @@ label_client_msg__process_admin_password_message_end:
 }
 
 /**
- * @brief processes a change-admin-password request from an authenticated admin: hashes and stores
- *        the new password
+ * @brief changes the administrator password
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 sender_client_id -> id of the client that sent the request
@@ -279,19 +193,22 @@ void client_msg__administration__process_change_admin_password_message(cJSON *js
         return;
     }
 
-    // check sender is admin
+    // check password access
     client = &g_clients_array[sender_client_id];
-
-    if (client->is_admin == FALSE)
+    if (!g_server_settings.is_admin_password_login_enabled || !permissions__is_allowed(client, PERMISSION_CHANGE_ADMIN_PASSWORD))
     {
         server_msg__administration__send_access_denied_to_single_client(client, NULL_POINTER);
-        DBG_CLIENT_MESSAGE log_info("%s", "client_msg__administration__process_change_admin_password_message sender is not an admin \n");
         goto label_client_msg__process_change_admin_password_message_end;
     }
 
-    // read the new password
+    // validate the replacement
     json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
     new_password = cJSON_GetObjectItemCaseSensitive(json_message_object, "value");
+    if (!util__is_valid_new_admin_password(new_password->valuestring))
+    {
+        server_msg__moderation__send_result(client, "Use at least 10 characters and at most 50 UTF-8 bytes.", FALSE);
+        goto label_client_msg__process_change_admin_password_message_end;
+    }
 
     // replace the password hash
     util__hash_password_to_base64(new_password->valuestring, replacement_password, sizeof(replacement_password));
@@ -328,57 +245,6 @@ label_client_msg__process_change_admin_password_message_end:
     clib__null_memory(previous_password, sizeof(previous_password));
     clib__null_memory(replacement_password, sizeof(replacement_password));
     clib__unlock(&g_clients_global_rwlock_guard);
-}
-
-/**
- * @brief validates an add-group-to-client request: client id and group id are present and within
- *        range
- *
- * @param cJSON* json_root -> the parsed client request
- *
- * @return boole
- */
-static boole _client_msg_administration_internal__is_add_group_to_client_valid(cJSON *json_root)
-{
-    cJSON *json_client_id = NULL_POINTER;
-    cJSON *json_group_id = NULL_POINTER;
-    cJSON *json_message_object = NULL_POINTER;
-
-    // read the message object
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-
-    // check the client id
-    json_client_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "client_id");
-
-    if (cJSON_IsNumber(json_client_id) == FALSE || json_client_id->valuedouble != (double)json_client_id->valueint)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_add_group_to_client_valid cJSON_IsNumber(client_id) \n");
-        return FALSE;
-    }
-
-    // check client id range
-    if (json_client_id->valueint < 0 || json_client_id->valueint >= g_server_settings.max_client_count)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %d %s", "_client_msg_administration_internal__is_add_group_to_client_valid json_client_id->valueint is not valid ", json_client_id->valueint, "\n");
-        return FALSE;
-    }
-
-    // check the group id
-    json_group_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "group_id");
-    if (cJSON_IsNumber(json_group_id) == FALSE || json_group_id->valuedouble != (double)json_group_id->valueint)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_add_group_to_client_valid cJSON_IsNumber(group_id) \n");
-        return FALSE;
-    }
-
-    // check group id range
-    if (json_group_id->valueint < 0 || json_group_id->valueint >= MAX_GROUPS)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %d %s", "_client_msg_administration_internal__is_add_group_to_client_valid json_group_id->valueint is not valid ", json_group_id->valueint, "\n");
-        return FALSE;
-    }
-
-    return TRUE;
 }
 
 /**
@@ -427,8 +293,7 @@ void client_msg__administration__process_add_group_to_client_message(cJSON *json
     // lock the groups
     clib__read_lock(&g_groups_global_rwlock_guard);
 
-    // check if the client that sent the message is valid: connected and existing
-    // this was checked before but not within write lock like here
+    // recheck the sender under the write lock
     client = &g_clients_array[sender_client_id];
 
     if (client->is_authenticated == FALSE || client->is_existing == FALSE)
@@ -510,14 +375,12 @@ void client_msg__administration__process_add_group_to_client_message(cJSON *json
         server_msg__profile__send_client_country_code_changed_to_all_clients(client_to_add_group_to);
     }
 
-    // mirror the change into the ram identity store immediately, so the group survives a reconnect
-    // within this server run without needing an admin disk save
+    // keep group membership across reconnects before the next save
     identity_store__sync_client_identity_in_store(client_to_add_group_to);
 
     // log the added group
-    server_logs__group_added(json_group_id->valueint, client_to_add_group_to->username, client->username);
+    server_logs__group_membership_changed(json_group_id->valueint, client_to_add_group_to, NULL_POINTER, client, TRUE);
 
-    // send admin status to other clients possibly, or not, do they have to know you are an admin
 label_client_msg__process_add_group_to_client_message_end:
     // unlock the groups
     clib__unlock(&g_groups_global_rwlock_guard);
@@ -536,56 +399,6 @@ label_client_msg__process_add_group_to_client_message_end:
 
     // unlock the clients
     clib__unlock(&g_clients_global_rwlock_guard);
-}
-
-/**
- * @brief validates a remove-group-from-client request: client id and group id are present and
- *        within range
- *
- * @param cJSON* json_root -> the parsed client request
- *
- * @return boole
- */
-static boole _client_msg_administration_internal__is_remove_group_from_client_valid(cJSON *json_root)
-{
-    cJSON *json_client_id = NULL_POINTER;
-    cJSON *json_group_id = NULL_POINTER;
-    cJSON *json_message_object = NULL_POINTER;
-
-    // read the message object
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-
-    // check the client id
-    json_client_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "client_id");
-    if (cJSON_IsNumber(json_client_id) == FALSE || json_client_id->valuedouble != (double)json_client_id->valueint)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_remove_group_from_client_valid cJSON_IsNumber(client_id) \n");
-        return FALSE;
-    }
-
-    // check client id range
-    if (json_client_id->valueint < 0 || json_client_id->valueint >= g_server_settings.max_client_count)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %d %s", "_client_msg_administration_internal__is_remove_group_from_client_valid json_client_id->valueint is not valid ", json_client_id->valueint, "\n");
-        return FALSE;
-    }
-
-    // check the group id
-    json_group_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "group_id");
-    if (cJSON_IsNumber(json_group_id) == FALSE || json_group_id->valuedouble != (double)json_group_id->valueint)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_remove_group_from_client_valid cJSON_IsNumber(group_id) \n");
-        return FALSE;
-    }
-
-    // check group id range
-    if (json_group_id->valueint < 0 || json_group_id->valueint >= MAX_GROUPS)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %d %s", "_client_msg_administration_internal__is_remove_group_from_client_valid json_group_id->valueint is not valid ", json_group_id->valueint, "\n");
-        return FALSE;
-    }
-
-    return TRUE;
 }
 
 /**
@@ -635,8 +448,7 @@ void client_msg__administration__process_remove_group_from_client_message(cJSON 
     // lock the groups
     clib__read_lock(&g_groups_global_rwlock_guard);
 
-    // check if the client that sent the message is valid: connected and existing
-    // this was checked before but not within write lock like here
+    // recheck the sender under the write lock
     client = &g_clients_array[sender_client_id];
 
     if (client->is_authenticated == FALSE || client->is_existing == FALSE)
@@ -714,15 +526,15 @@ void client_msg__administration__process_remove_group_from_client_message(cJSON 
         _client_msg_administration_internal__refresh_guest_membership(client_to_remove_group_id_from);
         powers_changed = TRUE;
 
-        // the client's flag was withheld as an admin's; the rows showing the client get the real code back
+        // refresh the country flag after removing administrator rights
         if (json_group_id->valueint == ADMIN_GROUP_ID && g_server_settings.is_admin_country_flag_hidden == TRUE)
         {
             server_msg__profile__send_client_country_code_changed_to_all_clients(client_to_remove_group_id_from);
         }
 
-        // mirror the removal into the ram identity store immediately (drops the identity entirely
-        // if it now wears no groups), so a reconnect does not resurrect a group that was just removed
+        // update the saved identity so a reconnect cannot restore the removed group
         identity_store__sync_client_identity_in_store(client_to_remove_group_id_from);
+        server_logs__group_membership_changed(json_group_id->valueint, client_to_remove_group_id_from, NULL_POINTER, client, FALSE);
     }
 
 label_client_msg__process_remove_group_from_client_message_end:
@@ -743,45 +555,6 @@ label_client_msg__process_remove_group_from_client_message_end:
 
     // unlock the clients
     clib__unlock(&g_clients_global_rwlock_guard);
-}
-
-/**
- * @brief validates a server-settings icon upload: the base64 icon string is present and within size
- *        limits
- *
- * @param cJSON* json_root -> the parsed client request
- *
- * @return boole
- */
-static boole _client_msg_administration_internal__is_process_server_settings_icon_upload_message_valid(cJSON *json_root)
-{
-    cJSON *json_message_object = NULL_POINTER;
-    cJSON *base64_icon_value = NULL_POINTER;
-    uint64 base64_icon_length = 0;
-    uint64 max_base64_length = 0;
-
-    // check icon is text
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    base64_icon_value = cJSON_GetObjectItemCaseSensitive(json_message_object, "base64_icon_value");
-    if (cJSON_IsString(base64_icon_value) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_process_server_settings_icon_upload_message_valid cJSON_IsString(base64_icon_value)");
-        return FALSE;
-    }
-
-    // read the icon length
-    base64_icon_length = clib__utf8_string_length(base64_icon_value->valuestring);
-
-    // the raw-bytes setting caps the upload: base64 is ~4/3 of raw plus a small data-url prefix
-    // the store buffer ceiling stays as the hard limit behind it
-    max_base64_length = (uint64)((g_server_settings.icon_max_size_bytes * 4) / 3) + 64;
-    if (base64_icon_length >= ICON_MAX_LENGTH || base64_icon_length > max_base64_length || base64_icon_length < 64)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "icon upload dropped: base64 length", base64_icon_length, "is outside the allowed range \n");
-        return FALSE;
-    }
-
-    return TRUE;
 }
 
 /**
@@ -860,7 +633,8 @@ void client_msg__administration__process_icon_upload(cJSON *json_root, uint64 se
             // store the icon data
             if (server_admin__set_icon_base64(icon, base64_icon_value->valuestring) == FALSE)
             {
-                break; // out of memory: the slot stays free and nothing is announced
+                // out of memory: the slot stays free and nothing is announced
+                break;
             }
 
             // mark the slot used
@@ -887,63 +661,6 @@ label_client_msg__process_server_settings_icon_upload_end:
     // unlock icons and clients
     clib__unlock(&g_icons_global_rwlock_guard);
     clib__unlock(&g_clients_global_rwlock_guard);
-}
-
-/**
- * @brief validates an add-new-group request: the group name and linked icon id are present and
- *        within range
- *
- * @param cJSON* json_root -> the parsed client request
- * @note this is just first glance check, it doesnt access any of array structures array_icons or array_groups
- *
- * @return boole
- */
-static boole _client_msg_administration_internal__is_process_server_settings_add_new_group_message_valid(cJSON *json_root)
-{
-    cJSON *json_message_object = NULL_POINTER;
-    cJSON *json_group_name = NULL_POINTER;
-    cJSON *json_linked_icon_id = NULL_POINTER;
-    uint64 new_group_name_length = 0;
-
-    // check name is text
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    json_group_name = cJSON_GetObjectItemCaseSensitive(json_message_object, "group_name");
-
-    if (cJSON_IsString(json_group_name) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_process_server_settings_add_new_group_message_valid cJSON_IsString(json_group_name)");
-        return FALSE;
-    }
-
-    // check the name length
-    new_group_name_length = clib__utf8_string_length(json_group_name->valuestring);
-
-    if (new_group_name_length >= GROUP_MAX_NAME_LENGTH || new_group_name_length == 0)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_process_server_settings_add_new_group_message_valid (clib__utf8_string_length(json_group_name->valuestring) >= GROUP_MAX_NAME_LENGTH)");
-        return FALSE;
-    }
-
-    // the linked icon is optional; a group may be created without one. only validate it when present
-    json_linked_icon_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "linked_icon_id");
-    if (json_linked_icon_id != NULL_POINTER)
-    {
-        // check the icon id
-        if (cJSON_IsNumber(json_linked_icon_id) == FALSE || json_linked_icon_id->valuedouble != (double)json_linked_icon_id->valueint)
-        {
-            DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_process_server_settings_add_new_group_message_valid cJSON_IsNumber(json_linked_icon_id)");
-            return FALSE;
-        }
-
-        // check icon id range
-        if (json_linked_icon_id->valueint < 0 || json_linked_icon_id->valueint >= MAX_ICONS)
-        {
-            DBG_CLIENT_MESSAGE log_info("%s", "icon id is invalid");
-            return FALSE;
-        }
-    }
-
-    return TRUE;
 }
 
 /**
@@ -990,6 +707,10 @@ void client_msg__administration__process_add_group(cJSON *json_root, uint64 send
     // build the preset permissions
     permissions__set_preset(group_type, &preset_permissions);
 
+    // require explicit delegation
+    preset_permissions.values[PERMISSION_CHANGE_ADMIN_PASSWORD] = PERMISSION_DENY;
+    preset_permissions.values[PERMISSION_MANAGE_ADMIN_PASSWORD_LOGIN] = PERMISSION_DENY;
+
     // lock the clients
     clib__write_lock(&g_clients_global_rwlock_guard);
 
@@ -1011,8 +732,7 @@ void client_msg__administration__process_add_group(cJSON *json_root, uint64 send
     // lock the groups
     clib__write_lock(&g_groups_global_rwlock_guard);
 
-    // the linked icon is optional. when one is given it must reference an existing icon (id equals icon index,
-    // range already checked in the validator); when none is given the group is created without an icon
+    // check that the optional icon exists
     if (json_linked_icon_id != NULL_POINTER)
     {
         if (g_icons_array[json_linked_icon_id->valueint].is_existing == FALSE)
@@ -1107,11 +827,12 @@ label_client_msg__process_server_settings_add_new_group_end:
 }
 
 /**
- * @brief checks permission, removes the group and its live memberships, then broadcasts deletion
- *        the reserved admin group cannot be deleted
+ * @brief deletes a server group and its memberships
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 sender_client_id -> id of the client that sent the request
+ *
+ * @attention the reserved administrator group cannot be deleted
  *
  * @return void
  */
@@ -1230,8 +951,7 @@ label_client_msg__process_set_server_settings_delete_group_end:
 }
 
 /**
- * @brief admin asks for the identity-management list; replies with every stored identity (hash, its
- *        groups, and whether it is currently online). Requires permission to view group members
+ * @brief sends stored identities to an authorized group viewer
  *
  * @param cJSON* json_root -> the parsed request (no fields needed beyond type)
  * @param uint64 sender_client_id -> the requesting client
@@ -1240,41 +960,16 @@ label_client_msg__process_set_server_settings_delete_group_end:
  */
 void client_msg__administration__process_request_identity_list(cJSON *json_root, uint64 sender_client_id)
 {
-    client_t *sender_client = NULL_POINTER;
-
-    // lock the clients
-    clib__write_lock(&g_clients_global_rwlock_guard);
-
-    // check the sender connection
-    if (base__is_current_client_request(sender_client_id) == FALSE)
-    {
-        clib__unlock(&g_clients_global_rwlock_guard);
-        return;
-    }
-
-    // check the view permission
-    sender_client = &g_clients_array[sender_client_id];
-
-    if (permissions__is_allowed(sender_client, PERMISSION_VIEW_GROUP_MEMBERS) == FALSE)
-    {
-        server_msg__administration__send_permission_denied_to_single_client(sender_client, permissions__name(PERMISSION_VIEW_GROUP_MEMBERS));
-        goto label_client_msg__process_request_identity_list_end;
-    }
-
-    // send the identity list
-    server_msg__administration__send_identity_list_to_single_client(sender_client);
-
-label_client_msg__process_request_identity_list_end:
-    // unlock the clients
-    clib__unlock(&g_clients_global_rwlock_guard);
+    server_msg__administration__send_identity_list_to_single_client(sender_client_id);
 }
 
 /**
- * @brief deletes a stored identity and revokes its live groups and admin status
- *        only admins may request this. Disk removal waits for the next settings save
+ * @brief deletes a saved identity and revokes its live permissions
  *
- * @param cJSON* json_root -> the parsed request; message.public_key_hash identifies the identity
+ * @param cJSON* json_root -> request identifying the client by its public key hash
  * @param uint64 sender_client_id -> the requesting client
+ *
+ * @attention the next settings save writes this change to disk
  *
  * @return void
  */
@@ -1286,11 +981,12 @@ void client_msg__administration__process_delete_identity(cJSON *json_root, uint6
     cJSON *json_hash = NULL_POINTER;
     char target_hash[BASE64_ENCODE_OUT_SIZE(32)] = { 0 };
     char client_hash[BASE64_ENCODE_OUT_SIZE(32)] = { 0 };
-    uint64 groups_to_remove[MAX_GROUPS_FOR_SINGLE_CLIENT];
+    uint64 groups_to_remove[MAX_GROUPS_FOR_SINGLE_CLIENT] = { 0 };
     uint64 groups_to_remove_count = 0;
     uint64 holder_client_id = 0;
     boole holder_was_admin = FALSE;
     boole holder_found = FALSE;
+    boole refresh = FALSE;
     uint64 c = 0;
     uint64 t = 0;
 
@@ -1362,10 +1058,7 @@ void client_msg__administration__process_delete_identity(cJSON *json_root, uint6
         }
 
         // remove all groups
-        while (cvector_size(holder->group_ids) > 0)
-        {
-            cvector_erase(holder->group_ids, 0);
-        }
+        cvector_clear(holder->group_ids);
 
         // clear the admin flag
         holder_was_admin = holder->is_admin;
@@ -1378,7 +1071,7 @@ void client_msg__administration__process_delete_identity(cJSON *json_root, uint6
     // drop the identity from the ram store (disk copy stays until the next settings save)
     identity_store__delete_identity_from_store_by_hash(target_hash);
 
-    // tell everyone about each stripped group (one event per group; there is no bulk-removal event)
+    // announce each removed group separately
     for (t = 0; t < groups_to_remove_count; t++)
     {
         server_msg__administration__send_remove_group_from_client_event_to_all_clients(&g_clients_array[holder_client_id], groups_to_remove[t]);
@@ -1392,14 +1085,13 @@ void client_msg__administration__process_delete_identity(cJSON *json_root, uint6
         clib__unlock(&g_groups_global_rwlock_guard);
     }
 
-    // the client's flag was withheld as an admin's; the rows showing the client get the real code back
+    // refresh the country flag after removing administrator rights
     if (holder_was_admin == TRUE && g_server_settings.is_admin_country_flag_hidden == TRUE)
     {
         server_msg__profile__send_client_country_code_changed_to_all_clients(holder);
     }
 
-    // refresh the requesting admin's identity list so the deleted row disappears
-    server_msg__administration__send_identity_list_to_single_client(sender_client);
+    refresh = TRUE;
 
 label_client_msg__process_delete_identity_end:
     // apply the permission changes
@@ -1411,26 +1103,31 @@ label_client_msg__process_delete_identity_end:
     }
     server_msg__administration__send_permission_updates_to_all_clients();
     clib__unlock(&g_clients_global_rwlock_guard);
+    if (refresh)
+    {
+        server_msg__administration__send_identity_list_to_single_client(sender_client_id);
+    }
 }
 
 /**
- * @brief checks permission and updates a saved identity's group, including any live holder
- *        disk persistence waits for the next settings save
+ * @brief updates group membership for a saved identity and its connected clients
  *
  * @param cJSON* json_root -> message.public_key_hash, message.group_id, message.add (bool)
  * @param uint64 sender_client_id -> the requesting client
+ *
+ * @attention the next settings save writes this change to disk
  *
  * @return void
  */
 void client_msg__administration__process_modify_identity_group(cJSON *json_root, uint64 sender_client_id)
 {
-    cJSON *message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    cJSON *hash = cJSON_GetObjectItemCaseSensitive(message, "public_key_hash");
-    cJSON *id = cJSON_GetObjectItemCaseSensitive(message, "group_id");
-    cJSON *json_add = cJSON_GetObjectItemCaseSensitive(message, "add");
+    cJSON *message = NULL_POINTER;
+    cJSON *hash = NULL_POINTER;
+    cJSON *id = NULL_POINTER;
+    cJSON *json_add = NULL_POINTER;
     client_t *sender = NULL_POINTER;
     client_t *target = NULL_POINTER;
-    client_t stored_client;
+    client_t stored_client = { 0 };
     char client_hash[BASE64_ENCODE_OUT_SIZE(32)] = { 0 };
     uint64 group_id = 0;
     uint64 i = 0;
@@ -1439,8 +1136,10 @@ void client_msg__administration__process_modify_identity_group(cJSON *json_root,
     boole add = FALSE;
     boole changed = FALSE;
 
-    // clear the temporary client
-    clib__memset(&stored_client, 0, sizeof(stored_client));
+    message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    hash = cJSON_GetObjectItemCaseSensitive(message, "public_key_hash");
+    id = cJSON_GetObjectItemCaseSensitive(message, "group_id");
+    json_add = cJSON_GetObjectItemCaseSensitive(message, "add");
 
     // check the three fields
     if (cJSON_IsString(hash) == FALSE || hash->valuestring == NULL_POINTER || clib__strlen(hash->valuestring) >= sizeof(client_hash) || cJSON_IsNumber(id) == FALSE || id->valuedouble != (double)id->valueint || id->valueint < 0 || id->valueint >= MAX_GROUPS || cJSON_IsBool(json_add) == FALSE)
@@ -1502,9 +1201,10 @@ void client_msg__administration__process_modify_identity_group(cJSON *json_root,
             // copy the stored groups
             stored_client.is_existing = TRUE;
             stored_client.is_authenticated = TRUE;
+            clib__string_copy(stored_client.username, sizeof(stored_client.username), g_client_stored_data[i].username);
             for (t = 0; t < g_client_stored_data[i].group_id_count; t++)
             {
-                cvector_push_back(stored_client.group_ids, (int)g_client_stored_data[i].group_ids[t]);
+                cvector_push_back(stored_client.group_ids, (int32)g_client_stored_data[i].group_ids[t]);
             }
             target = &stored_client;
             break;
@@ -1523,6 +1223,7 @@ void client_msg__administration__process_modify_identity_group(cJSON *json_root,
     if (target == &stored_client)
     {
         changed = identity_store__modify_identity_group_in_store(hash->valuestring, group_id, add);
+        DBG_CLIENT_MESSAGE log_info("Identity group change processed, success %d", (int)changed);
     }
     else
     {
@@ -1530,7 +1231,7 @@ void client_msg__administration__process_modify_identity_group(cJSON *json_root,
         group_index = server_admin__get_index_of_group_id_of_client(target->client_id, group_id);
         if (add == TRUE && group_index == -1)
         {
-            if (!clib__int_vector_push(&target->group_ids, (int)group_id))
+            if (!clib__int_vector_push(&target->group_ids, (int32)group_id))
             {
                 goto label_modify_identity_group_end;
             }
@@ -1571,6 +1272,13 @@ void client_msg__administration__process_modify_identity_group(cJSON *json_root,
             identity_store__sync_client_identity_in_store(target);
         }
     }
+
+    // record actual changes
+    if (changed)
+    {
+        server_logs__group_membership_changed(group_id, target, hash->valuestring, sender, add);
+    }
+
 label_modify_identity_group_end:
     // unlock the groups
     clib__unlock(&g_groups_global_rwlock_guard);
@@ -1587,23 +1295,22 @@ label_modify_identity_group_end:
         server_msg__administration__send_permission_update_to_single_client(target);
     }
 
-    // send the identity list
-    if (changed == TRUE)
-    {
-        server_msg__administration__send_identity_list_to_single_client(sender);
-    }
-
     // free the group list
     cvector_free(stored_client.group_ids);
     clib__unlock(&g_clients_global_rwlock_guard);
+    if (changed)
+    {
+        server_msg__administration__send_identity_list_to_single_client(sender_client_id);
+    }
 }
 
 /**
- * @brief checks permission to delete an icon from the server's icon pool. groups that still
- *        reference the deleted icon keep their icon_id, but their image no longer resolves
+ * @brief removes an icon from the server
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 sender_client_id -> id of the client that sent the request
+ *
+ * @attention groups keep the icon ID after the image is removed
  *
  * @return void
  */
@@ -1774,12 +1481,13 @@ void client_msg__administration__process_set_group_icon(cJSON *json_root, uint64
     }
     else
     {
-        // no icon_id in the request -> clear the group's icon
+        // clear the icon when the request omits its ID
         g_groups_array[group_id].has_icon = FALSE;
         g_groups_array[group_id].icon_id = 0;
     }
 
     // send the icon change
+    DBG_CLIENT_MESSAGE log_info("Group icon updated");
     server_msg__administration__send_group_icon_changed_event_to_all_clients(group_id, g_groups_array[group_id].has_icon, g_groups_array[group_id].icon_id);
 
 label_client_msg__process_set_server_settings_set_group_icon_end:
@@ -1789,8 +1497,7 @@ label_client_msg__process_set_server_settings_set_group_icon_end:
 }
 
 /**
- * @brief checks permission to read the server log and replies with every stored line, oldest first
- *        only an authenticated admin gets a reply - anyone else is silently ignored
+ * @brief sends the server log to an administrator
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 sender_client_id -> id of the client that sent the request
@@ -1801,7 +1508,8 @@ void client_msg__administration__process_admin_log_request(cJSON *json_root, uin
 {
     boole is_sender_admin = FALSE;
 
-    (void)json_root; // the request has no fields to read
+    // ignore the empty request
+    (void)json_root;
 
     // the reply is sent under the clients read lock, which also covers reading the sender's slot
     clib__read_lock(&g_clients_global_rwlock_guard);
@@ -1843,7 +1551,8 @@ void client_msg__administration__process_admin_log_clear(cJSON *json_root, uint6
 {
     boole is_sender_admin = FALSE;
 
-    (void)json_root; // the request has no fields to read
+    // ignore the empty request
+    (void)json_root;
 
     // lock the clients
     clib__read_lock(&g_clients_global_rwlock_guard);
@@ -1873,40 +1582,6 @@ void client_msg__administration__process_admin_log_clear(cJSON *json_root, uint6
 
     // unlock the clients
     clib__unlock(&g_clients_global_rwlock_guard);
-}
-
-/**
- * @brief validates a kick/ban request: the target client id is present and within range
- *
- * @param cJSON* json_root -> the parsed client request
- * @note this is just first glance check
- *
- * @return boole
- */
-static boole _client_msg_administration_internal__is_kick_ban_request_valid(cJSON *json_root)
-{
-    cJSON *json_message_object = NULL_POINTER;
-    cJSON *json_client_id = NULL_POINTER;
-
-    // read the message object
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-
-    // check the client id
-    json_client_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "client_id");
-    if (cJSON_IsNumber(json_client_id) == FALSE || json_client_id->valuedouble != (double)json_client_id->valueint)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_kick_ban_request_valid cJSON_IsNumber(json_client_id)");
-        return FALSE;
-    }
-
-    // check client id range
-    if (json_client_id->valueint < 0 || json_client_id->valueint >= g_server_settings.max_client_count)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "json_client_id is invalid");
-        return FALSE;
-    }
-
-    return TRUE;
 }
 
 /**
@@ -1945,8 +1620,7 @@ void client_msg__administration__process_kick_request(cJSON *json_root, uint64 s
         return;
     }
 
-    // check if the client that sent the message is valid: connected and existing
-    // this was checked before but not within write lock like here
+    // recheck the sender under the write lock
     admin = &g_clients_array[sender_client_id];
 
     if (admin->is_authenticated == FALSE || admin->is_existing == FALSE)
@@ -2018,8 +1692,7 @@ void client_msg__administration__process_ban_request(cJSON *json_root, uint64 se
         return;
     }
 
-    // check if the client that sent the message is valid: connected and existing
-    // this was checked before but not within write lock like here
+    // recheck the sender under the write lock
     admin = &g_clients_array[sender_client_id];
 
     if (admin->is_authenticated == FALSE || admin->is_existing == FALSE)
@@ -2041,8 +1714,8 @@ void client_msg__administration__process_ban_request(cJSON *json_root, uint64 se
         goto label_client_msg__process_ban_request_end;
     }
 
-    // persist the ban before announcing or disconnecting the target. the clients
-    // lock keeps the target identity stable; bans are last in the lock order
+    // save the ban before disconnecting the target
+    // keep the clients lock while acquiring the bans lock last
     clib__read_lock(&g_channels_global_rwlock_guard);
     clib__read_lock(&g_icons_global_rwlock_guard);
     clib__read_lock(&g_groups_global_rwlock_guard);
@@ -2133,8 +1806,7 @@ void client_msg__administration__process_remove_ban_request(cJSON *json_root, ui
     clib__read_lock(&g_groups_global_rwlock_guard);
     clib__write_lock(&g_bans_global_rwlock_guard);
 
-    // keep the original entries intact while the writer omits them. on a failed
-    // save, restoring these flags also preserves their identities and tokens
+    // preserve the original identities and tokens in case the save fails
     for (i = 0; i < MAX_BANS; i++)
     {
         if (g_ban_array[i].is_existing == TRUE && clib__is_string_equal(g_ban_array[i].ip_address, json_ip->valuestring) == TRUE)
@@ -2149,6 +1821,7 @@ void client_msg__administration__process_remove_ban_request(cJSON *json_root, ui
     if (removed == TRUE)
     {
         saved = settings__save_server_settings_to_file();
+        DBG_CLIENT_MESSAGE log_info("Ban removal save attempted, success %d", (int)saved);
 
         // restore the ban flags
         for (i = 0; i < MAX_BANS; i++)
@@ -2240,43 +1913,37 @@ label_client_msg__process_get_client_info_request_end:
 /**
  * @brief checks and applies permission changes to an existing group
  *
- * @param json_root -> request containing the group and all permission values
- * @param sender_client_id -> client requesting the change
+ * @param cJSON* json_root -> request containing the group and all permission values
+ * @param uint64 sender_client_id -> client requesting the change
+ *
+ * @return void
  */
 void client_msg__administration__process_set_group_permissions(cJSON *json_root, uint64 sender_client_id)
 {
-    boole status0 = FALSE;
+    boole is_group_id_valid = FALSE;
     boole powers_changed = FALSE;
-    cJSON *message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    cJSON *id = cJSON_GetObjectItemCaseSensitive(message, "group_id");
-    group_permissions_t permissions;
+    cJSON *message = NULL_POINTER;
+    cJSON *id = NULL_POINTER;
+    group_permissions_t permissions = { 0 };
     client_t *sender = NULL_POINTER;
     uint64 group_id = 0;
 
-    // check both ids
-    status0 = (sender_client_id >= g_server_settings.max_client_count) || (cJSON_IsNumber(id) == FALSE);
+    message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    id = cJSON_GetObjectItemCaseSensitive(message, "group_id");
 
-    // check group id range
-    if (status0 == FALSE)
+    // check both IDs
+    if (sender_client_id >= g_server_settings.max_client_count || !cJSON_IsNumber(id))
     {
-        status0 = (id->valuedouble >= ADMIN_GROUP_ID) && (id->valuedouble < MAX_GROUPS);
-        status0 = status0 == FALSE;
+        return;
+    }
+    is_group_id_valid = id->valuedouble >= ADMIN_GROUP_ID && id->valuedouble < MAX_GROUPS && id->valuedouble == (double)id->valueint;
+    if (!is_group_id_valid)
+    {
+        return;
     }
 
-    // check for whole number
-    if (status0 == FALSE)
-    {
-        status0 = id->valuedouble != (double)id->valueint;
-    }
-
-    // read the new permissions
-    if (status0 == FALSE)
-    {
-        status0 = permissions__read(cJSON_GetObjectItemCaseSensitive(message, "permissions"), &permissions) == FALSE;
-    }
-
-    // refuse an invalid request
-    if (status0 == TRUE)
+    // read the permissions
+    if (!permissions__read(cJSON_GetObjectItemCaseSensitive(message, "permissions"), &permissions))
     {
         return;
     }
@@ -2317,6 +1984,7 @@ void client_msg__administration__process_set_group_permissions(cJSON *json_root,
         g_groups_array[group_id].permissions = permissions;
         powers_changed = TRUE;
         permissions__refresh_all_client_powers();
+        DBG_CLIENT_MESSAGE log_info("Group permissions changed");
         server_msg__administration__send_group_permissions_changed(group_id);
     }
 
@@ -2337,15 +2005,21 @@ void client_msg__administration__process_set_group_permissions(cJSON *json_root,
 /**
  * @brief changes a group's display name after checking its protection
  *
- * @param json_root -> request containing group_id and group_name
- * @param sender_client_id -> client requesting the change
+ * @param cJSON* json_root -> request containing group_id and group_name
+ * @param uint64 sender_client_id -> client requesting the change
+ *
+ * @return void
  */
 void client_msg__administration__process_rename_group(cJSON *json_root, uint64 sender_client_id)
 {
-    cJSON *message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    cJSON *id = cJSON_GetObjectItemCaseSensitive(message, "group_id");
-    cJSON *name = cJSON_GetObjectItemCaseSensitive(message, "group_name");
+    cJSON *message = NULL_POINTER;
+    cJSON *id = NULL_POINTER;
+    cJSON *name = NULL_POINTER;
     uint64 i = 0;
+
+    message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    id = cJSON_GetObjectItemCaseSensitive(message, "group_id");
+    name = cJSON_GetObjectItemCaseSensitive(message, "group_name");
 
     // check id and name
     if (cJSON_IsNumber(id) == FALSE || id->valuedouble != (double)id->valueint || id->valueint < 0 || id->valueint >= MAX_GROUPS || cJSON_IsString(name) == FALSE || name->valuestring == NULL_POINTER || name->valuestring[0] == 0 || clib__strlen(name->valuestring) >= GROUP_MAX_NAME_LENGTH)
@@ -2384,6 +2058,7 @@ void client_msg__administration__process_rename_group(cJSON *json_root, uint64 s
 
     // copy the new name
     clib__memset(g_groups_array[id->valueint].name, 0, GROUP_MAX_NAME_LENGTH);
+    DBG_CLIENT_MESSAGE log_info("Group renamed");
     clib__memcpy(g_groups_array[id->valueint].name, name->valuestring, clib__strlen(name->valuestring));
 label_rename_group_end:
     // unlock the groups
@@ -2397,15 +2072,28 @@ label_rename_group_end:
 /**
  * @brief saves current group changes without accepting changes to server settings
  *
- * @param json_root -> request with no additional fields
- * @param sender_client_id -> client requesting the save
+ * @param cJSON* json_root -> request with an optional save ID
+ * @param uint64 sender_client_id -> client requesting the save
+ *
+ * @return void
  */
 void client_msg__administration__process_save_groups(cJSON *json_root, uint64 sender_client_id)
 {
     client_t *sender = NULL_POINTER;
+    cJSON *message = NULL_POINTER;
+    cJSON *id = NULL_POINTER;
+    uint64 request_id = 0;
     boole allowed = FALSE;
+    boole saved = FALSE;
+    boole sync_failed = FALSE;
 
-    (void)json_root;
+    // match the editor request
+    message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    id = cJSON_GetObjectItemCaseSensitive(message, "request_id");
+    if (id != NULL_POINTER && !util__json_read_uint64(id, 9007199254740991ULL, &request_id))
+    {
+        return;
+    }
 
     // lock the clients
     clib__write_lock(&g_clients_global_rwlock_guard);
@@ -2419,18 +2107,334 @@ void client_msg__administration__process_save_groups(cJSON *json_root, uint64 se
 
     // check the group permissions
     sender = &g_clients_array[sender_client_id];
-    allowed = (boole)(g_server_settings.is_permission_system_enabled == TRUE && (permissions__is_allowed(sender, PERMISSION_CREATE_GROUPS) == TRUE || permissions__is_allowed(sender, PERMISSION_EDIT_GROUPS) == TRUE || permissions__is_allowed(sender, PERMISSION_DELETE_GROUPS) == TRUE || permissions__is_allowed(sender, PERMISSION_ASSIGN_GROUPS) == TRUE || permissions__is_allowed(sender, PERMISSION_REMOVE_GROUPS) == TRUE || permissions__is_allowed(sender, PERMISSION_EDIT_GROUP_PERMISSIONS) == TRUE || permissions__is_allowed(sender, PERMISSION_UPLOAD_ICONS) == TRUE || permissions__is_allowed(sender, PERMISSION_DELETE_ICONS) == TRUE));
+    allowed = g_server_settings.is_permission_system_enabled && (permissions__is_allowed(sender, PERMISSION_CREATE_GROUPS) || permissions__is_allowed(sender, PERMISSION_EDIT_GROUPS) || permissions__is_allowed(sender, PERMISSION_DELETE_GROUPS) || permissions__is_allowed(sender, PERMISSION_ASSIGN_GROUPS) || permissions__is_allowed(sender, PERMISSION_REMOVE_GROUPS) || permissions__is_allowed(sender, PERMISSION_EDIT_GROUP_PERMISSIONS) || permissions__is_allowed(sender, PERMISSION_UPLOAD_ICONS) || permissions__is_allowed(sender, PERMISSION_DELETE_ICONS));
 
     // save the settings
     if (allowed == TRUE)
     {
-        settings__save_server_settings_to_file();
+        saved = settings__save_server_settings_to_file();
+        sync_failed = saved && settings__last_save_directory_sync_failed();
+        DBG_CLIENT_MESSAGE log_info("Group save completed with saved=%d sync_failed=%d", saved, sync_failed);
     }
     else
     {
         server_msg__administration__send_access_denied_to_single_client(sender, NULL_POINTER);
     }
 
-    // unlock the clients
+    // confirm the disk result
+    server_msg__administration__send_groups_saved(sender, request_id, saved, sync_failed);
     clib__unlock(&g_clients_global_rwlock_guard);
+}
+
+/**
+ * @brief updates Guest membership and tells connected clients when it changes
+ *
+ * @param client_t* client -> client being updated
+ *
+ * @attention the caller holds the clients and groups locks
+ *
+ * @return void
+ */
+static void _client_msg_administration_internal__refresh_guest_membership(client_t *client)
+{
+    uint64 i = 0;
+    boole had_guest = FALSE;
+    boole has_guest = FALSE;
+
+    // check old Guest membership
+    for (i = 0; i < cvector_size(client->group_ids); i++)
+    {
+        if ((uint64)client->group_ids[i] == g_guest_group_id)
+        {
+            had_guest = TRUE;
+        }
+    }
+
+    // update Guest membership
+    permissions__refresh_guest_membership(client);
+
+    // check new Guest membership
+    for (i = 0; i < cvector_size(client->group_ids); i++)
+    {
+        if ((uint64)client->group_ids[i] == g_guest_group_id)
+        {
+            has_guest = TRUE;
+        }
+    }
+
+    // send the membership change
+    if (had_guest == FALSE && has_guest == TRUE)
+    {
+        server_msg__administration__send_add_group_to_client_event_to_all_clients(client, g_guest_group_id);
+    }
+    else if (had_guest == TRUE && has_guest == FALSE)
+    {
+        server_msg__administration__send_remove_group_from_client_event_to_all_clients(client, g_guest_group_id);
+    }
+}
+
+/**
+ * @brief checks that an admin password request contains a nonempty password within the size limit
+ *
+ * @param cJSON* json_root -> parsed client request
+ *
+ * @return boole -> TRUE when the password field is valid. this does not check the password itself
+ */
+static boole _client_msg_administration_internal__is_admin_password_message_valid(cJSON *json_root)
+{
+    cJSON *json_admin_password = NULL_POINTER;
+    cJSON *json_message_object = NULL_POINTER;
+    int64 password_length = 0;
+
+    // read the message object
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+
+    // check password is text
+    json_admin_password = cJSON_GetObjectItemCaseSensitive(json_message_object, "value");
+    if (cJSON_IsString(json_admin_password) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_admin_password_message_valid cJSON_IsString(json_admin_password) \n");
+        return FALSE;
+    }
+
+    // refuse missing text
+    if (json_admin_password->valuestring == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_admin_password_message_valid json_admin_password->valuestring == NULL_POINTER \n");
+        return FALSE;
+    }
+
+    // check the password length
+    password_length = clib__utf8_string_length_check_max_length(json_admin_password->valuestring, ADMIN_PASSWORD_MAX_LENGTH);
+    if (password_length == -1 || password_length == 0)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_admin_password_message_valid json_admin_password length is wrong \n");
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/**
+ * @brief checks the client and group IDs for an assignment
+ *
+ * @param cJSON* json_root -> the parsed client request
+ *
+ * @return boole -> TRUE when the request fields are valid
+ */
+static boole _client_msg_administration_internal__is_add_group_to_client_valid(cJSON *json_root)
+{
+    cJSON *json_client_id = NULL_POINTER;
+    cJSON *json_group_id = NULL_POINTER;
+    cJSON *json_message_object = NULL_POINTER;
+
+    // read the message object
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+
+    // check the client id
+    json_client_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "client_id");
+
+    if (cJSON_IsNumber(json_client_id) == FALSE || json_client_id->valuedouble != (double)json_client_id->valueint)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_add_group_to_client_valid cJSON_IsNumber(client_id) \n");
+        return FALSE;
+    }
+
+    // check client id range
+    if (json_client_id->valueint < 0 || json_client_id->valueint >= g_server_settings.max_client_count)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %d %s", "_client_msg_administration_internal__is_add_group_to_client_valid json_client_id->valueint is not valid ", json_client_id->valueint, "\n");
+        return FALSE;
+    }
+
+    // check the group id
+    json_group_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "group_id");
+    if (cJSON_IsNumber(json_group_id) == FALSE || json_group_id->valuedouble != (double)json_group_id->valueint)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_add_group_to_client_valid cJSON_IsNumber(group_id) \n");
+        return FALSE;
+    }
+
+    // check group id range
+    if (json_group_id->valueint < 0 || json_group_id->valueint >= MAX_GROUPS)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %d %s", "_client_msg_administration_internal__is_add_group_to_client_valid json_group_id->valueint is not valid ", json_group_id->valueint, "\n");
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/**
+ * @brief checks the client and group IDs for removal
+ *
+ * @param cJSON* json_root -> the parsed client request
+ *
+ * @return boole -> TRUE when the request fields are valid
+ */
+static boole _client_msg_administration_internal__is_remove_group_from_client_valid(cJSON *json_root)
+{
+    cJSON *json_client_id = NULL_POINTER;
+    cJSON *json_group_id = NULL_POINTER;
+    cJSON *json_message_object = NULL_POINTER;
+
+    // read the message object
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+
+    // check the client id
+    json_client_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "client_id");
+    if (cJSON_IsNumber(json_client_id) == FALSE || json_client_id->valuedouble != (double)json_client_id->valueint)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_remove_group_from_client_valid cJSON_IsNumber(client_id) \n");
+        return FALSE;
+    }
+
+    // check client id range
+    if (json_client_id->valueint < 0 || json_client_id->valueint >= g_server_settings.max_client_count)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %d %s", "_client_msg_administration_internal__is_remove_group_from_client_valid json_client_id->valueint is not valid ", json_client_id->valueint, "\n");
+        return FALSE;
+    }
+
+    // check the group id
+    json_group_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "group_id");
+    if (cJSON_IsNumber(json_group_id) == FALSE || json_group_id->valuedouble != (double)json_group_id->valueint)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_remove_group_from_client_valid cJSON_IsNumber(group_id) \n");
+        return FALSE;
+    }
+
+    // check group id range
+    if (json_group_id->valueint < 0 || json_group_id->valueint >= MAX_GROUPS)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %d %s", "_client_msg_administration_internal__is_remove_group_from_client_valid json_group_id->valueint is not valid ", json_group_id->valueint, "\n");
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/**
+ * @brief checks the uploaded icon and its encoded size
+ *
+ * @param cJSON* json_root -> the parsed client request
+ *
+ * @return boole -> TRUE when the request fields are valid
+ */
+static boole _client_msg_administration_internal__is_process_server_settings_icon_upload_message_valid(cJSON *json_root)
+{
+    cJSON *json_message_object = NULL_POINTER;
+    cJSON *base64_icon_value = NULL_POINTER;
+    uint64 base64_icon_length = 0;
+    uint64 max_base64_length = 0;
+
+    // check icon is text
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    base64_icon_value = cJSON_GetObjectItemCaseSensitive(json_message_object, "base64_icon_value");
+    if (cJSON_IsString(base64_icon_value) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_process_server_settings_icon_upload_message_valid cJSON_IsString(base64_icon_value)");
+        return FALSE;
+    }
+
+    // read the icon length
+    base64_icon_length = clib__utf8_string_length(base64_icon_value->valuestring);
+
+    // allow room for base64 expansion without exceeding the storage limit
+    max_base64_length = (uint64)((g_server_settings.icon_max_size_bytes * 4) / 3) + 64;
+    if (base64_icon_length >= ICON_MAX_LENGTH || base64_icon_length > max_base64_length || base64_icon_length < 64)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "icon upload dropped: base64 length", base64_icon_length, "is outside the allowed range \n");
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/**
+ * @brief checks the group name and icon ID
+ *
+ * @param cJSON* json_root -> the parsed client request
+ *
+ * @return boole -> TRUE when the request fields are valid
+ */
+static boole _client_msg_administration_internal__is_process_server_settings_add_new_group_message_valid(cJSON *json_root)
+{
+    cJSON *json_message_object = NULL_POINTER;
+    cJSON *json_group_name = NULL_POINTER;
+    cJSON *json_linked_icon_id = NULL_POINTER;
+    uint64 new_group_name_length = 0;
+
+    // check name is text
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    json_group_name = cJSON_GetObjectItemCaseSensitive(json_message_object, "group_name");
+
+    if (cJSON_IsString(json_group_name) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_process_server_settings_add_new_group_message_valid cJSON_IsString(json_group_name)");
+        return FALSE;
+    }
+
+    // check the name length
+    new_group_name_length = clib__utf8_string_length(json_group_name->valuestring);
+
+    if (new_group_name_length >= GROUP_MAX_NAME_LENGTH || new_group_name_length == 0)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_process_server_settings_add_new_group_message_valid (clib__utf8_string_length(json_group_name->valuestring) >= GROUP_MAX_NAME_LENGTH)");
+        return FALSE;
+    }
+
+    // check the optional icon only when supplied
+    json_linked_icon_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "linked_icon_id");
+    if (json_linked_icon_id != NULL_POINTER)
+    {
+        // check the icon id
+        if (cJSON_IsNumber(json_linked_icon_id) == FALSE || json_linked_icon_id->valuedouble != (double)json_linked_icon_id->valueint)
+        {
+            DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_process_server_settings_add_new_group_message_valid cJSON_IsNumber(json_linked_icon_id)");
+            return FALSE;
+        }
+
+        // check icon id range
+        if (json_linked_icon_id->valueint < 0 || json_linked_icon_id->valueint >= MAX_ICONS)
+        {
+            DBG_CLIENT_MESSAGE log_info("%s", "icon id is invalid");
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
+/**
+ * @brief validates a kick/ban request: the target client id is present and within range
+ *
+ * @param cJSON* json_root -> the parsed client request
+ *
+ * @return boole -> TRUE when the request fields are valid, otherwise FALSE
+ */
+static boole _client_msg_administration_internal__is_kick_ban_request_valid(cJSON *json_root)
+{
+    cJSON *json_message_object = NULL_POINTER;
+    cJSON *json_client_id = NULL_POINTER;
+
+    // read the message object
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+
+    // check the client id
+    json_client_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "client_id");
+    if (cJSON_IsNumber(json_client_id) == FALSE || json_client_id->valuedouble != (double)json_client_id->valueint)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_administration_internal__is_kick_ban_request_valid cJSON_IsNumber(json_client_id)");
+        return FALSE;
+    }
+
+    // check client id range
+    if (json_client_id->valueint < 0 || json_client_id->valueint >= g_server_settings.max_client_count)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "json_client_id is invalid");
+        return FALSE;
+    }
+
+    return TRUE;
 }

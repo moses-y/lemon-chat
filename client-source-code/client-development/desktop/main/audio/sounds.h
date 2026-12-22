@@ -1,3 +1,5 @@
+// this file loads and mixes notification sounds
+
 #ifndef LEMON_DESKTOP_SOUNDS_H
 #define LEMON_DESKTOP_SOUNDS_H
 

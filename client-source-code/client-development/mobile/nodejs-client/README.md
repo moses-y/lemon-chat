@@ -25,7 +25,7 @@ same protocol replayed; Node holds the one real connection, permanently.
 
 # what is in this directory
 
-- `build-node.py` + `node-template.js` - glue the client sources into `bundle.js` (same @@INCLUDE
+- `build-node.py` + `node-template.js` - glue the client sources into `buildresult/node/bundle.js` (same @@INCLUDE
   mechanism as client.html's build.cjs). Run after changing any client source.
 - `dom-shim.js` - headless stand-ins for the browser globals, plus the node platform flags.
 - `load-bundle.js` - loads the bundle the way a browser would (vm, not require).

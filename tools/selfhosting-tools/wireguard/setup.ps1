@@ -23,7 +23,7 @@ if ($ssh -eq $null) {
 $saved = Read-Answers
 $settings = Read-ServerSettings
 if ($settings -eq $null) {
-    throw "buildresult\server_settings.json is missing or invalid; complete server setup first"
+    throw "$script:WgServerSettingsPath is missing or invalid. Complete server setup first."
 }
 
 function Default-FromSettings([string]$name, $fallback) {

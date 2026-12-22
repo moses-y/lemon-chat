@@ -1,3 +1,5 @@
+// this file manages client identity, session negotiation and message encryption
+
 #ifndef LEMON_DESKTOP_CRYPTO_SESSION_H
 #define LEMON_DESKTOP_CRYPTO_SESSION_H
 

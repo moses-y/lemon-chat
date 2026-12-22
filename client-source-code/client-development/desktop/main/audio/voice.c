@@ -1,6 +1,7 @@
+// this file manages voice authentication and encrypted audio for a session
+
 #include "platform/memory.h"
 #include "clib.h"
-// the session worker owns media authentication and encryption. Audio owns devices/codecs
 #include <stdlib.h>
 #include "session/session_internal.h"
 #include "msg/client/client_msg.h"
@@ -10,8 +11,10 @@
 #include "platform/system.h"
 #include "mbedtls/platform_util.h"
 
-#define VOICE_BOTS 16
+// local defines
+#define LOCAL_DEFINE__VOICE_BOTS 16
 
+// local structs
 typedef struct voice_bot_t
 {
     uint id;
@@ -45,10 +48,10 @@ struct desktop_voice_t
     boole policy_music;
     boole devices;
     boole microphone_announced;
-    voice_bot_t bots[VOICE_BOTS];
+    voice_bot_t bots[LOCAL_DEFINE__VOICE_BOTS];
 };
 
-// declarations
+// static function declarations
 static void _voice_internal__drop(desktop_voice_t *voice);
 static boole _voice_internal__request(desktop_session_t *session, const char *type, int64 value);
 static voice_bot_t *_voice_internal__bot(desktop_voice_t *voice, uint id);
@@ -76,16 +79,20 @@ boole desktop_voice__devices(desktop_voice_t *voice, desktop_devices_view_t *vie
  *
  * @param boole devices -> nonzero for native devices. Zero for owned protocol/PCM fixtures
  *
- * @return desktop_voice_t* -> owned state, or NULL on initialization failure
+ * @return desktop_voice_t* -> owned state, or NULL_POINTER on initialization failure
  */
 desktop_voice_t *desktop_voice__create(boole devices)
 {
-    desktop_voice_t *voice = calloc(1, sizeof(*voice));
+    desktop_voice_t *voice = NULL_POINTER;
+
+    voice = calloc(1, sizeof(*voice));
+
+    DBG_DESKTOP_LOG("Preparing voice support.");
 
     // check the allocation
     if (!voice)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // create transport and audio
@@ -103,7 +110,7 @@ desktop_voice_t *desktop_voice__create(boole devices)
     if (!voice->transport || !voice->audio)
     {
         desktop_voice__destroy(voice);
-        return NULL;
+        return NULL_POINTER;
     }
     return voice;
 }
@@ -111,7 +118,7 @@ desktop_voice_t *desktop_voice__create(boole devices)
 /**
  * @brief stops and joins all callbacks before releasing media state
  *
- * @param desktop_voice_t* voice -> owned state, or NULL
+ * @param desktop_voice_t* voice -> owned state, or NULL_POINTER
  *
  * @return void
  */
@@ -130,35 +137,9 @@ void desktop_voice__destroy(desktop_voice_t *voice)
 }
 
 /**
- * @brief closes the current media attachment and schedules a bounded reconnect delay
- *
- * @param desktop_voice_t* voice -> session worker-owned media state
- *
- * @return void
- */
-static void _voice_internal__drop(desktop_voice_t *voice)
-{
-    // disconnect the transport
-    if (voice->transport)
-    {
-        desktop_transport__disconnect(voice->transport);
-    }
-
-    // reset the state
-    voice->state = 0;
-    voice->sent_state = -1;
-    voice->pending_until = 0;
-    voice->retry_after = desktop_system__milliseconds() + 3000;
-
-    // erase key and ticket
-    mbedtls_platform_zeroize(voice->auth_key, sizeof(voice->auth_key));
-    mbedtls_platform_zeroize(voice->ticket, sizeof(voice->ticket));
-}
-
-/**
  * @brief ends voice for a disconnected session and forgets its keys and queued audio
  *
- * @param desktop_voice_t* voice -> worker-owned media state, or NULL
+ * @param desktop_voice_t* voice -> worker-owned media state, or NULL_POINTER
  *
  * @return void
  */
@@ -179,7 +160,7 @@ void desktop_voice__stop(desktop_voice_t *voice)
 
     // destroy the hotkey
     desktop_hotkey__destroy(voice->hotkey);
-    voice->hotkey = NULL;
+    voice->hotkey = NULL_POINTER;
 
     // erase the keys
     mbedtls_platform_zeroize(&voice->media, sizeof(voice->media));
@@ -206,6 +187,8 @@ void desktop_voice__stop(desktop_voice_t *voice)
  */
 void desktop_voice__channel_changed(desktop_voice_t *voice)
 {
+    DBG_DESKTOP_LOG("Resetting voice for a channel change.");
+
     // reset audio and bots
     if (voice)
     {
@@ -213,123 +196,6 @@ void desktop_voice__channel_changed(desktop_voice_t *voice)
         mbedtls_platform_zeroize(voice->bots, sizeof(voice->bots));
         voice->sent_state = -1;
     }
-}
-
-/**
- * @brief sends existing audio control messages through authenticated metadata
- *
- * @param desktop_session_t* session -> worker-owned session
- * @param const char* type -> protocol message type
- * @param int64 value -> microphone state or bot ID. -1 omits the field
- *
- * @return boole -> 1 when accepted by transport
- */
-static boole _voice_internal__request(desktop_session_t *session, const char *type, int64 value)
-{
-    cJSON *message = client_msg__delivery__new_message(type);
-    boole complete = message != NULL;
-
-    // add the number field
-    if (value >= 0)
-    {
-        complete = complete && cJSON_AddNumberToObject(message, clib__strcmp(type, "microphone_usage") == 0 ? "value" : "client_id", (double)value);
-    }
-
-    // send the message
-    return client_msg__delivery__send(session, message, complete);
-}
-
-/**
- * @brief finds bounded per bot encryption storage by authenticated client ID
- *
- * @param desktop_voice_t* voice -> worker-owned media state
- * @param uint id -> server client ID
- *
- * @return voice_bot_t* -> existing or free slot, or NULL when full
- */
-static voice_bot_t *_voice_internal__bot(desktop_voice_t *voice, uint id)
-{
-    int64 index = 0;
-    voice_bot_t *available = NULL_POINTER;
-
-    // find the bot entry
-    for (index = 0; index < VOICE_BOTS; index++)
-    {
-        if (voice->bots[index].used && voice->bots[index].id == id)
-        {
-            return &voice->bots[index];
-        }
-        if (!voice->bots[index].used && !available)
-        {
-            available = &voice->bots[index];
-        }
-    }
-
-    // mark the entry used
-    if (available)
-    {
-        available->used = 1;
-        available->id = id;
-    }
-    return available;
-}
-
-/**
- * @brief reads a decimal counter without accepting overflow or trailing characters
- *
- * @param const char* text -> counter text
- * @param uint64* counter -> receives the value on success
- *
- * @return boole -> TRUE if the complete value fits uint64
- */
-static boole _voice_internal__read_counter(const char *text, uint64 *counter)
-{
-    uint64 value = 0;
-    uint64 digit = 0;
-    uint64 index = 0;
-
-    // refuse empty text
-    if (!text || !text[0])
-    {
-        return FALSE;
-    }
-
-    // read the decimal digits
-    for (index = 0; text[index]; index++)
-    {
-        // check length and digit
-        if (index >= 20 || text[index] < '0' || text[index] > '9')
-        {
-            return FALSE;
-        }
-
-        // refuse an overflow
-        digit = (uint64)(text[index] - '0');
-        if (value > (UINT64_MAX - digit) / 10)
-        {
-            return FALSE;
-        }
-
-        // add the digit
-        value = value * 10 + digit;
-    }
-
-    // store the counter
-    *counter = value;
-    return TRUE;
-}
-
-/**
- * @brief checks whether a frame follows the discarded sequence
- *
- * @param const voice_bot_t* bot -> music bot receive state
- * @param uint64 counter -> incoming frame counter
- *
- * @return boole -> TRUE if the frame is newer or no frames have been discarded
- */
-static boole _voice_internal__after_discard(const voice_bot_t *bot, uint64 counter)
-{
-    return !bot->have_discarded || counter > bot->discarded_through;
 }
 
 /**
@@ -342,8 +208,8 @@ static boole _voice_internal__after_discard(const voice_bot_t *bot, uint64 count
  */
 void desktop_voice__message(desktop_session_t *session, const cJSON *message)
 {
-    desktop_voice_t *voice = session->voice;
-    const char *type = server_msg__read_string(message, "type");
+    desktop_voice_t *voice = NULL_POINTER;
+    const char *type = NULL_POINTER;
     const cJSON *value = NULL_POINTER;
     const cJSON *keys = NULL_POINTER;
     desktop_endpoint_t endpoint = { 0 };
@@ -353,6 +219,9 @@ void desktop_voice__message(desktop_session_t *session, const cJSON *message)
     int64 slot = -1;
     int64 index = 0;
     uint64 discarded_through = 0;
+
+    voice = session->voice;
+    type = server_msg__read_string(message, "type");
 
     // check the voice pointer
     if (!voice)
@@ -463,157 +332,6 @@ void desktop_voice__message(desktop_session_t *session, const cJSON *message)
 }
 
 /**
- * @brief checks media authentication, replay counter and channel membership before decoding audio
- *
- * @param desktop_session_t* session -> worker-owned session
- * @param const ubyte* bytes -> complete binary frame
- * @param uint64 size -> frame byte count
- *
- * @return void
- */
-static void _voice_internal__receive(desktop_session_t *session, const ubyte *bytes, uint64 size)
-{
-    desktop_voice_t *voice = session->voice;
-    desktop_audio_packet_t packet = { 0 };
-    ubyte content[DESKTOP_MEDIA_CONTENT] = { 0 };
-    uint64 counter = 0;
-    uint64 frame_counter = 0;
-    uint64 length = 0;
-    int64 index = 0;
-    int64 slot = -1;
-    voice_bot_t *bot = NULL_POINTER;
-    const desktop_content_keys_t *keys = &session->keys;
-
-    // authenticate and check counter
-    length = crypto_media__open(&voice->media, bytes, size, &packet.sender, &counter, &frame_counter, content, sizeof(content));
-    if (!length || (voice->received_any && frame_counter <= voice->received_counter))
-    {
-        return;
-    }
-
-    // store the frame counter
-    voice->received_counter = frame_counter;
-    voice->received_any = 1;
-
-    // check the sender
-    slot = desktop_session__client(session, packet.sender);
-    if (slot < 0 || packet.sender == session->model.local_id || session->model.clients[slot].muted || session->model.clients[slot].idle || session->model.clients[slot].channel != session->model.channel)
-    {
-        return;
-    }
-
-    // choose the keys
-    if (session->model.clients[slot].music)
-    {
-        // find the bot entry
-        bot = _voice_internal__bot(voice, packet.sender);
-        if (!bot || !_voice_internal__after_discard(bot, counter))
-        {
-            return;
-        }
-
-        // request a missing key
-        if (!bot->ready)
-        {
-            if (desktop_system__milliseconds() - bot->requested >= 1000)
-            {
-                bot->requested = desktop_system__milliseconds();
-                _voice_internal__request(session, "request_music_bot_key", packet.sender);
-            }
-            return;
-        }
-
-        // use the bot keys
-        keys = &bot->keys;
-    }
-    else if (!session->model.keys_ready)
-    {
-        return;
-    }
-
-    // decrypt the four layers
-    for (index = 4; index > 0; index--)
-    {
-        crypto_media__layer(keys->keys[index - 1], keys->ivs[index - 1], packet.sender, counter, content, length);
-    }
-
-    // build the audio packet
-    packet.sequence = (ushort)(content[0] | (content[1] << 8));
-    packet.size = length - 2;
-    clib__memcpy(packet.data, content + 2, packet.size);
-    packet.volume_offset = session->model.clients[slot].volume_offset;
-    packet.music = session->model.clients[slot].music;
-
-    // queue the audio packet
-    if (desktop_audio__receive(voice->audio, &packet))
-    {
-        session->model.audio_packets_received++;
-    }
-
-    // clear the buffers
-    clib__null_memory(content, sizeof(content));
-    clib__null_memory(&packet, sizeof(packet));
-}
-
-/**
- * @brief sends a bounded batch of fresh microphone packets with unique media counters
- *
- * @param desktop_session_t* session -> worker-owned session with acknowledged talk permission
- *
- * @return void
- */
-static void _voice_internal__send(desktop_session_t *session)
-{
-    desktop_voice_t *voice = session->voice;
-    desktop_audio_packet_t packet = { 0 };
-    ubyte content[DESKTOP_MEDIA_CONTENT] = { 0 };
-    ubyte frame[DESKTOP_MEDIA_FRAME] = { 0 };
-    int64 batch = 0;
-    int64 index = 0;
-    uint64 size = 0;
-
-    // send a packet batch
-    for (batch = 0; batch < 4 && desktop_audio__next_packet(voice->audio, &packet); batch++)
-    {
-        // check the counter limit
-        if (voice->counter == UINT64_MAX)
-        {
-            desktop_session__detail(session, "Media counter exhausted. Reconnect before transmitting again.", 1);
-            return;
-        }
-
-        // increase the counter
-        voice->counter++;
-
-        // write sequence and data
-        content[0] = (ubyte)packet.sequence;
-        content[1] = (ubyte)(packet.sequence >> 8);
-        clib__memcpy(content + 2, packet.data, packet.size);
-
-        // encrypt the four layers
-        for (index = 0; index < 4; index++)
-        {
-            crypto_media__layer(session->keys.keys[index], session->keys.ivs[index], (uint)session->model.local_id, voice->counter, content, packet.size + 2);
-        }
-
-        // build and send frame
-        size = crypto_media__seal(&voice->media, (uint)session->model.local_id, voice->counter, content, packet.size + 2, frame, sizeof(frame));
-        if (!size || !desktop_transport__send_media(voice->transport, frame, size, packet.created + DESKTOP_AUDIO_PACKET_AGE))
-        {
-            // live audio is dropped under backpressure instead of growing a delay queue
-            break;
-        }
-
-        // count the sent packet
-        session->model.audio_packets_sent++;
-    }
-
-    // clear the buffers
-    clib__null_memory(content, sizeof(content));
-    clib__null_memory(&packet, sizeof(packet));
-}
-
-/**
  * @brief advances audio attachment and push to talk without doing device work on the session worker
  *
  * @param desktop_session_t* session -> authenticated worker-owned session
@@ -622,17 +340,21 @@ static void _voice_internal__send(desktop_session_t *session)
  */
 void desktop_voice__tick(desktop_session_t *session)
 {
-    desktop_voice_t *voice = session->voice;
+    desktop_voice_t *voice = NULL_POINTER;
     desktop_audio_options_t options = { 0 };
     desktop_audio_status_t audio = { 0 };
     desktop_transport_status_t status = { 0 };
     desktop_message_t message = { 0 };
     ubyte proof[53] = { 0 };
-    uint64 now = desktop_system__milliseconds();
+    uint64 now = 0;
     int64 batch = 0;
     int64 key = DESKTOP_HOTKEY_DEFAULT;
     int64 requested = 3;
-    int64 slot = desktop_session__client(session, session->model.local_id);
+    int64 slot = 0;
+
+    voice = session->voice;
+    now = desktop_system__milliseconds();
+    slot = desktop_session__client(session, session->model.local_id);
 
     // check the voice pointer
     if (!voice)
@@ -738,7 +460,7 @@ void desktop_voice__tick(desktop_session_t *session)
             }
             else
             {
-                desktop_transport__send_binary(voice->transport, NULL, 0);
+                desktop_transport__send_binary(voice->transport, NULL_POINTER, 0);
             }
         }
 
@@ -883,4 +605,306 @@ void desktop_voice__notifications(desktop_voice_t *voice, boole enabled, int64 v
     {
         desktop_audio__notifications(voice->audio, enabled, volume, output);
     }
+}
+
+/**
+ * @brief closes the current media attachment and schedules a bounded reconnect delay
+ *
+ * @param desktop_voice_t* voice -> session worker-owned media state
+ *
+ * @return void
+ */
+static void _voice_internal__drop(desktop_voice_t *voice)
+{
+    // disconnect the transport
+    if (voice->transport)
+    {
+        desktop_transport__disconnect(voice->transport);
+    }
+
+    // reset the state
+    voice->state = 0;
+    voice->sent_state = -1;
+    voice->pending_until = 0;
+    voice->retry_after = desktop_system__milliseconds() + 3000;
+
+    // erase key and ticket
+    mbedtls_platform_zeroize(voice->auth_key, sizeof(voice->auth_key));
+    mbedtls_platform_zeroize(voice->ticket, sizeof(voice->ticket));
+}
+
+/**
+ * @brief sends existing audio control messages through authenticated metadata
+ *
+ * @param desktop_session_t* session -> worker-owned session
+ * @param const char* type -> protocol message type
+ * @param int64 value -> microphone state or bot ID. -1 omits the field
+ *
+ * @return boole -> TRUE when accepted by transport
+ */
+static boole _voice_internal__request(desktop_session_t *session, const char *type, int64 value)
+{
+    cJSON *message = NULL_POINTER;
+    boole complete = FALSE;
+
+    message = client_msg__delivery__new_message(type);
+    complete = message != NULL_POINTER;
+
+    // add the number field
+    if (value >= 0)
+    {
+        complete = complete && cJSON_AddNumberToObject(message, clib__strcmp(type, "microphone_usage") == 0 ? "value" : "client_id", (double)value);
+    }
+
+    // send the message
+    return client_msg__delivery__send(session, message, complete);
+}
+
+/**
+ * @brief finds bounded per bot encryption storage by authenticated client ID
+ *
+ * @param desktop_voice_t* voice -> worker-owned media state
+ * @param uint id -> server client ID
+ *
+ * @return voice_bot_t* -> existing or free slot, or NULL_POINTER when full
+ */
+static voice_bot_t *_voice_internal__bot(desktop_voice_t *voice, uint id)
+{
+    int64 index = 0;
+    voice_bot_t *available = NULL_POINTER;
+
+    // find the bot entry
+    for (index = 0; index < LOCAL_DEFINE__VOICE_BOTS; index++)
+    {
+        if (voice->bots[index].used && voice->bots[index].id == id)
+        {
+            return &voice->bots[index];
+        }
+        if (!voice->bots[index].used && !available)
+        {
+            available = &voice->bots[index];
+        }
+    }
+
+    // mark the entry used
+    if (available)
+    {
+        available->used = 1;
+        available->id = id;
+    }
+    return available;
+}
+
+/**
+ * @brief reads a decimal counter without accepting overflow or trailing characters
+ *
+ * @param const char* text -> counter text
+ * @param uint64* counter -> receives the value on success
+ *
+ * @return boole -> TRUE if the complete value fits uint64
+ */
+static boole _voice_internal__read_counter(const char *text, uint64 *counter)
+{
+    uint64 value = 0;
+    uint64 digit = 0;
+    int64 index = 0;
+
+    // refuse empty text
+    if (!text || !text[0])
+    {
+        return FALSE;
+    }
+
+    // read the decimal digits
+    for (index = 0; text[index]; index++)
+    {
+        // check length and digit
+        if (index >= 20 || text[index] < '0' || text[index] > '9')
+        {
+            return FALSE;
+        }
+
+        // refuse an overflow
+        digit = (uint64)(text[index] - '0');
+        if (value > (UINT64_MAX - digit) / 10)
+        {
+            return FALSE;
+        }
+
+        // add the digit
+        value = value * 10 + digit;
+    }
+
+    // store the counter
+    *counter = value;
+    return TRUE;
+}
+
+/**
+ * @brief checks whether a frame follows the discarded sequence
+ *
+ * @param const voice_bot_t* bot -> music bot receive state
+ * @param uint64 counter -> incoming frame counter
+ *
+ * @return boole -> TRUE if the frame is newer or no frames have been discarded
+ */
+static boole _voice_internal__after_discard(const voice_bot_t *bot, uint64 counter)
+{
+    return !bot->have_discarded || counter > bot->discarded_through;
+}
+
+/**
+ * @brief checks media authentication, replay counter and channel membership before decoding audio
+ *
+ * @param desktop_session_t* session -> worker-owned session
+ * @param const ubyte* bytes -> complete binary frame
+ * @param uint64 size -> frame byte count
+ *
+ * @return void
+ */
+static void _voice_internal__receive(desktop_session_t *session, const ubyte *bytes, uint64 size)
+{
+    desktop_voice_t *voice = NULL_POINTER;
+    desktop_audio_packet_t packet = { 0 };
+    ubyte content[DESKTOP_MEDIA_CONTENT] = { 0 };
+    uint64 counter = 0;
+    uint64 frame_counter = 0;
+    uint64 length = 0;
+    int64 index = 0;
+    int64 slot = -1;
+    voice_bot_t *bot = NULL_POINTER;
+    const desktop_content_keys_t *keys = NULL_POINTER;
+
+    voice = session->voice;
+    keys = &session->keys;
+
+    // authenticate and check counter
+    length = crypto_media__open(&voice->media, bytes, size, &packet.sender, &counter, &frame_counter, content, sizeof(content));
+    if (!length || (voice->received_any && frame_counter <= voice->received_counter))
+    {
+        return;
+    }
+
+    // store the frame counter
+    voice->received_counter = frame_counter;
+    voice->received_any = 1;
+
+    // check the sender
+    slot = desktop_session__client(session, packet.sender);
+    if (slot < 0 || packet.sender == session->model.local_id || session->model.clients[slot].muted || session->model.clients[slot].idle || session->model.clients[slot].channel != session->model.channel)
+    {
+        return;
+    }
+
+    // choose the keys
+    if (session->model.clients[slot].music)
+    {
+        // find the bot entry
+        bot = _voice_internal__bot(voice, packet.sender);
+        if (!bot || !_voice_internal__after_discard(bot, counter))
+        {
+            return;
+        }
+
+        // request a missing key
+        if (!bot->ready)
+        {
+            if (desktop_system__milliseconds() - bot->requested >= 1000)
+            {
+                bot->requested = desktop_system__milliseconds();
+                _voice_internal__request(session, "request_music_bot_key", packet.sender);
+            }
+            return;
+        }
+
+        // use the bot keys
+        keys = &bot->keys;
+    }
+    else if (!session->model.keys_ready)
+    {
+        return;
+    }
+
+    // decrypt the four layers
+    for (index = 4; index > 0; index--)
+    {
+        crypto_media__layer(keys->keys[index - 1], keys->ivs[index - 1], packet.sender, counter, content, length);
+    }
+
+    // build the audio packet
+    packet.sequence = (ushort)(content[0] | (content[1] << 8));
+    packet.size = length - 2;
+    clib__memcpy(packet.data, content + 2, packet.size);
+    packet.volume_offset = session->model.clients[slot].volume_offset;
+    packet.music = session->model.clients[slot].music;
+
+    // queue the audio packet
+    if (desktop_audio__receive(voice->audio, &packet))
+    {
+        session->model.audio_packets_received++;
+    }
+
+    // clear the buffers
+    clib__null_memory(content, sizeof(content));
+    clib__null_memory(&packet, sizeof(packet));
+}
+
+/**
+ * @brief sends a bounded batch of fresh microphone packets with unique media counters
+ *
+ * @param desktop_session_t* session -> worker-owned session with acknowledged talk permission
+ *
+ * @return void
+ */
+static void _voice_internal__send(desktop_session_t *session)
+{
+    desktop_voice_t *voice = NULL_POINTER;
+    desktop_audio_packet_t packet = { 0 };
+    ubyte content[DESKTOP_MEDIA_CONTENT] = { 0 };
+    ubyte frame[DESKTOP_MEDIA_FRAME] = { 0 };
+    int64 batch = 0;
+    int64 index = 0;
+    uint64 size = 0;
+
+    voice = session->voice;
+
+    // send a packet batch
+    for (batch = 0; batch < 4 && desktop_audio__next_packet(voice->audio, &packet); batch++)
+    {
+        // check the counter limit
+        if (voice->counter == UINT64_MAX)
+        {
+            desktop_session__detail(session, "Media counter exhausted. Reconnect before transmitting again.", 1);
+            return;
+        }
+
+        // increase the counter
+        voice->counter++;
+
+        // write sequence and data
+        content[0] = (ubyte)packet.sequence;
+        content[1] = (ubyte)(packet.sequence >> 8);
+        clib__memcpy(content + 2, packet.data, packet.size);
+
+        // encrypt the four layers
+        for (index = 0; index < 4; index++)
+        {
+            crypto_media__layer(session->keys.keys[index], session->keys.ivs[index], (uint)session->model.local_id, voice->counter, content, packet.size + 2);
+        }
+
+        // build and send frame
+        size = crypto_media__seal(&voice->media, (uint)session->model.local_id, voice->counter, content, packet.size + 2, frame, sizeof(frame));
+        if (!size || !desktop_transport__send_media(voice->transport, frame, size, packet.created + DESKTOP_AUDIO_PACKET_AGE))
+        {
+            // live audio is dropped under backpressure instead of growing a delay queue
+            break;
+        }
+
+        // count the sent packet
+        session->model.audio_packets_sent++;
+    }
+
+    // clear the buffers
+    clib__null_memory(content, sizeof(content));
+    clib__null_memory(&packet, sizeof(packet));
 }

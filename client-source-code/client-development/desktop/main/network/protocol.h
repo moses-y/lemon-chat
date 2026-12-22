@@ -1,3 +1,5 @@
+// this file checks received JSON envelopes and reads their message types
+
 #ifndef LEMON_DESKTOP_PROTOCOL_H
 #define LEMON_DESKTOP_PROTOCOL_H
 

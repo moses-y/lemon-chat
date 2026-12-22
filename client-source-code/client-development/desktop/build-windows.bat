@@ -2,17 +2,17 @@
 setlocal EnableExtensions DisableDelayedExpansion
 
 :: Build and package the native desktop client without an IDE.
-:: MINGWPATH may point at a w64devkit/MinGW bin directory.
-:: LEMON_DESKTOP_BUILD_DIR and CMAKE_BUILD_PARALLEL_LEVEL override the defaults.
+:: MINGWPATH selects the compiler directory.
+
 set "DESKTOP_SOURCE=%~dp0"
 set "DESKTOP_CONFIG=RelWithDebInfo"
 set "DESKTOP_TESTS=OFF"
 set "DESKTOP_CLEAN_MODE=ask"
 set "DESKTOP_TOOL_MODE=ask"
-if not defined LEMON_DESKTOP_BUILD_DIR set "LEMON_DESKTOP_BUILD_DIR=%DESKTOP_SOURCE%build"
-if not defined CMAKE_BUILD_PARALLEL_LEVEL for /f %%J in ('powershell.exe -NoProfile -Command "[Environment]::ProcessorCount"') do set "CMAKE_BUILD_PARALLEL_LEVEL=%%J"
-if not defined CMAKE_BUILD_PARALLEL_LEVEL set "CMAKE_BUILD_PARALLEL_LEVEL=1"
+set "DESKTOP_OUTPUT="
+set "DESKTOP_JOBS="
 
+:: Build options
 :arguments
 if "%~1"=="" goto tools
 if /i "%~1"=="--help" goto help
@@ -20,6 +20,9 @@ if /i "%~1"=="-h" goto help
 if /i "%~1"=="Debug" goto debug
 if /i "%~1"=="Release" goto release
 if /i "%~1"=="RelWithDebInfo" goto optimized_debug
+if /i "%~1"=="--jobs" goto jobs
+if /i "%~1"=="--verbose" goto verbose
+if /i "%~1"=="--compact" goto compact
 if /i "%~1"=="--test" goto tests
 if /i "%~1"=="--clean" goto clean
 if /i "%~1"=="--keep-build" goto keep_build
@@ -43,6 +46,26 @@ set "DESKTOP_CONFIG=RelWithDebInfo"
 shift
 goto arguments
 
+:jobs
+if "%~2"=="" (
+    echo ERROR: --jobs needs a number.
+    exit /b 2
+)
+set "DESKTOP_JOBS=%~2"
+shift
+shift
+goto arguments
+
+:verbose
+set "DESKTOP_OUTPUT=verbose"
+shift
+goto arguments
+
+:compact
+set "DESKTOP_OUTPUT=compact"
+shift
+goto arguments
+
 :tests
 set "DESKTOP_TESTS=ON"
 shift
@@ -58,6 +81,7 @@ set "DESKTOP_CLEAN_MODE=keep"
 shift
 goto arguments
 
+:: Tool preparation
 :tools
 if "%DESKTOP_TESTS%"=="ON" if not exist "%DESKTOP_SOURCE%checks\attachments_check.c" goto missing_tests
 set "DESKTOP_TOOLS_FILE=%TEMP%\lemon-desktop-tools-%RANDOM%-%RANDOM%.txt"
@@ -82,62 +106,10 @@ set "DESKTOP_TOOL_MODE=off"
 shift
 goto arguments
 
+:: The desktop build keeps the selected tools on this process's PATH.
 :cmake
-where cmake >nul 2>nul
-if errorlevel 1 goto missing_cmake
-:: Make relative override paths independent of the caller's current directory.
-pushd "%DESKTOP_SOURCE%"
-if errorlevel 1 exit /b 1
-for %%D in ("%LEMON_DESKTOP_BUILD_DIR%") do set "DESKTOP_BUILD=%%~fD"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%DESKTOP_SOURCE%tools\clean-build.ps1" -SourceDirectory "%DESKTOP_SOURCE%." -BuildDirectory "%DESKTOP_BUILD%" -Mode %DESKTOP_CLEAN_MODE%
-if errorlevel 1 goto failed
-set "DESKTOP_GENERATOR="
-if exist "%DESKTOP_BUILD%\CMakeCache.txt" goto configure
-if defined CMAKE_GENERATOR goto configure
-where ninja >nul 2>nul
-if not errorlevel 1 goto ninja
-where mingw32-make >nul 2>nul
-if not errorlevel 1 goto mingw
-:: Without Ninja or MinGW make, let CMake find installed Visual Studio Build Tools.
-goto configure
-
-:ninja
-set "DESKTOP_GENERATOR=-G Ninja"
-goto configure
-
-:mingw
-set "DESKTOP_GENERATOR=-G "MinGW Makefiles""
-
-:configure
-echo Configuring desktop %DESKTOP_CONFIG% with checks %DESKTOP_TESTS%, using %CMAKE_BUILD_PARALLEL_LEVEL% build jobs...
-cmake -S "%DESKTOP_SOURCE%." -B "%DESKTOP_BUILD%" %DESKTOP_GENERATOR% -DCMAKE_BUILD_TYPE=%DESKTOP_CONFIG% -DBUILD_TESTING=%DESKTOP_TESTS% -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-if errorlevel 1 goto failed
-cmake --build "%DESKTOP_BUILD%" --config %DESKTOP_CONFIG% --parallel "%CMAKE_BUILD_PARALLEL_LEVEL%"
-if errorlevel 1 goto failed
-if "%DESKTOP_TESTS%"=="OFF" goto package
-ctest --test-dir "%DESKTOP_BUILD%" -C %DESKTOP_CONFIG% --output-on-failure --parallel 1
-if errorlevel 1 goto failed
-
-:package
-cmake --install "%DESKTOP_BUILD%" --config %DESKTOP_CONFIG% --prefix "%DESKTOP_BUILD%\package"
-if errorlevel 1 goto failed
-echo.
-echo Built: "%DESKTOP_BUILD%\package\lemon-chat-desktop.exe"
-echo Keep the shared libraries, assets and fonts beside the executable.
-popd
-exit /b 0
-
-:failed
-echo.
-echo Desktop build failed. See the first error above.
-echo A C11 toolchain and CMake 3.22 or newer are required.
-echo Use w64devkit/MinGW on PATH, set MINGWPATH, or use a Visual Studio developer command prompt.
-popd
-exit /b 1
-
-:missing_cmake
-echo ERROR: CMake 3.22 or newer is required. Install CMake and add its bin directory to PATH.
-exit /b 1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%DESKTOP_SOURCE%tools\build.ps1"
+exit /b %errorlevel%
 
 :missing_tests
 echo ERROR: The local desktop checks are absent. They are intentionally ignored by Git.
@@ -145,10 +117,12 @@ echo Build without --test, or restore your local checks directory to run them.
 exit /b 1
 
 :help
-echo Usage: build-windows.bat [Debug^|Release^|RelWithDebInfo] [--test] [--clean^|--keep-build] [--download-tools^|--no-download]
+echo Usage: build-windows.bat [Debug^|Release^|RelWithDebInfo] [--jobs N] [--verbose^|--compact] [--test] [--clean^|--keep-build] [--download-tools^|--no-download]
 echo.
-echo Default: optimized build with debug symbols, one compiler job per detected logical CPU, no tests.
-echo Output: build\package\lemon-chat-desktop.exe and its shared libraries/assets.
+echo Default: optimized build with debug symbols and no tests.
+echo Choose parallel jobs up to the number of logical CPUs. Enter accepts the suggestion.
+echo --jobs N sets the count before startup. --verbose shows each file. --compact shows stages.
+echo Output: buildresult\desktop\windows-x86_64\lemon-chat-desktop.exe and its libraries.
 echo --test runs the small desktop checks, including an owned D3D11 fixture.
 echo Existing builds prompt to clean all generated files: Y/n, default Yes.
 echo --clean cleans without prompting; --keep-build keeps the incremental build.
@@ -160,6 +134,6 @@ echo.
 echo Optional environment variables:
 echo   MINGWPATH                   Compiler bin directory
 echo   LEMON_DESKTOP_BUILD_DIR     Build directory, relative to this script or absolute
-echo   CMAKE_BUILD_PARALLEL_LEVEL  Overrides the detected logical CPU count
+echo   CMAKE_BUILD_PARALLEL_LEVEL  Job count when --jobs is omitted
 echo   CMAKE_GENERATOR            Generator for a new build directory
 exit /b 0

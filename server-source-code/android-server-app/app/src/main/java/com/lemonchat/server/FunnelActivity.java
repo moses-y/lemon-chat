@@ -44,8 +44,7 @@ public final class FunnelActivity extends Activity
     private OnBackInvokedCallback backCallback;
     private boolean resumed;
     private String rendered = "";
-    private final Runnable refresh = new Runnable()
-    {
+    private final Runnable refresh = new Runnable() {
         @Override
         public void run()
         {
@@ -70,8 +69,7 @@ public final class FunnelActivity extends Activity
         root.setBackgroundColor(Color.rgb(250, 250, 245));
         LinearLayout page = Column();
         root.addView(page, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER_HORIZONTAL));
-        root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
-        {
+        root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int width = Math.min(right - left, Dp(560));
             if (width > 0 && page.getLayoutParams().width != width)
             {
@@ -234,8 +232,7 @@ public final class FunnelActivity extends Activity
         if (phase == FunnelGuideState.Phase.NEEDS_SETUP)
         {
             Label(body, "Create the server's admin password and other basic settings first. Return here when setup is complete.", 16, false);
-            AddButton("Set up this server", () ->
-            {
+            AddButton("Set up this server", () -> {
                 startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP));
                 finish();
             });
@@ -253,8 +250,7 @@ public final class FunnelActivity extends Activity
             AddButton(starting ? "Starting…" : state.busy ? "Checking settings…" : "Enable public access and start", this::PrepareStart).setEnabled(!state.busy && !starting);
             if (HostingSettings.IsFunnelEnabled(this))
             {
-                AddButton("Turn off public access", () ->
-                {
+                AddButton("Turn off public access", () -> {
                     HostingSettings.SetFunnelEnabled(this, false);
                     state.failure = "Public access is off. Start local hosting from the server screen.";
                     Render();
@@ -264,8 +260,7 @@ public final class FunnelActivity extends Activity
         else if (phase == FunnelGuideState.Phase.READY)
         {
             Label(body, "The helper has opened both public listeners. Continue to copy or share the address.", 16, false);
-            AddButton("Continue to your address", () ->
-            {
+            AddButton("Continue to your address", () -> {
                 state.step = 3;
                 Render();
             });
@@ -276,8 +271,7 @@ public final class FunnelActivity extends Activity
             Label(body, "The server keeps running while you use the browser. Return here after signing in to check the connection.", 16, false);
             if (phase == FunnelGuideState.Phase.SIGN_IN)
             {
-                AddButton("Sign in to Tailscale", () ->
-                {
+                AddButton("Sign in to Tailscale", () -> {
                     if (FunnelGuideState.LoginAddress(ServerService.funnelLogin))
                     {
                         Open(ServerService.funnelLogin);
@@ -305,8 +299,7 @@ public final class FunnelActivity extends Activity
         State pending = state;
         int request = ++state.request;
         File directory = getFilesDir();
-        new Thread(() ->
-        {
+        new Thread(() -> {
             int slots = 0;
             int channels = 0;
             String failure = "";
@@ -323,8 +316,7 @@ public final class FunnelActivity extends Activity
             final int selectedSlots = slots;
             final int selectedChannels = channels;
             final String problem = failure;
-            new Handler(Looper.getMainLooper()).post(() ->
-            {
+            new Handler(Looper.getMainLooper()).post(() -> {
                 if (!pending.disposed && pending.request == request)
                 {
                     pending.busy = false;
@@ -365,13 +357,16 @@ public final class FunnelActivity extends Activity
             {
                 detail += "\n\n" + MemoryInfo.Describe(state.slots, state.channels) + "\nA smaller slot count is recommended for a phone.";
             }
-            confirmation = new AlertDialog.Builder(this).setTitle("Enable public access?").setMessage(detail)
-                .setNegativeButton("Cancel", (dialog, which) -> state.confirm = false)
-                .setPositiveButton("Enable and start", (dialog, which) ->
-                {
-                    state.confirm = false;
-                    RequestStart();
-                }).create();
+            confirmation = new AlertDialog.Builder(this)
+                               .setTitle("Enable public access?")
+                               .setMessage(detail)
+                               .setNegativeButton("Cancel", (dialog, which) -> state.confirm = false)
+                               .setPositiveButton("Enable and start",
+                                                  (dialog, which) -> {
+                                                      state.confirm = false;
+                                                      RequestStart();
+                                                  })
+                               .create();
             confirmation.setOnCancelListener(dialog -> state.confirm = false);
             confirmation.setOnDismissListener(dialog -> confirmation = null);
             confirmation.show();
@@ -428,18 +423,21 @@ public final class FunnelActivity extends Activity
 
     private void Stop(boolean disablePublic)
     {
-        confirmation = new AlertDialog.Builder(this).setTitle("Stop the server?")
-            .setMessage(disablePublic ? "Everyone connected will be disconnected. Public access will be turned off for future starts." : "Everyone connected will be disconnected. The server will stay stopped until you start it again.")
-            .setNegativeButton("Keep hosting", null).setPositiveButton("Stop server", (dialog, which) ->
-            {
-                if (disablePublic)
-                {
-                    HostingSettings.SetFunnelEnabled(this, false);
-                }
-                startService(new Intent(this, ServerService.class).setAction(ServerService.ACTION_STOP));
-                state.step = 2;
-                Render();
-            }).create();
+        confirmation = new AlertDialog.Builder(this)
+                           .setTitle("Stop the server?")
+                           .setMessage(disablePublic ? "Everyone connected will be disconnected. Public access will be turned off for future starts." : "Everyone connected will be disconnected. The server will stay stopped until you start it again.")
+                           .setNegativeButton("Keep hosting", null)
+                           .setPositiveButton("Stop server",
+                                              (dialog, which) -> {
+                                                  if (disablePublic)
+                                                  {
+                                                      HostingSettings.SetFunnelEnabled(this, false);
+                                                  }
+                                                  startService(new Intent(this, ServerService.class).setAction(ServerService.ACTION_STOP));
+                                                  state.step = 2;
+                                                  Render();
+                                              })
+                           .create();
         confirmation.setOnDismissListener(dialog -> confirmation = null);
         confirmation.show();
     }

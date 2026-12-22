@@ -4,7 +4,7 @@ let fs = require("fs");
 let crypto = require("crypto");
 
 let vectors = JSON.parse(fs.readFileSync(__dirname + "/vectors-512.json", "utf8"));
-let wasm_bytes = fs.readFileSync(__dirname + "/../build/rsa_keygen.wasm");
+let wasm_bytes = fs.readFileSync(require('../../compiler.cjs').moduleOutput('rsa_keygen.wasm'));
 
 WebAssembly.instantiate(wasm_bytes, {}).then(function(result)
 {

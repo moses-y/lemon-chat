@@ -39,7 +39,7 @@ $node = "C:/tools/node/node.exe"
 $dependencies = "$checkRoot/dependencies"
 $hostBuild = "$checkRoot/host"
 $androidJar = "$sdk/platforms/android-36/android.jar"
-$server = "C:/path/to/lemon-chat/buildresult/chat-server.exe"
+$server = "C:/path/to/lemon-chat/buildresult/server/windows-x86_64/chat-server.exe"
 $env:JAVA_HOME = $jdk
 $env:PATH = "$toolchain;$env:PATH"
 cmake -S "$nativeProject/tests/host" -B $hostBuild -G Ninja "-DCMAKE_BUILD_TYPE=Release" "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DCMAKE_C_COMPILER=$toolchain/cc.exe" "-DCMAKE_CXX_COMPILER=$toolchain/c++.exe" "-DCMAKE_MAKE_PROGRAM=$toolchain/ninja.exe"
@@ -101,8 +101,8 @@ Use a disposable test installation for this suite. The UI and service fixtures t
 ```powershell
 $adb = "$sdk/platform-tools/adb.exe"
 $serial = 'emulator-5580'
-& $adb -s $serial install -r app/build/outputs/apk/debug/app-debug.apk
-& $adb -s $serial install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+& $adb -s $serial install -r ../../../../buildresult/android/client/lemon-native-all-debug.apk
+& $adb -s $serial install -r ../../../../buildresult/intermediate/android/native/all/app/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 & $adb -s $serial shell am instrument -w -r com.lemonchat.nativeclient.checks.test/com.lemonchat.storage.StorageInstrumentation
 ```
 

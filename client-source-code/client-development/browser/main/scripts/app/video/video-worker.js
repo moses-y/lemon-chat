@@ -14,34 +14,35 @@ var VIDEO_WORKER_MAX_PACKETS_PER_FRAME = 256;
 var VIDEO_WORKER_FLAG_KEYFRAME = 1;
 var VIDEO_WORKER_FLAG_LAST_PACKET = 2;
 var VIDEO_WORKER_FLAG_SOUND = 4;
-var VIDEO_WORKER_MAX_HELD_PICTURES = 16;
+// the 300 ms sound delay holds 18 pictures at 60 FPS before allowing for jitter
+var VIDEO_WORKER_MAX_HELD_PICTURES = 24;
 var VIDEO_WORKER_FRAME_DEADLINE_MS = 250;
 var VIDEO_WORKER_KEYFRAME_DEADLINE_MS = 1500;
 var VIDEO_WORKER_MAX_DECODER_FRAMES = 32;
 var VIDEO_WORKER_MAX_PENDING_PACKETS = 256;
 
-var video_worker_channel_keys = null;      // the channel's key layers as the main thread holds them (key_bytes, iv_bytes)
-var video_worker_native_keys = null;       // imported channel keys for Web Crypto. null selects aes-js
-var video_worker_transport = null;         // the keys of the second encryption: { session: { key_bytes, mac_bytes }, server_layers: [{ key_bytes }], local_client_id } (keys.js)
-var video_worker_native_transport = null;  // imported server, session and MAC keys. null selects the JavaScript fallback
-var video_worker_streamer_client_id = -1;  // the viewer side decodes packets of this sender only
-var video_worker_frame_counter = null;     // outgoing packet counter used by keys__counter_create
-var video_worker_keys_generation = 0;      // counts channel key sets, so a late import of a replaced set is discarded
+var video_worker_channel_keys = null; // the channel's key layers as the main thread holds them (key_bytes, iv_bytes)
+var video_worker_native_keys = null; // imported channel keys for Web Crypto. null selects aes-js
+var video_worker_transport = null; // the keys of the second encryption: { session: { key_bytes, mac_bytes }, server_layers: [{ key_bytes }], local_client_id } (keys.js)
+var video_worker_native_transport = null; // imported server, session and MAC keys. null selects the JavaScript fallback
+var video_worker_streamer_client_id = -1; // the viewer side decodes packets of this sender only
+var video_worker_frame_counter = null; // outgoing packet counter used by keys__counter_create
+var video_worker_keys_generation = 0; // counts channel key sets, so a late import of a replaced set is discarded
 var video_worker_transport_generation = 0; // the same for the transport keys, which arrive independently of the channel keys
-var video_worker_send_chain = Promise.resolve();     // frames are encrypted and posted in encoder order
-var video_worker_receive_chain = Promise.resolve();  // packets are decrypted and reassembled in arrival order
+var video_worker_send_chain = Promise.resolve(); // frames are encrypted and posted in encoder order
+var video_worker_receive_chain = Promise.resolve(); // packets are decrypted and reassembled in arrival order
 var video_worker_canvas = null;
 var video_worker_context = null;
 var video_worker_decoder = null;
 var video_worker_decoder_codec = "";
 var video_worker_decoder_config = null;
 var video_worker_waiting_for_keyframe = true;
-var video_worker_assembly = null;          // the frame being reassembled: { epoch, frame_number, packet_count, received, parts, is_keyframe, timestamp }
+var video_worker_assembly = null; // the frame being reassembled: { epoch, frame_number, packet_count, received, parts, is_keyframe, timestamp }
 var video_worker_epoch = -1;
 var video_worker_has_drawn = false;
 var video_worker_last_keyframe_request_ms = 0;
-var video_worker_picture_hold_ms = 0;      // while the stream has sound: how long a decoded picture waits before it is drawn
-var video_worker_held_pictures = [];       // the pictures waiting: { bitmap, width, height, is_failed, due_ms } in decode order
+var video_worker_picture_hold_ms = 0; // while the stream has sound: how long a decoded picture waits before it is drawn
+var video_worker_held_pictures = []; // the pictures waiting: { bitmap, width, height, is_failed, due_ms } in decode order
 var video_worker_receive_generation = 0;
 var video_worker_pending_packets = 0;
 var video_worker_last_frame_number = null;
@@ -49,6 +50,12 @@ var video_worker_clock_offset = null;
 var video_worker_last_timestamp = null;
 var video_worker_timestamp_ms = 0;
 var video_worker_decode_deadlines = new Map();
+var video_worker_draw_timer = null;
+var video_worker_watch_generation = 0;
+var video_worker_report_timer = null;
+var video_worker_rendered = 0;
+var video_worker_dropped = 0;
+var video_worker_last_draw_ms = 0;
 
 /**
  * @brief the video worker's message handler (see worker-entry.js)
@@ -80,6 +87,7 @@ function video_worker__onmessage(e)
     }
     else if (data.type == "mainthread__video_worker_decoder_setup")
     {
+        video_worker_watch_generation = data.generation;
         video_worker__decoder_setup(data.codec, data.width, data.height, data.streamer_client_id, data.picture_hold_ms);
     }
     else if (data.type == "mainthread__video_worker_decoder_reset")
@@ -144,9 +152,9 @@ function video_worker__set_transport_keys(data)
     video_worker_transport = { session: data.session, server_layers: data.server_layers || [], local_client_id: data.local_client_id };
     video_worker_native_transport = null;
     if (data.session == null || data.session.layers != null || video_worker_transport.server_layers.some(function(layer)
-    {
-        return layer.key_type != null && layer.key_type !== "aes256";
-    }) || typeof crypto === "undefined" || crypto.subtle == null)
+        {
+            return layer.key_type != null && layer.key_type !== "aes256";
+        }) || typeof crypto === "undefined" || crypto.subtle == null)
     {
         return;
     }
@@ -413,9 +421,17 @@ function video_worker__packetize(data)
             return (encrypted.byteOffset == 0 && encrypted.byteLength == encrypted.buffer.byteLength) ? encrypted.buffer : encrypted.slice().buffer;
         });
 
-        global.postMessage({ type: "video_worker__packets_ready", epoch: epoch,
-            generation: data.generation, frame_number: data.frame_number,
-            expires_at: data.expires_at, is_sound: is_sound, is_keyframe: data.is_keyframe === true, packets: buffers }, buffers);
+        global.postMessage(
+        {
+            type: "video_worker__packets_ready",
+            epoch: epoch,
+            generation: data.generation,
+            frame_number: data.frame_number,
+            expires_at: data.expires_at,
+            is_sound: is_sound,
+            is_keyframe: data.is_keyframe === true,
+            packets: buffers
+        }, buffers);
     }, function(error)
     {
         video_worker__report_dropped_frame(data);
@@ -431,9 +447,15 @@ function video_worker__packetize(data)
  */
 function video_worker__report_dropped_frame(data)
 {
-    global.postMessage({ type: "video_worker__frame_dropped", epoch: data.epoch,
-        generation: data.generation, frame_number: data.frame_number,
-        expires_at: data.expires_at, is_sound: data.is_sound === true });
+    global.postMessage(
+    {
+        type: "video_worker__frame_dropped",
+        epoch: data.epoch,
+        generation: data.generation,
+        frame_number: data.frame_number,
+        expires_at: data.expires_at,
+        is_sound: data.is_sound === true
+    });
 }
 
 /**
@@ -451,22 +473,36 @@ function video_worker__report_dropped_frame(data)
 function video_worker__decoder_setup(codec, width, height, streamer_client_id, picture_hold_ms)
 {
     video_worker__decoder_close();
+    let generation = video_worker_receive_generation;
     video_worker_streamer_client_id = (typeof streamer_client_id === "number") ? streamer_client_id : -1;
     video_worker_picture_hold_ms = (typeof picture_hold_ms === "number" && picture_hold_ms > 0) ? picture_hold_ms : 0;
 
     if (typeof VideoDecoder !== "function")
     {
-        global.postMessage({ type: "video_worker__decoder_error", value: "no webcodecs in the worker" });
+        global.postMessage({ type: "video_worker__decoder_error", generation: video_worker_watch_generation, value: "no webcodecs in the worker" });
         return;
     }
 
     try
     {
-        video_worker_decoder = new VideoDecoder({
-            output: video_worker__on_decoded_frame,
+        video_worker_decoder = new VideoDecoder(
+        {
+            output: function(frame)
+            {
+                if (generation !== video_worker_receive_generation)
+                {
+                    frame.close();
+                    return;
+                }
+                video_worker__on_decoded_frame(frame);
+            },
             error: function(error)
             {
-                global.postMessage({ type: "video_worker__decoder_error", value: error.message });
+                if (generation !== video_worker_receive_generation)
+                {
+                    return;
+                }
+                global.postMessage({ type: "video_worker__decoder_error", generation: video_worker_watch_generation, value: error.message });
                 video_worker_waiting_for_keyframe = true;
                 // rebuild a failed decoder while keeping the streamer and picture delay
                 video_worker__decoder_setup(video_worker_decoder_codec, width, height, video_worker_streamer_client_id, video_worker_picture_hold_ms);
@@ -484,7 +520,7 @@ function video_worker__decoder_setup(codec, width, height, streamer_client_id, p
     catch (setup_error)
     {
         video_worker_decoder = null;
-        global.postMessage({ type: "video_worker__decoder_error", value: setup_error.message });
+        global.postMessage({ type: "video_worker__decoder_error", generation: video_worker_watch_generation, value: setup_error.message });
     }
 }
 
@@ -496,6 +532,15 @@ function video_worker__decoder_setup(codec, width, height, streamer_client_id, p
 function video_worker__decoder_close()
 {
     video_worker_receive_generation++;
+    if (video_worker_report_timer !== null)
+    {
+        clearTimeout(video_worker_report_timer);
+    }
+    video_worker_report_timer = null;
+    video_worker_rendered = 0;
+    video_worker_dropped = 0;
+    video_worker_last_draw_ms = 0;
+    video_worker_last_keyframe_request_ms = 0;
     video_worker_pending_packets = 0;
     video_worker_receive_chain = Promise.resolve();
     video_worker_last_frame_number = null;
@@ -509,9 +554,7 @@ function video_worker__decoder_close()
         {
             video_worker_decoder.close();
         }
-        catch (close_error)
-        {
-        }
+        catch (close_error) {}
         video_worker_decoder = null;
     }
 
@@ -553,6 +596,10 @@ function video_worker__on_decoded_frame(frame)
     video_worker_decode_deadlines.delete(frame.timestamp);
     if (due_ms === undefined || now > due_ms + VIDEO_WORKER_FRAME_DEADLINE_MS)
     {
+        if (due_ms !== undefined)
+        {
+            video_worker__record_playback(0, 1);
+        }
         frame.close();
         return;
     }
@@ -578,16 +625,21 @@ function video_worker__on_decoded_frame(frame)
         else
         {
             held.bitmap = bitmap;
+            video_worker__schedule_draw();
         }
         frame.close();
     }, function()
     {
-        if (!held.is_failed && performance.timeOrigin + performance.now() <= held.due_ms + VIDEO_WORKER_FRAME_DEADLINE_MS)
+        if (!held.is_failed)
         {
-            video_worker__draw_picture(frame, width, height);
+            // preserve presentation order if a bitmap copy is unavailable
+            held.bitmap = frame;
+            video_worker__schedule_draw();
         }
-        held.is_failed = true;
-        frame.close();
+        else
+        {
+            frame.close();
+        }
     });
 
     // release old pictures when drawing or bitmap copying falls behind
@@ -596,7 +648,29 @@ function video_worker__on_decoded_frame(frame)
         video_worker__draw_oldest_held_picture(true);
     }
 
-    setTimeout(video_worker__draw_due_held_pictures, Math.max(0, due_ms - now));
+    video_worker__schedule_draw();
+}
+
+/**
+ * @brief schedules one wakeup for the first picture still awaiting display
+ *
+ * @return void
+ */
+function video_worker__schedule_draw()
+{
+    let first = video_worker_held_pictures[0];
+
+    if (first == null || video_worker_draw_timer !== null)
+    {
+        return;
+    }
+    let delay = Math.ceil(first.due_ms - (performance.timeOrigin + performance.now()));
+    if (delay <= 0 && first.bitmap === null)
+    {
+        // a newer ready picture may supersede this copy
+        delay = 5;
+    }
+    video_worker_draw_timer = setTimeout(video_worker__draw_due_held_pictures, Math.max(0, delay));
 }
 
 /**
@@ -608,6 +682,7 @@ function video_worker__draw_due_held_pictures()
 {
     let now = performance.timeOrigin + performance.now();
 
+    video_worker_draw_timer = null;
     while (video_worker_held_pictures.length > 1 && video_worker_held_pictures[1].due_ms <= now)
     {
         video_worker__draw_oldest_held_picture(true);
@@ -616,11 +691,10 @@ function video_worker__draw_due_held_pictures()
     {
         if (video_worker__draw_oldest_held_picture(false) == false)
         {
-            // the copy of the oldest picture is still in progress: try again shortly, in order
-            setTimeout(video_worker__draw_due_held_pictures, 5);
-            return;
+            break;
         }
     }
+    video_worker__schedule_draw();
 }
 
 /**
@@ -654,6 +728,10 @@ function video_worker__draw_oldest_held_picture(is_forced)
     }
 
     video_worker_held_pictures.shift();
+    if (held.is_failed)
+    {
+        video_worker__record_playback(0, 1);
+    }
 
     if (held.bitmap != null)
     {
@@ -674,6 +752,11 @@ function video_worker__draw_oldest_held_picture(is_forced)
  */
 function video_worker__drop_held_pictures()
 {
+    if (video_worker_draw_timer !== null)
+    {
+        clearTimeout(video_worker_draw_timer);
+    }
+    video_worker_draw_timer = null;
     for (let i = 0; i < video_worker_held_pictures.length; i++)
     {
         if (video_worker_held_pictures[i].bitmap != null)
@@ -709,12 +792,49 @@ function video_worker__draw_picture(picture, width, height)
     }
 
     video_worker_context.drawImage(picture, 0, 0, width, height);
+    video_worker__record_playback(1, 0);
 
     if (video_worker_has_drawn == false)
     {
         video_worker_has_drawn = true;
-        global.postMessage({ type: "video_worker__first_frame" });
+        global.postMessage({ type: "video_worker__first_frame", generation: video_worker_watch_generation });
     }
+}
+
+/**
+ * @brief batches displayed and lost pictures without posting a message on every draw
+ *
+ * @param number rendered -> pictures drawn on the canvas
+ * @param number dropped -> pictures skipped or lost
+ *
+ * @return void
+ */
+function video_worker__record_playback(rendered, dropped)
+{
+    video_worker_rendered += rendered;
+    video_worker_dropped += dropped;
+    if (rendered)
+    {
+        video_worker_last_draw_ms = performance.timeOrigin + performance.now();
+    }
+    if (video_worker_report_timer !== null)
+    {
+        return;
+    }
+    video_worker_report_timer = setTimeout(function()
+    {
+        video_worker_report_timer = null;
+        global.postMessage(
+        {
+            type: "video_worker__playback",
+            generation: video_worker_watch_generation,
+            rendered: video_worker_rendered,
+            dropped: video_worker_dropped,
+            last_draw_ms: video_worker_last_draw_ms
+        });
+        video_worker_rendered = 0;
+        video_worker_dropped = 0;
+    }, 250);
 }
 
 /**
@@ -732,7 +852,7 @@ function video_worker__ask_for_keyframe()
     }
 
     video_worker_last_keyframe_request_ms = now;
-    global.postMessage({ type: "video_worker__keyframe_needed" });
+    global.postMessage({ type: "video_worker__keyframe_needed", generation: video_worker_watch_generation });
 }
 
 /**
@@ -836,6 +956,8 @@ function video_worker__process_packet(packet, received_at)
     if (epoch != video_worker_epoch)
     {
         // a new stream (or the first packet): start clean and wait for its keyframe
+        video_worker__drop_held_pictures();
+        video_worker_decode_deadlines.clear();
         video_worker_epoch = epoch;
         video_worker_assembly = null;
         video_worker_waiting_for_keyframe = true;
@@ -849,7 +971,7 @@ function video_worker__process_packet(packet, received_at)
         // a sound packet is never part of a picture: its opus packet goes to the main thread, which feeds the opus decoder worker
         let opus_bytes = packet.slice(VIDEO_WORKER_HEADER_BYTES);
 
-        global.postMessage({ type: "video_worker__sound_packet", sequence_number: frame_number, timestamp: timestamp, value: opus_bytes.buffer }, [opus_bytes.buffer]);
+        global.postMessage({ type: "video_worker__sound_packet", generation: video_worker_watch_generation, sequence_number: frame_number, timestamp: timestamp, value: opus_bytes.buffer }, [opus_bytes.buffer]);
         return;
     }
 
@@ -865,6 +987,7 @@ function video_worker__process_packet(packet, received_at)
             }
             if (distance !== 1)
             {
+                video_worker__record_playback(0, distance - 1);
                 video_worker__mark_gap();
             }
         }
@@ -935,17 +1058,20 @@ function video_worker__process_packet(packet, received_at)
         if (now > deadline + VIDEO_WORKER_FRAME_DEADLINE_MS)
         {
             video_worker_decode_deadlines.delete(frame_timestamp);
+            video_worker__record_playback(0, 1);
         }
     }
 
     if (now - assembly.received_at > assembly_limit || now - received_at > VIDEO_WORKER_FRAME_DEADLINE_MS || now - due_ms > VIDEO_WORKER_FRAME_DEADLINE_MS || (!video_worker_waiting_for_keyframe && (video_worker_decoder.decodeQueueSize >= 3 || video_worker_decode_deadlines.size >= VIDEO_WORKER_MAX_DECODER_FRAMES)))
     {
+        video_worker__record_playback(0, 1);
         video_worker__mark_gap();
         return;
     }
 
     if (video_worker_waiting_for_keyframe == true && assembly.is_keyframe == false)
     {
+        video_worker__record_playback(0, 1);
         video_worker__ask_for_keyframe();
         return;
     }
@@ -974,7 +1100,8 @@ function video_worker__process_packet(packet, received_at)
         }
 
         video_worker_decode_deadlines.set(assembly.timestamp, due_ms + video_worker_picture_hold_ms);
-        video_worker_decoder.decode(new EncodedVideoChunk({
+        video_worker_decoder.decode(new EncodedVideoChunk(
+        {
             type: assembly.is_keyframe ? "key" : "delta",
             timestamp: assembly.timestamp,
             data: frame_bytes
@@ -985,7 +1112,8 @@ function video_worker__process_packet(packet, received_at)
     catch (decode_error)
     {
         video_worker_decode_deadlines.delete(assembly.timestamp);
-        global.postMessage({ type: "video_worker__decoder_error", value: decode_error.message });
+        video_worker__record_playback(0, 1);
+        global.postMessage({ type: "video_worker__decoder_error", generation: video_worker_watch_generation, value: decode_error.message });
         video_worker_waiting_for_keyframe = true;
         video_worker__ask_for_keyframe();
     }

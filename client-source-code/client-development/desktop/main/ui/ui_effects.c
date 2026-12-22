@@ -1,14 +1,17 @@
+// this file draws themed borders around desktop controls
+
 #include "ui/ui_effects.h"
 #include "ui/ui_headers.h"
 #include "widget_registry.h"
 
+// static function declarations
+static void _ui_effects_internal__draw(gui_node_t *node, float scale);
+
+// file globals
 static const gui_node_type_e g_effect_types[4] = { GUI_NODE_TYPE__DIV, GUI_NODE_TYPE__BUTTON, GUI_NODE_TYPE__INPUT, GUI_NODE_TYPE__SELECT };
 static widget_vtable_t g_effect_original[4];
 static widget_vtable_t g_effect_widgets[4];
 static boole g_effect_registered;
-
-// declarations
-static void _ui_effects_internal__draw(gui_node_t *node, float scale);
 
 /**
  * @brief positions a theme's radial border highlight at the pointer without allocations or a background timer
@@ -20,9 +23,11 @@ static void _ui_effects_internal__draw(gui_node_t *node, float scale);
  */
 void desktop_ui_effects__border(gui_node_t *node, float scale)
 {
-    gui_gradient_t *gradient = &node->resolved.border_gradient;
+    gui_gradient_t *gradient = NULL_POINTER;
     int64 x = 0;
     int64 y = 0;
+
+    gradient = &node->resolved.border_gradient;
 
     // check the border gradient
     if (!node->resolved.has_border_gradient || gradient->kind != GUI_GRADIENT_KIND__RADIAL || gradient->stop_count < 2 || scale <= 0)
@@ -50,32 +55,6 @@ void desktop_ui_effects__border(gui_node_t *node, float scale)
         gradient->size = GUI_GRADIENT_SIZE__EXPLICIT;
         gradient->radius_x = 150;
         gradient->radius_y = 150;
-    }
-}
-
-/**
- * @brief adds pointer border lighting while retaining upstream widget drawing and popup behavior
- *
- * @param gui_node_t* node -> scene owned control
- * @param float scale -> physical pixels per logical unit
- *
- * @return void
- */
-static void _ui_effects_internal__draw(gui_node_t *node, float scale)
-{
-    int64 index = 0;
-
-    // update the border gradient
-    desktop_ui_effects__border(node, scale);
-
-    // call the original drawing
-    for (index = 0; index < 4; index++)
-    {
-        if (node->type == g_effect_types[index] && g_effect_original[index].emit_draws)
-        {
-            g_effect_original[index].emit_draws(node, scale);
-            break;
-        }
     }
 }
 
@@ -108,4 +87,31 @@ void desktop_ui_effects__register(void)
         }
     }
     g_effect_registered = TRUE;
+    DBG_DESKTOP_LOG("Theme border setup completed.");
+}
+
+/**
+ * @brief adds pointer border lighting while retaining upstream widget drawing and popup behavior
+ *
+ * @param gui_node_t* node -> scene owned control
+ * @param float scale -> physical pixels per logical unit
+ *
+ * @return void
+ */
+static void _ui_effects_internal__draw(gui_node_t *node, float scale)
+{
+    int64 index = 0;
+
+    // update the border gradient
+    desktop_ui_effects__border(node, scale);
+
+    // call the original drawing
+    for (index = 0; index < 4; index++)
+    {
+        if (node->type == g_effect_types[index] && g_effect_original[index].emit_draws)
+        {
+            g_effect_original[index].emit_draws(node, scale);
+            break;
+        }
+    }
 }

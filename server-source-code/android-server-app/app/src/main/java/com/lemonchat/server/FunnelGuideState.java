@@ -7,7 +7,12 @@ final class FunnelGuideState
 {
     enum Phase
     {
-        NEEDS_SETUP, LOCAL_RUNNING, STOPPED, CONNECTING, SIGN_IN, READY
+        NEEDS_SETUP,
+        LOCAL_RUNNING,
+        STOPPED,
+        CONNECTING,
+        SIGN_IN,
+        READY
     }
 
     private FunnelGuideState()

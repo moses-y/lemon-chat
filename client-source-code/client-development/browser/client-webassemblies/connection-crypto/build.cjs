@@ -1,9 +1,9 @@
 const path = require("node:path");
-const {compile} = require("../compiler.cjs");
+const { compile } = require("../compiler.cjs");
 const source = path.join(__dirname, "main");
 const ciphers = path.join(source, "crypto");
-const library = path.join(__dirname, "third-party/mbedtls-3.6.6");
-compile(__dirname, "connection_crypto.wasm", [ "-target", "wasm32-wasi", "-mexec-model=reactor", "-O2", "-ffreestanding", "-fno-builtin", "-nostdlib", "-lc", "-DNDEBUG",
+const library = path.join(__dirname, "third-party/mbedtls-3.6.8");
+compile(__dirname, "connection_crypto.wasm", ["-target", "wasm32-wasi", "-mexec-model=reactor", "-O2", "-ffreestanding", "-fno-builtin", "-nostdlib", "-lc", "-DNDEBUG",
     '-DMBEDTLS_CONFIG_FILE="config.h"', "-I", source, "-I", path.join(library, "include"),
     "-I", ciphers, "-I", path.join(__dirname, "third-party/libtomcrypt/src/headers"),
     path.join(ciphers, "ciphers.c"), path.join(ciphers, "keys_session.c"), path.join(source, "runtime.c"),

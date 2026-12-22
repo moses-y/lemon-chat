@@ -1,3 +1,5 @@
+// this file encrypts and decrypts buffers with Twofish
+
 #ifndef LEMON_CIPHER_TWOFISH_H
 #define LEMON_CIPHER_TWOFISH_H
 

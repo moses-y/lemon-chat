@@ -1,3 +1,5 @@
+// this file declares the queue controls for concurrent logins
+
 #ifndef LOGIN_ADMISSION_H
 #define LOGIN_ADMISSION_H
 

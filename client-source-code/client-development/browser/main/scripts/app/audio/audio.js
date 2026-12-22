@@ -7,6 +7,41 @@
 
 // state private to this file
 var player = null;
+var audio_local_mute_generation = 0;
+var audio_local_mute_signature = "";
+var voice_channel_paused = false;
+
+/**
+ * @brief applies this listener's mute list to playback and the server
+ *
+ * @param boolean force -> resend the list when the audio connection or player opens
+ */
+function audio__sync_local_mutes(force = false)
+{
+    const ids = g_client_list.filter(client => client != null &&
+            (client.is_muted_by_local_client === true || client.is_ignored_by_local_client === true ||
+                (voice_channel_paused && Number(client.client_id) !== Number(g_local_client_id))))
+        .map(client => client.client_id).sort((left, right) => left - right);
+    const signature = ids.join(",");
+    if (!force && signature === audio_local_mute_signature)
+    {
+        return;
+    }
+    audio_local_mute_signature = signature;
+    // tag new audio so playback can discard samples decoded under the previous mute list
+    audio_local_mute_generation += 1;
+    const message = { type: "local_audio_mutes", ids: ids, generation: audio_local_mute_generation };
+    audio_queue.clear();
+    if (is_audio_worklet_player_active && audio_player_worklet_node != null)
+    {
+        audio_player_worklet_node.port.postMessage(message);
+    }
+    if (g_opus_decoder_worker != null)
+    {
+        g_opus_decoder_worker.postMessage(message);
+    }
+    connection__send_message_object({ message: { type: "set_local_audio_mutes", ids: ids } });
+}
 
 var audio_player_worklet_node = null;
 
@@ -35,7 +70,7 @@ var audio_queue = {
      *
      * @return void
      */
-    write: function (newAudio)
+    write: function(newAudio)
     {
         var currentQLength = this.buffer.length;
         var newBuffer = new Float32Array(currentQLength + newAudio.length);
@@ -55,9 +90,10 @@ var audio_queue = {
      *
      * @return void
      */
-    clear: function ()
+    clear: function()
     {
-        this.buffer = g_silence;
+        this.buffer.fill(0);
+        this.buffer = new Float32Array(0);
     },
 
     /**
@@ -67,7 +103,7 @@ var audio_queue = {
      *
      * @return Float32Array the samples, fewer when the queue is empty
      */
-    read: function (nSamples)
+    read: function(nSamples)
     {
         var samplesToPlay = this.buffer.subarray(0, nSamples);
         this.buffer = this.buffer.subarray(nSamples, this.buffer.length);
@@ -79,7 +115,7 @@ var audio_queue = {
      *
      * @return number the queued floats
      */
-    length: function ()
+    length: function()
     {
         return this.buffer.length;
     }
@@ -97,11 +133,11 @@ function audio__rebuild_audio_graph_after_idle()
 
     try
     {
-        g_audio_context = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+        g_audio_context = new(window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
     }
     catch (sample_rate_hint_not_supported)
     {
-        g_audio_context = new (window.AudioContext || window.webkitAudioContext)();
+        g_audio_context = new(window.AudioContext || window.webkitAudioContext)();
     }
 
     // playback graph: gain -> speakers, then the player node (worklet or script processor)
@@ -136,13 +172,9 @@ function audio__rebuild_audio_graph_after_idle()
     {
         try
         {
-            old_context.close().catch(function()
-            {
-            });
+            old_context.close().catch(function() {});
         }
-        catch (e)
-        {
-        }
+        catch (e) {}
     }
 
     console.log("audio graph rebuilt on a fresh context, sampleRate " + g_audio_context.sampleRate);
@@ -168,41 +200,43 @@ function audio__lemon_audio_worklet_scope()
             // each sender owns a stereo ring buffer with an adaptive playback target
             // mix the buffers on the audio rendering clock
             this.playback_buffers = new Map();
+            this.muted_senders = new Set();
+            this.mute_generation = 0;
             this.pending_playback_buffer_gains = new Map(); // volume set before the playback_buffer's first pcm arrived
 
             // voice buffer tuning. a lower start target reduces delay but tolerates less jitter
             // values count interleaved stereo floats. at 48 kHz, 1 ms is 96 floats
-            this.RING_SIZE = 65536;          // interleaved floats per playback_buffer (~680 ms), power of two
-            this.RING_MASK = 65535;          // "index & mask" wraps cheaply (replaces % RING_SIZE)
-            this.RING_HARD_CAP = 57600;      // about 600 ms. drop the oldest samples above this limit
-            this.TARGET_START = 5760;        // initial jitter target: 60 ms of interleaved stereo
-            this.TARGET_MIN = 5760;          // never shrink below 60 ms
-            this.TARGET_MAX = 28800;         // never grow beyond 300 ms
-            this.TARGET_GROW_STEP = 2880;    // +30 ms of cushion per underrun
-            this.TARGET_SHRINK_STEP = 960;   // decrease the target by 10 ms after a stable period
+            this.RING_SIZE = 65536; // interleaved floats per playback_buffer (~680 ms), power of two
+            this.RING_MASK = 65535; // "index & mask" wraps cheaply (replaces % RING_SIZE)
+            this.RING_HARD_CAP = 57600; // about 600 ms. drop the oldest samples above this limit
+            this.TARGET_START = 5760; // initial jitter target: 60 ms of interleaved stereo
+            this.TARGET_MIN = 5760; // never shrink below 60 ms
+            this.TARGET_MAX = 28800; // never grow beyond 300 ms
+            this.TARGET_GROW_STEP = 2880; // +30 ms of cushion per underrun
+            this.TARGET_SHRINK_STEP = 960; // decrease the target by 10 ms after a stable period
             this.SHRINK_AFTER_QUANTA = 1875; // one stable period = ~5 s (375 quanta per second)
-            this.SLIP_EXCESS = 1920;         // buffered > target + 20 ms -> slip samples out
-            this.FADE_FRAMES = 192;          // fade over 4 ms at playback start and near an empty buffer
+            this.SLIP_EXCESS = 1920; // buffered > target + 20 ms -> slip samples out
+            this.FADE_FRAMES = 192; // fade over 4 ms at playback start and near an empty buffer
             this.PREMIXED_LANE_ID = 9999999; // reserved buffer for mixed audio from the main thread
-            this.LANE_IDLE_QUANTA = 3750;    // ~10 s without new data -> playback_buffer deleted
-            this.TALK_END_QUANTA = 188;      // about 500 ms without input indicates the talk key was released
+            this.LANE_IDLE_QUANTA = 3750; // ~10 s without new data -> playback_buffer deleted
+            this.TALK_END_QUANTA = 188; // about 500 ms without input indicates the talk key was released
 
             // music bots send audio three seconds ahead of playback
             // keep their larger target aligned with the server MUSIC_BOT_LEAD_MS value
-            this.BOT_TARGET = 288000;        // 3 s held before and during playback
-            this.BOT_TARGET_MAX = 336000;    // grows to 3.5 s at most after underruns
-            this.BOT_RESUME_DEPTH = 96000;   // after a start or an underrun, play again at 1 s of audio
-            this.BOT_SLIP_EXCESS = 48000;    // drop excess samples only above the target plus 500 ms
-            this.BOT_RING_SIZE = 524288;     // ~5.4 s, power of two
+            this.BOT_TARGET = 288000; // 3 s held before and during playback
+            this.BOT_TARGET_MAX = 336000; // grows to 3.5 s at most after underruns
+            this.BOT_RESUME_DEPTH = 96000; // after a start or an underrun, play again at 1 s of audio
+            this.BOT_SLIP_EXCESS = 48000; // drop excess samples only above the target plus 500 ms
+            this.BOT_RING_SIZE = 524288; // ~5.4 s, power of two
             this.BOT_RING_MASK = 524287;
             this.BOT_RING_HARD_CAP = 432000; // about 4.5 seconds. drop the oldest samples above this limit
 
             // stream audio needs a deeper buffer to absorb video packet bursts
             // match its initial depth to VIDEO_SOUND_PICTURE_HOLD_MS so pictures and sound wait equally
             this.STREAM_SOUND_PLAYBACK_BUFFER_ID = 9999998;
-            this.STREAM_SOUND_TARGET = 28800;        // 300 ms held before playback starts, and again after an underrun
-            this.STREAM_SOUND_TARGET_MAX = 57600;    // grows to 600 ms at most after underruns
-            this.STREAM_SOUND_SLIP_EXCESS = 28800;   // slip only above target + 300 ms
+            this.STREAM_SOUND_TARGET = 28800; // 300 ms held before playback starts, and again after an underrun
+            this.STREAM_SOUND_TARGET_MAX = 57600; // grows to 600 ms at most after underruns
+            this.STREAM_SOUND_SLIP_EXCESS = 28800; // slip only above target + 300 ms
             this.STREAM_SOUND_RING_HARD_CAP = 96000; // about one second. drop the oldest samples above this limit
             this.music_bot_senders = new Set(); // announced by the main thread from the client list
 
@@ -214,6 +248,22 @@ function audio__lemon_audio_worklet_scope()
                 if (event.data === "clear")
                 {
                     this.playback_buffers.clear();
+                    return;
+                }
+
+                if (event.data.type === "local_audio_mutes")
+                {
+                    this.muted_senders = new Set(event.data.ids);
+                    this.mute_generation = event.data.generation;
+                    for (const [sender_id, buffer] of this.playback_buffers)
+                    {
+                        // a premixed buffer can contain the muted sender along with other voices
+                        if (this.muted_senders.has(sender_id) || sender_id === this.PREMIXED_LANE_ID)
+                        {
+                            buffer.ring.fill(0);
+                            this.playback_buffers.delete(sender_id);
+                        }
+                    }
                     return;
                 }
 
@@ -230,8 +280,14 @@ function audio__lemon_audio_worklet_scope()
                     let stats = [];
                     for (const [sender_id, playback_buffer] of this.playback_buffers)
                     {
-                        stats.push({ sender_id: sender_id, is_music_bot: playback_buffer.is_music_bot, state: playback_buffer.state,
-                                     available_ms: Math.round(playback_buffer.available / 96), target_ms: Math.round(playback_buffer.target / 96) });
+                        stats.push(
+                        {
+                            sender_id: sender_id,
+                            is_music_bot: playback_buffer.is_music_bot,
+                            state: playback_buffer.state,
+                            available_ms: Math.round(playback_buffer.available / 96),
+                            target_ms: Math.round(playback_buffer.target / 96)
+                        });
                     }
                     this.port.postMessage({ type: "playback_buffer_stats", playback_buffers: stats });
                     return;
@@ -244,11 +300,29 @@ function audio__lemon_audio_worklet_scope()
                     {
                         if (pipe_event.data.type === "clear_sender")
                         {
+                            const buffer = this.playback_buffers.get(pipe_event.data.sender_id);
+                            if (buffer != null)
+                            {
+                                buffer.ring.fill(0);
+                            }
                             this.playback_buffers.delete(pipe_event.data.sender_id);
+                            return;
+                        }
+                        if ((pipe_event.data.generation || 0) !== this.mute_generation)
+                        {
+                            pipe_event.data.pcm.fill(0);
                             return;
                         }
                         this.playback_buffer_write(pipe_event.data.id, pipe_event.data.pcm);
                     };
+                    return;
+                }
+
+                // drop the previous occupant's volume and queued samples
+                if (event.data.type === "forget_gain")
+                {
+                    this.pending_playback_buffer_gains.delete(event.data.sender_id);
+                    this.playback_buffers.delete(event.data.sender_id);
                     return;
                 }
 
@@ -284,6 +358,11 @@ function audio__lemon_audio_worklet_scope()
          */
         playback_buffer_write(sender_id, chunk)
         {
+            if (this.muted_senders.has(sender_id))
+            {
+                chunk.fill(0);
+                return;
+            }
             let playback_buffer = this.playback_buffers.get(sender_id);
 
             if (playback_buffer == null)
@@ -496,8 +575,8 @@ function audio__lemon_audio_worklet_scope()
             // stereo chunk sizes must be even
             this.channel_count = (options && options.processorOptions && options.processorOptions.channel_count == 2) ? 2 : 1;
             this.chunk = new Float32Array(this.chunk_size);
-            this.fill = 0;              // how many samples of the current chunk are filled
-            this.is_capturing = false;  // talk control state
+            this.fill = 0; // how many samples of the current chunk are filled
+            this.is_capturing = false; // talk control state
 
             this.port.onmessage = (event) =>
             {
@@ -620,7 +699,8 @@ function audio__create_audio_player_output()
     audio_worklet_module_promise.then(function()
     {
         // instantiate the registered processor: no inputs (we feed it via the port), one stereo output
-        audio_player_worklet_node = new AudioWorkletNode(g_audio_context, "lemon-player-processor", {
+        audio_player_worklet_node = new AudioWorkletNode(g_audio_context, "lemon-player-processor",
+        {
             numberOfInputs: 0,
             numberOfOutputs: 1,
             outputChannelCount: [2]
@@ -629,6 +709,12 @@ function audio__create_audio_player_output()
         audio_player_worklet_node.connect(g_audio_player_gain_node);
         is_audio_worklet_player_active = true;
         console.log("playback: AudioWorkletNode active");
+
+        // restore adjustments after rebuilding playback
+        for (const [sender_id, volume] of Object.entries(g_client_volume_by_id))
+        {
+            audio__set_client_playback_volume(Number(sender_id), volume);
+        }
 
         // hand over whatever buffered in audio_queue while the module was loading
         // copy before transferring: read() returns a view into the queue's backing buffer
@@ -654,6 +740,7 @@ function audio__create_audio_player_output()
 
         // a bot that was already listed before the node existed gets its large fixed buffer too
         audio__audio_player_announce_music_bots();
+        audio__sync_local_mutes(true);
 
         // devtools: __LOG.playback_buffers() prints every playback buffer's depth and target
         if (global.__LOG != null)
@@ -724,12 +811,84 @@ function audio__set_client_playback_volume(client_id, volume)
 }
 
 /**
+ * @brief clears local volume when a sender leaves or another client uses the slot
+ *
+ * @param number client_id -> previous sender ID
+ * @param object|null replacement -> next client record for this ID
+ *
+ * @return void
+ */
+function audio__forget_client_volume(client_id, replacement = null)
+{
+    if (replacement)
+    {
+        const previous = chat__peer_state_key(channel_tree__get_client_by_client_id(client_id));
+        if (previous && previous === chat__peer_state_key(replacement))
+        {
+            return;
+        }
+    }
+
+    // detach an open slider
+    const slider = document.getElementById("adjust-volume-slider");
+    if (slider && slider.getAttribute("data-target-client-id") === String(client_id))
+    {
+        slider.removeAttribute("data-target-client-id");
+        document.getElementById("adjust-volume-container").style.display = "none";
+    }
+
+    if (g_client_volume_by_id[client_id] == null)
+    {
+        return;
+    }
+    delete g_client_volume_by_id[client_id];
+    if (is_audio_worklet_player_active && audio_player_worklet_node != null)
+    {
+        audio_player_worklet_node.port.postMessage({ type: "forget_gain", sender_id: client_id });
+    }
+}
+
+/**
+ * @brief retains local volume only when the same participant still occupies the slot
+ *
+ * @param object[] clients -> replacement roster or an empty list on disconnect
+ *
+ * @return void
+ */
+function audio__reconcile_client_volumes(clients)
+{
+    const adjusted = new Set(Object.keys(g_client_volume_by_id));
+    const selected = document.getElementById("adjust-volume-slider")?.getAttribute("data-target-client-id");
+    if (selected != null)
+    {
+        adjusted.add(selected);
+    }
+    if (adjusted.size === 0)
+    {
+        return;
+    }
+
+    for (const client of clients)
+    {
+        if (adjusted.delete(String(client.client_id)))
+        {
+            audio__forget_client_volume(Number(client.client_id), client);
+        }
+    }
+    for (const id of adjusted)
+    {
+        audio__forget_client_volume(Number(id));
+    }
+}
+
+/**
  * @brief updates the worklet with the current music bot senders
  *
  * @return void
  */
 function audio__audio_player_announce_music_bots()
 {
+    audio__sync_local_mutes();
     if (is_audio_worklet_player_active != true || audio_player_worklet_node == null)
     {
         return;
@@ -793,7 +952,8 @@ function audio__create_microphone_capture_node()
     audio_worklet_module_promise.then(function()
     {
         // use 1920 samples, or 40 ms at 48 kHz, to balance capture delay and message rate
-        g_microphone_recorder = new AudioWorkletNode(g_audio_context, "lemon-recorder-processor", {
+        g_microphone_recorder = new AudioWorkletNode(g_audio_context, "lemon-recorder-processor",
+        {
             numberOfInputs: 1,
             numberOfOutputs: 1,
             outputChannelCount: [1],
@@ -860,7 +1020,8 @@ function audio__create_stream_sound_capture_node(on_chunk)
     {
         // 1920 floats = 960 frames of left and right = 20 ms at 48 kHz, one opus packet of the stream sound
         // channelCount 2 with "explicit" gives the processor two channels whatever the source has
-        let node = new AudioWorkletNode(g_audio_context, "lemon-recorder-processor", {
+        let node = new AudioWorkletNode(g_audio_context, "lemon-recorder-processor",
+        {
             numberOfInputs: 1,
             numberOfOutputs: 1,
             outputChannelCount: [1],
@@ -928,7 +1089,11 @@ function audio__set_microphone_capture_active(is_active)
     // clear encoder input on both start and stop so partial samples cannot cross transmissions
     if (g_opus_encoder_worker != null)
     {
-        g_opus_encoder_worker.postMessage({ type: "clear_opus_encoder_buffer" });
+        g_opus_encoder_worker.postMessage(
+        {
+            type: "clear_opus_encoder_buffer",
+            dtx: is_active && g_is_client_running_under_touch_device && g_is_continuous_mic_mode
+        });
     }
 
     if (is_microphone_worklet_active == true)
@@ -1009,7 +1174,8 @@ function audio__process_captured_microphone_pcm(webaudio_captured_bytes)
 
     if (g_is_microphone_active)
     {
-        g_opus_encoder_worker.postMessage({
+        g_opus_encoder_worker.postMessage(
+        {
             type: "encode",
             value: webaudio_captured_bytes
         });

@@ -1,9 +1,12 @@
+// this file manages POSIX worker threads and mutexes
+
 #include "platform/memory.h"
 #include "clib.h"
 #include <pthread.h>
 #include <stdlib.h>
 #include "platform/thread.h"
 
+// local structs
 struct desktop_thread_t
 {
     pthread_t handle;
@@ -16,23 +19,8 @@ struct desktop_mutex_t
     pthread_mutex_t lock;
 };
 
-// declarations
+// static function declarations
 static void *_thread_internal__run(void *context);
-
-/**
- * @brief adapts the shared worker entry point to POSIX
- *
- * @param void* context -> owned descriptor retained until join
- *
- * @return void* -> unused worker result
- */
-static void *_thread_internal__run(void *context)
-{
-    desktop_thread_t *thread = context;
-
-    thread->function(thread->context);
-    return NULL;
-}
 
 /**
  * @brief starts a worker without blocking the UI
@@ -40,16 +28,18 @@ static void *_thread_internal__run(void *context)
  * @param desktop_thread_function_t function -> worker entry point
  * @param void* context -> caller owned state retained until join
  *
- * @return desktop_thread_t* -> owned descriptor, or NULL
+ * @return desktop_thread_t* -> owned descriptor, or NULL_POINTER
  */
 desktop_thread_t *desktop_thread__start(desktop_thread_function_t function, void *context)
 {
-    desktop_thread_t *thread = calloc(1, sizeof(*thread));
+    desktop_thread_t *thread = NULL_POINTER;
+
+    thread = calloc(1, sizeof(*thread));
 
     // check the allocation
     if (!thread)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // store function and context
@@ -57,11 +47,11 @@ desktop_thread_t *desktop_thread__start(desktop_thread_function_t function, void
     thread->context = context;
 
     // start the thread
-    if (pthread_create(&thread->handle, NULL, _thread_internal__run, thread) != 0)
+    if (pthread_create(&thread->handle, NULL_POINTER, _thread_internal__run, thread) != 0)
     {
         desktop_memory__erase(thread, sizeof(*thread));
         free(thread);
-        return NULL;
+        return NULL_POINTER;
     }
     return thread;
 }
@@ -69,7 +59,7 @@ desktop_thread_t *desktop_thread__start(desktop_thread_function_t function, void
 /**
  * @brief waits for the worker before releasing its descriptor
  *
- * @param desktop_thread_t* thread -> owned descriptor, or NULL
+ * @param desktop_thread_t* thread -> owned descriptor, or NULL_POINTER
  *
  * @return void
  */
@@ -78,7 +68,7 @@ void desktop_thread__join(desktop_thread_t *thread)
     // wait and free thread
     if (thread)
     {
-        pthread_join(thread->handle, NULL);
+        pthread_join(thread->handle, NULL_POINTER);
         desktop_memory__erase(thread, sizeof(*thread));
         free(thread);
     }
@@ -87,18 +77,20 @@ void desktop_thread__join(desktop_thread_t *thread)
 /**
  * @brief allocates and initializes a shared state mutex
  *
- * @return desktop_mutex_t* -> owned mutex, or NULL
+ * @return desktop_mutex_t* -> owned mutex, or NULL_POINTER
  */
 desktop_mutex_t *desktop_mutex__create(void)
 {
-    desktop_mutex_t *mutex = calloc(1, sizeof(*mutex));
+    desktop_mutex_t *mutex = NULL_POINTER;
+
+    mutex = calloc(1, sizeof(*mutex));
 
     // create the mutex
-    if (mutex && pthread_mutex_init(&mutex->lock, NULL) != 0)
+    if (mutex && pthread_mutex_init(&mutex->lock, NULL_POINTER) != 0)
     {
         desktop_memory__erase(mutex, sizeof(*mutex));
         free(mutex);
-        mutex = NULL;
+        mutex = NULL_POINTER;
     }
     return mutex;
 }
@@ -106,7 +98,7 @@ desktop_mutex_t *desktop_mutex__create(void)
 /**
  * @brief releases an unused mutex after all workers have stopped
  *
- * @param desktop_mutex_t* mutex -> owned mutex, or NULL
+ * @param desktop_mutex_t* mutex -> owned mutex, or NULL_POINTER
  *
  * @return void
  */
@@ -150,9 +142,26 @@ void desktop_mutex__unlock(desktop_mutex_t *mutex)
  *
  * @param desktop_mutex_t* mutex -> initialized mutex
  *
- * @return boole -> 1 when acquired. The caller must unlock
+ * @return boole -> TRUE when acquired. The caller must unlock
  */
 boole desktop_mutex__try_lock(desktop_mutex_t *mutex)
 {
     return pthread_mutex_trylock(&mutex->lock) == 0;
+}
+
+/**
+ * @brief adapts the shared worker entry point to POSIX
+ *
+ * @param void* context -> owned descriptor retained until join
+ *
+ * @return void* -> unused worker result
+ */
+static void *_thread_internal__run(void *context)
+{
+    desktop_thread_t *thread = NULL_POINTER;
+
+    thread = context;
+
+    thread->function(thread->context);
+    return NULL_POINTER;
 }

@@ -75,6 +75,7 @@ android
         cmake
         {
             path 'src/main/cpp/CMakeLists.txt'
+            buildStagingDirectory new File(rootProject.lemonWork, 'cxx')
             version '3.22.1'
         }
     }
@@ -84,6 +85,7 @@ android
     sourceSets
     {
         main.jniLibs.setSrcDirs([new File(nodeRuntimeDirectory, 'jniLibs')])
+        main.assets.setSrcDirs([layout.buildDirectory.dir('generated/client-html'), layout.buildDirectory.dir('generated/node-assets')])
     }
 
     packaging
@@ -199,7 +201,7 @@ tasks.configureEach
         dependsOn tasks.named('prepareNodeRuntimeProbeAssets')
     }
 }
-def nodeInputProcess = [pythonExe, new File(nodeClientDirectory, 'build-node.py').absolutePath, '--list-inputs'].execute()
+def nodeInputProcess = [pythonExe, new File(nodeClientDirectory, 'build-node.py').absolutePath, '--built-wasm', '--list-inputs'].execute()
 def nodeInputPaths = nodeInputProcess.inputStream.getText('UTF-8').readLines()
 def nodeInputErrors = nodeInputProcess.errorStream.getText('UTF-8')
 nodeInputProcess.waitFor()
@@ -208,7 +210,8 @@ if (nodeInputProcess.exitValue() != 0)
     throw new GradleException('Cannot enumerate Node build inputs: ' + nodeInputErrors)
 }
 def nodeBuildInputs = files(nodeInputPaths)
-def nodeBundleFile = new File(nodeClientDirectory, 'bundle.js')
+def nodeBundleFile = new File(rootProject.lemonOutput, 'node/bundle.js')
+def browserPage = new File(rootProject.lemonOutput, 'browser/client.html')
 def nodeFingerprintFile = layout.buildDirectory.file('generated/nodejs/bundle-fingerprint.json').get().asFile
 
 def sha256File(File sourceFile)
@@ -234,17 +237,22 @@ task buildClientHtml(type: Exec)
     inputs.property 'clientBuildMode', clientBuildMode
     inputs.dir new File(browserClientDirectory, 'main')
     inputs.file new File(browserClientDirectory, 'build.cjs')
-    outputs.file "${rootDir}/../../../client.html"
+    inputs.files fileTree(new File(browserClientDirectory, 'client-webassemblies'))
+    {
+        exclude '**/build/**', '**/zig-out/**', '**/.zig-cache/**', '**/node_modules/**'
+    }
+    outputs.file browserPage
+    outputs.dir new File(rootProject.lemonOutput, 'intermediate/browser/wasm')
 }
 
 task buildNodeBundle(type: Exec)
 {
     workingDir "${rootDir}/../nodejs-client"
-    commandLine pythonExe, 'build-node.py'
+    commandLine pythonExe, 'build-node.py', '--built-wasm'
     inputs.files nodeBuildInputs
     outputs.file nodeBundleFile
     outputs.file nodeFingerprintFile
-    mustRunAfter buildClientHtml
+    dependsOn buildClientHtml
 
     doLast
     {
@@ -257,8 +265,8 @@ task buildNodeBundle(type: Exec)
 task copyExternalHtml(type: Copy)
 {
     dependsOn buildClientHtml
-    from "${rootDir}/../../../client.html"
-    into "${projectDir}/src/main/assets"
+    from browserPage
+    into layout.buildDirectory.dir('generated/client-html')
 }
 
 // identical Wasm bytes remain valid after a timestamp change
@@ -286,9 +294,9 @@ task copyNodeProject(type: Sync)
     dependsOn buildNodeBundle
     dependsOn checkNodeBundleFresh
 
+    from nodeBundleFile
     from("${rootDir}/../nodejs-client")
     {
-        include 'bundle.js'
         include 'load-bundle.js'
         include 'android-main.js'
         include 'android-bridge-client.js'
@@ -299,7 +307,7 @@ task copyNodeProject(type: Sync)
         include 'vendor/ws/**'
         include 'vendor/ws-lock.json'
     }
-    into "${projectDir}/src/main/assets/nodejs-project"
+    into layout.buildDirectory.dir('generated/node-assets/nodejs-project')
 }
 
 preBuild.dependsOn copyExternalHtml

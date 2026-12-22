@@ -1,15 +1,17 @@
-#include "../../core/channel_groups.h"
 // this file tells clients about channels, membership changes and the selected channel maintainer
 
+#include "../../core/channel_groups.h"
 #include "server_msg.h"
 #include "../../base.h"
 #include "../../core/channel.h"
 #include "../../util.h"
 #include "../../../third-party/rxi-log/log.h"
 
+// static function declarations
+static void _server_msg_channel_internal__send_to_all_clients_with_visible_description(cJSON *root, cJSON *message, const char *description_key, channel_t *channel);
+
 /**
- * @brief tells a single client that the channel they tried to join is full (used by the capacity
- *        gate)
+ * @brief tells the requesting client the channel has reached its member limit
  *
  * @param client_t* receiver -> the client to notify
  * @param uint64 channel_id -> the full channel
@@ -28,63 +30,17 @@ void server_msg__channel__send_full_to_single_client(client_t *receiver, uint64 
     cJSON_AddNumberToObject(message, "channel_id", (double)channel_id);
 
     // send to the receiver
+    DBG_SERVER_MESSAGE log_info("Reporting a full channel");
     server_msg__delivery__send_json_to_client(receiver, root);
     cJSON_Delete(root);
 }
 
 /**
- * @brief sends a message about one channel to every client in one of two versions: the complete
- *        one, or one with an empty description for the clients that may not read this
- *        channel's description
- *
- * @param cJSON* root -> the complete message; this function changes it and the caller deletes it
- * @param cJSON* message -> the "message" object inside root
- * @param const char* description_key -> name of the field that holds the description
- * @param channel_t* channel -> the channel the message is about
- *
- * @attention the caller holds the clients lock and the channels lock
- *
- * @return void
- */
-static void _server_msg_channel_internal__send_to_all_clients_with_visible_description(cJSON *root, cJSON *message, const char *description_key, channel_t *channel)
-{
-    char *plaintext = NULL_POINTER;
-    char *plaintext_hidden = NULL_POINTER;
-    client_t *client_in_loop = NULL_POINTER;
-    uint64 x = 0;
-
-    // complete version
-    cJSON_AddBoolToObject(message, "is_description_hidden", FALSE);
-    plaintext = cJSON_PrintUnformatted(root);
-
-    // version without description
-    cJSON_ReplaceItemInObjectCaseSensitive(message, description_key, cJSON_CreateString(""));
-    cJSON_ReplaceItemInObjectCaseSensitive(message, "is_description_hidden", cJSON_CreateBool(TRUE));
-    plaintext_hidden = cJSON_PrintUnformatted(root);
-
-    // send to clients
-    for (x = 0; x < g_server_settings.max_client_count; x++)
-    {
-        client_in_loop = &g_clients_array[x];
-        if (client_in_loop->is_existing == FALSE || client_in_loop->is_authenticated == FALSE || client_in_loop->is_music_bot == TRUE)
-        {
-            continue;
-        }
-        server_msg__delivery__send_text_to_client(client_in_loop, channel__is_description_visible(client_in_loop, channel) == TRUE ? plaintext : plaintext_hidden);
-    }
-
-    // free both texts
-    cJSON_free(plaintext);
-    cJSON_free(plaintext_hidden);
-}
-
-/**
- * @brief sends one client a channel's description, or tells it that the description is hidden
- *        from now on. Used when the client's rights or the channel's required view power changed
+ * @brief refreshes the channel description or hides it according to current permissions
  *
  * @param client_t* receiver -> the client that is told
  * @param channel_t* channel -> the channel
- * @param boole is_visible -> TRUE to send the description; FALSE to send an empty one marked as hidden
+ * @param boole is_visible -> TRUE to send the description. FALSE to send an empty one marked as hidden
  *
  * @attention the caller holds the clients lock and the channels lock
  *
@@ -112,8 +68,7 @@ void server_msg__channel__send_description_to_single_client(client_t *receiver, 
 }
 
 /**
- * @brief this function sends channel list to single client. Called when client sents
- *        challenge_response message to server during authentication process
+ * @brief sends the channel list to a client during login
  *
  * @param client_t* receiver -> the client that receives it
  *
@@ -181,14 +136,13 @@ void server_msg__channel__send_list_to_single_client(client_t *receiver)
 }
 
 /**
- * @brief this function sends the maintainer of the current channel the client just joined. Used
- *        when the client joins the server or when it switches channel
+ * @brief tells a client which member maintains the keys for its new channel
  *
  * @param client_t* receiver -> the client to send the maintainer id to
  * @param channel_t* channel -> the channel
  * @param uint64 maintainer_id -> the maintainer client id to announce, as a payload value
  *
- * @attention sometimes parameter id_of_client_that_joined_the_channel can have the value as id_of_client_that_is_maintainer_of_channel
+ * @attention the receiver may also be the maintainer
  *
  * @return void
  */
@@ -215,12 +169,12 @@ void server_msg__channel__send_maintainer_id_to_single_client(client_t *receiver
 }
 
 /**
- * @brief broadcasts a channel-created event to all clients
+ * @brief broadcasts a channel created event to all clients
  *
  * @param channel_t* channel -> the new channel
  * @param client_t* creator -> the client that created it
  *
- * @attention this function is called within two acquired read locks, clients_global_rwlock_guard and channels_global_rwlock_guard
+ * @attention the caller holds at least the clients and channels read locks
  *
  * @return void
  */
@@ -266,12 +220,12 @@ void server_msg__channel__send_create_message_to_all_clients(channel_t *channel,
 }
 
 /**
- * @brief broadcasts a channel-edited event to all clients
+ * @brief broadcasts a channel edited event to all clients
  *
  * @param channel_t* channel -> the edited channel
  * @param client_t* editor -> the client that performed the edit, sent along so receivers know who changed the channel
  *
- * @attention this function is called within two acquired read locks, clients_global_rwlock_guard and channels_global_rwlock_guard
+ * @attention the caller holds at least the clients and channels read locks
  *
  * @return void
  */
@@ -331,8 +285,8 @@ void server_msg__channel__send_join_message_to_all_clients(client_t *subject, ch
     cJSON *root_hidden = NULL_POINTER;
     cJSON *message_hidden = NULL_POINTER;
     uint64 x = 0;
-    char *plaintext = NULL_POINTER;
-    char *plaintext_hidden = NULL_POINTER;
+    server_msg_shared_text_t *plaintext = NULL_POINTER;
+    server_msg_shared_text_t *plaintext_hidden = NULL_POINTER;
     client_t *client_in_loop = NULL_POINTER;
     char *song_name = NULL_POINTER;
     boole is_streaming_song = FALSE;
@@ -354,7 +308,7 @@ void server_msg__channel__send_join_message_to_all_clients(client_t *subject, ch
         cJSON_AddStringToObject(message_hidden, "reason", reason);
     }
 
-    // clients not in same channel will not receive real time microphone usage information from the client that switched the channel
+    // hide live microphone activity outside the new channel
     is_streaming_song = subject->is_streaming_song;
     audio_state = subject->audio_state;
     song_name = subject->song_name;
@@ -379,7 +333,7 @@ void server_msg__channel__send_join_message_to_all_clients(client_t *subject, ch
     cJSON_AddStringToObject(message, "song_name", song_name);
 
     // convert it to text
-    plaintext = cJSON_PrintUnformatted(root);
+    plaintext = server_msg__delivery__prepare_shared_text(root);
 
     // fill the hidden version
     cJSON_AddNumberToObject(message_hidden, "channel_id", (double)-1);
@@ -388,7 +342,7 @@ void server_msg__channel__send_join_message_to_all_clients(client_t *subject, ch
     cJSON_AddNumberToObject(message_hidden, "audio_state", audio_state);
     cJSON_AddBoolToObject(message_hidden, "is_streaming_song", is_streaming_song);
     cJSON_AddStringToObject(message_hidden, "song_name", song_name);
-    plaintext_hidden = cJSON_PrintUnformatted(root_hidden);
+    plaintext_hidden = server_msg__delivery__prepare_shared_text(root_hidden);
 
     // send the matching version
     for (x = 0; x < g_server_settings.max_client_count; x++)
@@ -419,21 +373,22 @@ void server_msg__channel__send_join_message_to_all_clients(client_t *subject, ch
         is_hide_client_active = (boole)(channel__are_members_visible(client_in_loop, new_channel) == FALSE);
 
         // hide the channel id when member visibility is restricted
-        server_msg__delivery__send_text_to_client(client_in_loop, is_hide_client_active == TRUE ? plaintext_hidden : plaintext);
+        server_msg__delivery__queue_shared_text(client_in_loop, is_hide_client_active == TRUE ? plaintext_hidden : plaintext, FALSE);
     }
 
     // free both versions
-    util__free_json_message(root, plaintext);
-    util__free_json_message(root_hidden, plaintext_hidden);
+    server_msg__delivery__release_shared_text(plaintext);
+    cJSON_Delete(root);
+    server_msg__delivery__release_shared_text(plaintext_hidden);
+    cJSON_Delete(root_hidden);
 }
 
 /**
- * @brief refreshes one client's visibility without moving the subject
- *        hides active microphone and song details from receivers outside the channel
+ * @brief refreshes visible membership details without moving the subject
  *
+ * @param client_t* receiver -> client that receives the channel change
  * @param client_t* subject -> the client whose channel change is being announced
  * @param channel_t* new_channel -> channel that the subject joined
- * @param client_t* receiver -> client that receives the channel change
  * @param boole is_channel_visible -> FALSE sends -1 instead of the channel id: the receiver may not see where the subject is
  *
  * @return void
@@ -452,7 +407,7 @@ void server_msg__channel__send_join_message_to_single_client(client_t *receiver,
     // write the debug log
     DBG_SERVER_MESSAGE_HIGH_LVL_PERSPECTIVE log_info("%s", __func__);
 
-    // clients not in same channel will not receive real time microphone usage information from the client that switched the channel
+    // hide live microphone activity outside the new channel
     is_streaming_song = subject->is_streaming_song;
     audio_state = subject->audio_state;
     song_name = subject->song_name;
@@ -488,7 +443,7 @@ void server_msg__channel__send_join_message_to_single_client(client_t *receiver,
  * @param channel_t* channel -> the channel whose members receive it
  * @param uint64 maintainer_id -> the maintainer client id to announce, as a payload value
  *
- * @attention used within write lock for clients and channels
+ * @attention the caller holds the clients and channels write locks
  *
  * @return void
  */
@@ -517,12 +472,12 @@ void server_msg__channel__send_maintainer_id_to_clients_in_same_channel(channel_
 }
 
 /**
- * @brief broadcasts a channel-deleted event to all clients
+ * @brief broadcasts a channel deleted event to all clients
  *
  * @param uint64 deleted_channel_id -> id of the deleted channel
  * @param uint64 channel_deletor_id -> id of the client that deleted it
  *
- * @attention used within write lock for clients and channels
+ * @attention the caller holds the clients and channels write locks
  *
  * @return void
  */
@@ -556,8 +511,7 @@ void server_msg__channel__send_delete_message_to_all_clients(uint64 deleted_chan
 }
 
 /**
- * @brief broadcasts a channel's icon change to every authenticated client so their channel row
- *        updates live
+ * @brief announces a channel icon change to authenticated clients
  *
  * @param uint64 channel_id -> id of the channel whose icon changed
  * @param boole has_channel_icon -> whether the channel now has an icon
@@ -616,11 +570,9 @@ void server_msg__channel__send_call_event_to_idle_client(client_t *receiver, cli
 }
 
 /**
- * @brief this function sends client_going_to_idle_mode to all authenticated clients
+ * @brief sends client_going_to_idle_mode to all authenticated clients
  *
  * @param client_t* subject -> the client that is going to idle mode
- *
- * @attention
  *
  * @return void
  */
@@ -646,12 +598,10 @@ void server_msg__channel__send_client_going_to_idle_mode_info_to_all_clients(cli
 }
 
 /**
- * @brief this function sends client_coming_back_from_idle_mode to all authenticated clients
+ * @brief sends client_coming_back_from_idle_mode to all authenticated clients
  *
  * @param client_t* subject -> the client coming back from idle mode
  * @param uint64 channel_the_client_joins -> id of the channel the client joins on return
- *
- * @attention
  *
  * @return void
  */
@@ -659,8 +609,8 @@ void server_msg__channel__send_client_coming_back_from_idle_mode_info_to_all_cli
 {
     cJSON *root = NULL_POINTER;
     cJSON *message = NULL_POINTER;
-    char *plaintext = NULL_POINTER;
-    char *plaintext_hidden = NULL_POINTER;
+    server_msg_shared_text_t *plaintext = NULL_POINTER;
+    server_msg_shared_text_t *plaintext_hidden = NULL_POINTER;
     client_t *client_in_loop = NULL_POINTER;
     uint64 x = 0;
 
@@ -674,12 +624,12 @@ void server_msg__channel__send_client_coming_back_from_idle_mode_info_to_all_cli
     cJSON_AddNumberToObject(message, "client_id", (double)subject->client_id);
     cJSON_AddNumberToObject(message, "channel_id", (double)channel_the_client_joins);
     cJSON_AddNumberToObject(message, "channel_group_id", subject->channel_group_role);
-    plaintext = cJSON_PrintUnformatted(root);
+    plaintext = server_msg__delivery__prepare_shared_text(root);
 
     // the version for the clients that may not see who is in that channel
     cJSON_ReplaceItemInObjectCaseSensitive(message, "channel_id", cJSON_CreateNumber((double)-1));
     cJSON_ReplaceItemInObjectCaseSensitive(message, "channel_group_id", cJSON_CreateNumber(0));
-    plaintext_hidden = cJSON_PrintUnformatted(root);
+    plaintext_hidden = server_msg__delivery__prepare_shared_text(root);
 
     // send to clients
     for (x = 0; x < g_server_settings.max_client_count; x++)
@@ -689,11 +639,55 @@ void server_msg__channel__send_client_coming_back_from_idle_mode_info_to_all_cli
         {
             continue;
         }
-        server_msg__delivery__send_text_to_client(client_in_loop, channel__is_client_location_visible(client_in_loop, subject) == TRUE ? plaintext : plaintext_hidden);
+        server_msg__delivery__queue_shared_text(client_in_loop, channel__is_client_location_visible(client_in_loop, subject) == TRUE ? plaintext : plaintext_hidden, FALSE);
     }
 
     // free both texts
-    cJSON_free(plaintext);
-    cJSON_free(plaintext_hidden);
+    server_msg__delivery__release_shared_text(plaintext);
+    server_msg__delivery__release_shared_text(plaintext_hidden);
     cJSON_Delete(root);
+}
+
+/**
+ * @brief sends a channel update with an empty description for clients who lack permission to read it
+ *
+ * @param cJSON* root -> the complete message. this function changes it and the caller deletes it
+ * @param cJSON* message -> the "message" object inside root
+ * @param const char* description_key -> name of the field that holds the description
+ * @param channel_t* channel -> the channel the message is about
+ *
+ * @attention the caller holds the clients lock and the channels lock
+ *
+ * @return void
+ */
+static void _server_msg_channel_internal__send_to_all_clients_with_visible_description(cJSON *root, cJSON *message, const char *description_key, channel_t *channel)
+{
+    server_msg_shared_text_t *plaintext = NULL_POINTER;
+    server_msg_shared_text_t *plaintext_hidden = NULL_POINTER;
+    client_t *client_in_loop = NULL_POINTER;
+    uint64 x = 0;
+
+    // complete version
+    cJSON_AddBoolToObject(message, "is_description_hidden", FALSE);
+    plaintext = server_msg__delivery__prepare_shared_text(root);
+
+    // version without description
+    cJSON_ReplaceItemInObjectCaseSensitive(message, description_key, cJSON_CreateString(""));
+    cJSON_ReplaceItemInObjectCaseSensitive(message, "is_description_hidden", cJSON_CreateBool(TRUE));
+    plaintext_hidden = server_msg__delivery__prepare_shared_text(root);
+
+    // send to clients
+    for (x = 0; x < g_server_settings.max_client_count; x++)
+    {
+        client_in_loop = &g_clients_array[x];
+        if (client_in_loop->is_existing == FALSE || client_in_loop->is_authenticated == FALSE || client_in_loop->is_music_bot == TRUE)
+        {
+            continue;
+        }
+        server_msg__delivery__queue_shared_text(client_in_loop, channel__is_description_visible(client_in_loop, channel) == TRUE ? plaintext : plaintext_hidden, FALSE);
+    }
+
+    // free both texts
+    server_msg__delivery__release_shared_text(plaintext);
+    server_msg__delivery__release_shared_text(plaintext_hidden);
 }

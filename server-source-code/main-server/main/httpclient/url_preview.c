@@ -1,25 +1,6 @@
+// this file extracts the title, description and image for a link preview
+
 #include "../clib/clib.h"
-// this file creates the URL preview shown when a client posts a website link
-// in chat. The feature must be enabled in the server settings. It finds the
-// page's title, description, site name and picture so the client can display
-// them below the message
-//
-// it reads the downloaded page without running the website's JavaScript
-// pictures are downloaded here and sent as image bytes so the receiving
-// clients do not have to contact the website themselves
-// the result keeps only the pieces needed by the card. Its image_data member
-// owns an allocated data URL, or is NULL when no supported picture was found
-// call url_preview__free() when the result is no longer needed
-//
-// open Graph fields are preferred, followed by Twitter card fields and the
-// ordinary HTML title and description. Pages must return HTML without
-// compression. Sites that require login or JavaScript may have no preview
-// pages are limited to 1 MiB and pictures to 256 KiB. Oversized or unsupported
-// pictures are omitted while the title and description are kept
-// each download follows at most three redirects, checking the actual network
-// address before every connection. Each connection gets eight seconds after
-// DNS lookup; DNS itself uses the operating system's timeout. Redirects and
-// pictures start another connection, so the complete lookup can take longer
 #include "httpclient.h"
 #include "url_preview.h"
 #include <ctype.h>
@@ -28,11 +9,12 @@
 #include <string.h>
 #include <mbedtls/base64.h>
 
-#define PREVIEW_PAGE_LIMIT (1024u * 1024u)
-#define PREVIEW_IMAGE_LIMIT (256u * 1024u)
-#define PREVIEW_REDIRECT_LIMIT 3
+// local defines
+#define LOCAL_DEFINE__PREVIEW_PAGE_LIMIT (1024u * 1024u)
+#define LOCAL_DEFINE__PREVIEW_IMAGE_LIMIT (256u * 1024u)
+#define LOCAL_DEFINE__PREVIEW_REDIRECT_LIMIT 3
 
-// declarations
+// static function declarations
 static boole _url_preview_internal__same(const char *left, const char *right);
 static boole _url_preview_internal__starts_with(const char *text, const char *prefix);
 static const char *_url_preview_internal__find(const char *text, const char *wanted);
@@ -41,11 +23,420 @@ static void _url_preview_internal__text(const char *source, uint64 length, char 
 static void _url_preview_internal__choose(char *output, uint64 capacity, const char *value, int64 priority, int64 *previous);
 static void _url_preview_internal__remove_directory_steps(char *url);
 static boole _url_preview_internal__header(const char *headers, const char *name, char *output, uint64 capacity);
-static boole _url_preview_internal__download(char *url, uint64 url_capacity, uint64 limit, httpclient_response_t *response);
+static boole _url_preview_internal__download(char *url, uint64 capacity_bytes, uint64 limit_bytes, httpclient_response_t *response, boole *skip_shared_cache);
 
 /**
- * @brief checks whether two strings contain the same text, ignoring uppercase and lowercase
- *        letters
+ * @brief extracts preview details from the page
+ *
+ * @param const char* html -> the HTML text, ending with a zero byte
+ * @param url_preview_t* preview -> the initialized preview whose text and image URL fields are filled
+ *
+ * @return void
+ */
+void url_preview__read_html(const char *html, url_preview_t *preview)
+{
+    const char *name_start = NULL_POINTER;
+    char tag[32] = { 0 };
+    char name[128] = { 0 };
+    char property[128] = { 0 };
+    char content[4097] = { 0 };
+    const char *attribute_start = NULL_POINTER;
+    char attribute[64] = { 0 };
+    char quote = 0;
+    const char *value = NULL_POINTER;
+    uint64 length = 0;
+    const char *end = NULL_POINTER;
+    const char *key = NULL_POINTER;
+    int64 description_rank = 0;
+    int64 priority = 0;
+    int64 title_priority = 0;
+    int64 description_priority = 0;
+    int64 image_priority = 0;
+    const char *cursor = NULL_POINTER;
+
+    cursor = html;
+
+    // find HTML tags
+    while ((cursor = clib__strchr(cursor, '<')) != NULL)
+    {
+        // skip HTML comments
+        if (!clib__strncmp(cursor, "<!--", 4))
+        {
+            cursor = clib__strstr(cursor + 4, "-->");
+            if (cursor == NULL)
+            {
+                break;
+            }
+            cursor += 3;
+            continue;
+        }
+
+        // check closing tags
+        cursor++;
+        if (*cursor == '/')
+        {
+            if (_url_preview_internal__starts_with(cursor, "/head"))
+            {
+                break;
+            }
+            continue;
+        }
+
+        // read tag name
+        name_start = cursor;
+        while (clib__isalnum((uint8)*cursor))
+        {
+            cursor++;
+        }
+        clib__memset(tag, 0, sizeof(tag));
+        _url_preview_internal__copy(tag, sizeof(tag), name_start, (uint64)(cursor - name_start));
+
+        // clear attribute values
+        clib__memset(name, 0, sizeof(name));
+        clib__memset(property, 0, sizeof(property));
+        clib__memset(content, 0, sizeof(content));
+
+        // respect quoted attribute values
+        while (*cursor && *cursor != '>')
+        {
+            // skip the spaces
+            while (clib__isspace((uint8)*cursor) || *cursor == '/')
+            {
+                cursor++;
+            }
+            if (!*cursor || *cursor == '>')
+            {
+                break;
+            }
+
+            // read attribute name
+            attribute_start = cursor;
+            while (*cursor && !clib__isspace((uint8)*cursor) && *cursor != '=' && *cursor != '>')
+            {
+                cursor++;
+            }
+            clib__memset(attribute, 0, sizeof(attribute));
+            _url_preview_internal__copy(attribute, sizeof(attribute), attribute_start, (uint64)(cursor - attribute_start));
+
+            // find the equals sign
+            while (clib__isspace((uint8)*cursor))
+            {
+                cursor++;
+            }
+            if (*cursor != '=')
+            {
+                continue;
+            }
+            cursor++;
+            while (clib__isspace((uint8)*cursor))
+            {
+                cursor++;
+            }
+
+            // read attribute value
+            quote = *cursor == '"' || *cursor == '\'' ? *cursor++ : 0;
+            value = cursor;
+            while (*cursor && (quote ? *cursor != quote : !clib__isspace((uint8)*cursor) && *cursor != '>'))
+            {
+                cursor++;
+            }
+            length = (uint64)(cursor - value);
+
+            // store known attributes
+            if (_url_preview_internal__same(attribute, "name"))
+            {
+                _url_preview_internal__copy(name, sizeof(name), value, length);
+            }
+            else if (_url_preview_internal__same(attribute, "property"))
+            {
+                _url_preview_internal__copy(property, sizeof(property), value, length);
+            }
+            else if (_url_preview_internal__same(attribute, "content"))
+            {
+                _url_preview_internal__copy(content, sizeof(content), value, length);
+            }
+
+            // skip closing quote
+            if (quote && *cursor == quote)
+            {
+                cursor++;
+            }
+        }
+
+        // check for text end
+        if (!*cursor)
+        {
+            break;
+        }
+        cursor++;
+
+        // skip scripts
+        if (_url_preview_internal__same(tag, "script") || _url_preview_internal__same(tag, "style"))
+        {
+            cursor = _url_preview_internal__find(cursor, _url_preview_internal__same(tag, "script") ? "</script" : "</style");
+            if (cursor == NULL)
+            {
+                break;
+            }
+            continue;
+        }
+
+        // read page title
+        if (_url_preview_internal__same(tag, "title"))
+        {
+            end = _url_preview_internal__find(cursor, "</title");
+            if (end == NULL)
+            {
+                // stop at an unclosed title
+                break;
+            }
+
+            // store title if none
+            if (title_priority == 0)
+            {
+                _url_preview_internal__text(cursor, (uint64)(end - cursor), preview->title, sizeof(preview->title));
+                title_priority = preview->title[0] ? 1 : 0;
+            }
+            cursor = end;
+        }
+        else if (_url_preview_internal__same(tag, "meta"))
+        {
+            // choose preview fields
+            key = property[0] ? property : name;
+            if (_url_preview_internal__same(key, "og:title") || _url_preview_internal__same(key, "twitter:title"))
+            {
+                _url_preview_internal__choose(preview->title, sizeof(preview->title), content, _url_preview_internal__same(key, "og:title") ? 3 : 2, &title_priority);
+            }
+            else if (_url_preview_internal__same(key, "og:description") || _url_preview_internal__same(key, "twitter:description") || _url_preview_internal__same(key, "description"))
+            {
+                description_rank = _url_preview_internal__same(key, "og:description") ? 3 : _url_preview_internal__same(key, "twitter:description") ? 2 : 1;
+                _url_preview_internal__choose(preview->description, sizeof(preview->description), content, description_rank, &description_priority);
+            }
+            else if (_url_preview_internal__same(key, "og:image") || _url_preview_internal__same(key, "og:image:secure_url") || _url_preview_internal__same(key, "twitter:image"))
+            {
+                priority = _url_preview_internal__same(key, "og:image:secure_url") ? 4 : _url_preview_internal__same(key, "og:image") ? 3 : 2;
+                _url_preview_internal__choose(preview->image_url, sizeof(preview->image_url), content, priority, &image_priority);
+            }
+            else if (_url_preview_internal__same(key, "og:site_name"))
+            {
+                _url_preview_internal__text(content, clib__strlen(content), preview->site_name, sizeof(preview->site_name));
+            }
+        }
+    }
+}
+
+/**
+ * @brief turns a page-relative picture or redirect link into a complete HTTP or HTTPS URL
+ *
+ * @param const char* base -> the absolute URL of the page containing the link
+ * @param const char* reference -> the absolute or relative link to resolve
+ * @param char* output -> receives the resolved URL and an ending zero byte
+ * @param uint64 capacity -> the size of output in bytes
+ *
+ * @return boole -> TRUE when the complete URL fits and passes validation, otherwise FALSE
+ */
+boole url_preview__absolute_url(const char *base, const char *reference, char *output, uint64 capacity)
+{
+    char clean[2049] = { 0 };
+    uint64 length = 0;
+    int64 written = 0;
+    char *query = NULL_POINTER;
+    char *slash = NULL_POINTER;
+    httpclient_url_t parsed;
+
+    // check arguments
+    if (httpclient__parse_url(base, &parsed) != HTTPCLIENT_OK || reference == NULL || capacity == 0 || capacity > SIZE_MAX)
+    {
+        return 0;
+    }
+
+    // remove URL fragment
+    length = strcspn(reference, "#");
+    if (length >= sizeof(clean))
+    {
+        return 0;
+    }
+    _url_preview_internal__copy(clean, sizeof(clean), reference, length);
+
+    // resolve relative link
+    if (_url_preview_internal__starts_with(clean, "http://") || _url_preview_internal__starts_with(clean, "https://"))
+    {
+        written = clib__string_format(output, capacity, "%s", clean);
+    }
+    else if (clean[0] == '/' && clean[1] == '/')
+    {
+        written = clib__string_format(output, capacity, "%s:%s", parsed.is_https ? "https" : "http", clean);
+    }
+    else
+    {
+        // check for another scheme
+        if (strcspn(clean, ":") < strcspn(clean, "/?"))
+        {
+            return 0;
+        }
+
+        // remove base query
+        query = (char *)clib__strchr(parsed.target, '?');
+        if (query != NULL && clean[0] != 0)
+        {
+            *query = 0;
+        }
+
+        // keep base directory
+        if (clean[0] != '/' && clean[0] != '?' && clean[0] != 0)
+        {
+            slash = (char *)clib__strrchr(parsed.target, '/');
+            slash[1] = 0;
+        }
+
+        // build complete URL
+        written = clib__string_format(output, capacity, "%s://%s%s%s:%s%s%s", parsed.is_https ? "https" : "http", parsed.is_ipv6 ? "[" : "", parsed.host, parsed.is_ipv6 ? "]" : "", parsed.port, clean[0] == '/' ? "" : parsed.target, clean);
+    }
+
+    // validate complete URL
+    if (written <= 0 || (uint64)written >= capacity || httpclient__parse_url(output, &parsed) != HTTPCLIENT_OK)
+    {
+        return 0;
+    }
+
+    // resolve directory steps
+    _url_preview_internal__remove_directory_steps(output);
+    return 1;
+}
+
+/**
+ * @brief downloads the preview page and optional image
+ *
+ * @param const char* url -> the absolute website URL, limited to 2048 characters
+ * @param url_preview_t* preview -> an empty preview that receives text and optional allocated image data. Release it with url_preview__free()
+ *
+ * @return boole -> TRUE when a title or description was found, even if no picture was available, otherwise FALSE
+ */
+boole url_preview__resolve(const char *url, url_preview_t *preview)
+{
+    httpclient_response_t response = { 0 };
+    boole success = FALSE;
+    char content_type[128] = { 0 };
+    char *separator = NULL_POINTER;
+    char image_url[2049] = { 0 };
+    const char *mime = NULL_POINTER;
+    uint8 *bytes = NULL_POINTER;
+    uint64 capacity = 0;
+    int64 prefix = 0;
+    size_t written = 0; // mbedTLS requires size_t*
+
+    // clear the preview
+    clib__memset(preview, 0, sizeof(*preview));
+
+    // check the URL
+    if (url == NULL || clib__strlen(url) > 2048)
+    {
+        return 0;
+    }
+
+    // copy the URL
+    clib__string_copy(preview->url, sizeof(preview->url), url);
+
+    // download preview page
+    success = _url_preview_internal__download(preview->url, sizeof(preview->url), LOCAL_DEFINE__PREVIEW_PAGE_LIMIT, &response, &preview->skip_shared_cache);
+
+    // check HTML type
+    if (success && _url_preview_internal__header(response.headers, "Content-Type", content_type, sizeof(content_type)))
+    {
+        separator = (char *)clib__strchr(content_type, ';');
+        if (separator != NULL)
+        {
+            *separator = 0;
+        }
+        success = _url_preview_internal__same(content_type, "text/html") || _url_preview_internal__same(content_type, "application/xhtml+xml");
+    }
+    else
+    {
+        success = 0;
+    }
+    if (success)
+    {
+        // extract preview fields
+        url_preview__read_html((const char *)response.body, preview);
+        success = preview->title[0] || preview->description[0];
+    }
+
+    // free the response
+    httpclient__response_free(&response);
+
+    // preview has no text
+    if (!success)
+    {
+        return 0;
+    }
+
+    // no usable picture URL
+    if (!preview->image_url[0] || !url_preview__absolute_url(preview->url, preview->image_url, image_url, sizeof(image_url)))
+    {
+        return 1;
+    }
+
+    // download preview image
+    if (_url_preview_internal__download(image_url, sizeof(image_url), LOCAL_DEFINE__PREVIEW_IMAGE_LIMIT, &response, &preview->skip_shared_cache))
+    {
+        mime = NULL;
+        bytes = response.body;
+
+        // check image signature
+        if (response.body_size >= 8 && !clib__memcmp(bytes, "\x89PNG\r\n\x1a\n", 8))
+        {
+            mime = "image/png";
+        }
+        else if (response.body_size >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff)
+        {
+            mime = "image/jpeg";
+        }
+        else if (response.body_size >= 6 && (!clib__memcmp(bytes, "GIF87a", 6) || !clib__memcmp(bytes, "GIF89a", 6)))
+        {
+            mime = "image/gif";
+        }
+        else if (response.body_size >= 12 && !clib__memcmp(bytes, "RIFF", 4) && !clib__memcmp(bytes + 8, "WEBP", 4))
+        {
+            mime = "image/webp";
+        }
+        if (mime != NULL)
+        {
+            // encode image data
+            capacity = ((uint64)response.body_size + 2) / 3 * 4 + 64;
+            preview->image_data = malloc(capacity);
+            if (preview->image_data != NULL)
+            {
+                prefix = clib__string_format(preview->image_data, capacity, "data:%s;base64,", mime);
+                written = 0;
+                if (mbedtls_base64_encode((uint8 *)preview->image_data + prefix, capacity - (uint64)prefix, &written, response.body, response.body_size) != 0)
+                {
+                    free(preview->image_data);
+                    preview->image_data = NULL;
+                }
+            }
+        }
+    }
+
+    // free the response
+    httpclient__response_free(&response);
+    return 1;
+}
+
+/**
+ * @brief frees a URL preview picture and clears the preview for reuse
+ *
+ * @param url_preview_t* preview -> an initialized preview to clear. This pointer must not be NULL
+ *
+ * @return void
+ */
+void url_preview__free(url_preview_t *preview)
+{
+    free(preview->image_data);
+    clib__memset(preview, 0, sizeof(*preview));
+}
+
+/**
+ * @brief compares two strings for equality
  *
  * @param const char* left -> the first string, ending with a zero byte
  * @param const char* right -> the second string, ending with a zero byte
@@ -57,7 +448,7 @@ static boole _url_preview_internal__same(const char *left, const char *right)
     // compare the letters
     while (*left && *right)
     {
-        if (clib__tolower((ubyte)*left++) != clib__tolower((ubyte)*right++))
+        if (clib__tolower((uint8)*left++) != clib__tolower((uint8)*right++))
         {
             return 0;
         }
@@ -66,8 +457,7 @@ static boole _url_preview_internal__same(const char *left, const char *right)
 }
 
 /**
- * @brief checks whether a string starts with the requested text, ignoring uppercase and lowercase
- *        letters
+ * @brief checks the start of a string
  *
  * @param const char* text -> the string to check, ending with a zero byte
  * @param const char* prefix -> the text that must appear at the start
@@ -79,7 +469,7 @@ static boole _url_preview_internal__starts_with(const char *text, const char *pr
     // compare the prefix
     while (*prefix)
     {
-        if (clib__tolower((ubyte)*text++) != clib__tolower((ubyte)*prefix++))
+        if (clib__tolower((uint8)*text++) != clib__tolower((uint8)*prefix++))
         {
             return 0;
         }
@@ -98,13 +488,15 @@ static boole _url_preview_internal__starts_with(const char *text, const char *pr
 static const char *_url_preview_internal__find(const char *text, const char *wanted)
 {
     uint64 index = 0;
-    uint64 size = clib__strlen(wanted);
+    uint64 size = 0;
+
+    size = clib__strlen(wanted);
 
     // try every position
     for (; *text; text++)
     {
         index = 0;
-        while (index < size && text[index] && clib__tolower((ubyte)text[index]) == clib__tolower((ubyte)wanted[index]))
+        while (index < size && text[index] && clib__tolower((uint8)text[index]) == clib__tolower((uint8)wanted[index]))
         {
             index++;
         }
@@ -142,9 +534,6 @@ static void _url_preview_internal__copy(char *output, uint64 capacity, const cha
 /**
  * @brief turns text read from HTML into the readable text shown in a URL preview
  *
- * it reads HTML character references such as &amp; and &#233;, keeps valid UTF-8
- * characters whole when shortening the text, and turns line breaks into spaces
- *
  * @param const char* source -> the HTML text to read
  * @param uint64 length -> the maximum number of source bytes to read
  * @param char* output -> the buffer that receives the cleaned text and an ending zero byte
@@ -167,8 +556,8 @@ static void _url_preview_internal__text(const char *source, uint64 length, char 
     uint64 decoded = 0;
     boole valid = FALSE;
     uint64 part = 0;
-    ubyte byte = 0;
-    ubyte bytes[4] = { 0 };
+    uint8 byte = 0;
+    uint8 bytes[4] = { 0 };
     uint64 count = 0;
     uint64 written = 0;
 
@@ -176,7 +565,7 @@ static void _url_preview_internal__text(const char *source, uint64 length, char 
     for (index = 0; index < length && source[index];)
     {
         // read one byte
-        code = (ubyte)source[index];
+        code = (uint8)source[index];
         consumed = 1;
 
         // decode HTML entities
@@ -251,7 +640,7 @@ static void _url_preview_internal__text(const char *source, uint64 length, char 
             // read following bytes
             for (part = 1; valid && part < input_count; part++)
             {
-                byte = (ubyte)source[index + part];
+                byte = (uint8)source[index + part];
                 valid = (byte & 0xc0) == 0x80;
                 decoded = (decoded << 6) | (byte & 63);
             }
@@ -280,28 +669,28 @@ static void _url_preview_internal__text(const char *source, uint64 length, char 
         count = 1;
         if (code < 128)
         {
-            bytes[0] = (ubyte)code;
+            bytes[0] = (uint8)code;
         }
         else if (code < 2048)
         {
             count = 2;
-            bytes[0] = (ubyte)(0xc0 | (code >> 6));
-            bytes[1] = (ubyte)(0x80 | (code & 63));
+            bytes[0] = (uint8)(0xc0 | (code >> 6));
+            bytes[1] = (uint8)(0x80 | (code & 63));
         }
         else if (code < 65536)
         {
             count = 3;
-            bytes[0] = (ubyte)(0xe0 | (code >> 12));
-            bytes[1] = (ubyte)(0x80 | ((code >> 6) & 63));
-            bytes[2] = (ubyte)(0x80 | (code & 63));
+            bytes[0] = (uint8)(0xe0 | (code >> 12));
+            bytes[1] = (uint8)(0x80 | ((code >> 6) & 63));
+            bytes[2] = (uint8)(0x80 | (code & 63));
         }
         else
         {
             count = 4;
-            bytes[0] = (ubyte)(0xf0 | (code >> 18));
-            bytes[1] = (ubyte)(0x80 | ((code >> 12) & 63));
-            bytes[2] = (ubyte)(0x80 | ((code >> 6) & 63));
-            bytes[3] = (ubyte)(0x80 | (code & 63));
+            bytes[0] = (uint8)(0xf0 | (code >> 18));
+            bytes[1] = (uint8)(0x80 | ((code >> 12) & 63));
+            bytes[2] = (uint8)(0x80 | ((code >> 6) & 63));
+            bytes[3] = (uint8)(0x80 | (code & 63));
         }
 
         // fit whole character
@@ -326,8 +715,7 @@ static void _url_preview_internal__text(const char *source, uint64 length, char 
 }
 
 /**
- * @brief replaces a preview field when a new nonempty value has a higher priority than the current
- *        one
+ * @brief updates a preview field with a new value
  *
  * @param char* output -> the preview field to update with cleaned HTML text
  * @param uint64 capacity -> the size of output in bytes, which must be greater than zero
@@ -351,214 +739,7 @@ static void _url_preview_internal__choose(char *output, uint64 capacity, const c
 }
 
 /**
- * @brief reads a downloaded page for the title, description, site name and picture used in a URL
- *        preview
- *
- * scripts are skipped. Open Graph values take priority over Twitter and ordinary tags
- *
- * @param const char* html -> the HTML text, ending with a zero byte
- * @param url_preview_t* preview -> the initialized preview whose text and image URL fields are filled
- *
- * @return void
- */
-void url_preview__read_html(const char *html, url_preview_t *preview)
-{
-    const char *name_start = NULL_POINTER;
-    char tag[32] = { 0 };
-    char name[128] = { 0 };
-    char property[128] = { 0 };
-    char content[4097] = { 0 };
-    const char *attribute_start = NULL_POINTER;
-    char attribute[64] = { 0 };
-    char quote = 0;
-    const char *value = NULL_POINTER;
-    uint64 length = 0;
-    const char *end = NULL_POINTER;
-    const char *key = NULL_POINTER;
-    int64 description_rank = 0;
-    int64 priority = 0;
-    int64 title_priority = 0;
-    int64 description_priority = 0;
-    int64 image_priority = 0;
-    const char *cursor = html;
-
-    // find HTML tags
-    while ((cursor = clib__strchr(cursor, '<')) != NULL)
-    {
-        // skip HTML comments
-        if (!clib__strncmp(cursor, "<!--", 4))
-        {
-            cursor = clib__strstr(cursor + 4, "-->");
-            if (cursor == NULL)
-            {
-                break;
-            }
-            cursor += 3;
-            continue;
-        }
-
-        // check closing tags
-        cursor++;
-        if (*cursor == '/')
-        {
-            if (_url_preview_internal__starts_with(cursor, "/head"))
-            {
-                break;
-            }
-            continue;
-        }
-
-        // read tag name
-        name_start = cursor;
-        while (clib__isalnum((ubyte)*cursor))
-        {
-            cursor++;
-        }
-        clib__memset(tag, 0, sizeof(tag));
-        _url_preview_internal__copy(tag, sizeof(tag), name_start, (uint64)(cursor - name_start));
-
-        // clear attribute values
-        clib__memset(name, 0, sizeof(name));
-        clib__memset(property, 0, sizeof(property));
-        clib__memset(content, 0, sizeof(content));
-
-        // attribute values can contain '>', and attributes may arrive in any
-        // order. read each quoted value before looking for the next attribute
-        while (*cursor && *cursor != '>')
-        {
-            // skip the spaces
-            while (clib__isspace((ubyte)*cursor) || *cursor == '/')
-            {
-                cursor++;
-            }
-            if (!*cursor || *cursor == '>')
-            {
-                break;
-            }
-
-            // read attribute name
-            attribute_start = cursor;
-            while (*cursor && !clib__isspace((ubyte)*cursor) && *cursor != '=' && *cursor != '>')
-            {
-                cursor++;
-            }
-            clib__memset(attribute, 0, sizeof(attribute));
-            _url_preview_internal__copy(attribute, sizeof(attribute), attribute_start, (uint64)(cursor - attribute_start));
-
-            // find the equals sign
-            while (clib__isspace((ubyte)*cursor))
-            {
-                cursor++;
-            }
-            if (*cursor != '=')
-            {
-                continue;
-            }
-            cursor++;
-            while (clib__isspace((ubyte)*cursor))
-            {
-                cursor++;
-            }
-
-            // read attribute value
-            quote = *cursor == '"' || *cursor == '\'' ? *cursor++ : 0;
-            value = cursor;
-            while (*cursor && (quote ? *cursor != quote : !clib__isspace((ubyte)*cursor) && *cursor != '>'))
-            {
-                cursor++;
-            }
-            length = (uint64)(cursor - value);
-
-            // store known attributes
-            if (_url_preview_internal__same(attribute, "name"))
-            {
-                _url_preview_internal__copy(name, sizeof(name), value, length);
-            }
-            else if (_url_preview_internal__same(attribute, "property"))
-            {
-                _url_preview_internal__copy(property, sizeof(property), value, length);
-            }
-            else if (_url_preview_internal__same(attribute, "content"))
-            {
-                _url_preview_internal__copy(content, sizeof(content), value, length);
-            }
-
-            // skip closing quote
-            if (quote && *cursor == quote)
-            {
-                cursor++;
-            }
-        }
-
-        // check for text end
-        if (!*cursor)
-        {
-            break;
-        }
-        cursor++;
-
-        // skip scripts
-        if (_url_preview_internal__same(tag, "script") || _url_preview_internal__same(tag, "style"))
-        {
-            cursor = _url_preview_internal__find(cursor, _url_preview_internal__same(tag, "script") ? "</script" : "</style");
-            if (cursor == NULL)
-            {
-                break;
-            }
-            continue;
-        }
-
-        // read page title
-        if (_url_preview_internal__same(tag, "title"))
-        {
-            end = _url_preview_internal__find(cursor, "</title");
-            if (end == NULL)
-            {
-                // an unclosed title consumes the remaining text. do not search
-                // the same suffix again for every nested opening title tag
-                break;
-            }
-
-            // store title if none
-            if (title_priority == 0)
-            {
-                _url_preview_internal__text(cursor, (uint64)(end - cursor), preview->title, sizeof(preview->title));
-                title_priority = preview->title[0] ? 1 : 0;
-            }
-            cursor = end;
-        }
-        else if (_url_preview_internal__same(tag, "meta"))
-        {
-            // choose preview fields
-            key = property[0] ? property : name;
-            if (_url_preview_internal__same(key, "og:title") || _url_preview_internal__same(key, "twitter:title"))
-            {
-                _url_preview_internal__choose(preview->title, sizeof(preview->title), content, _url_preview_internal__same(key, "og:title") ? 3 : 2, &title_priority);
-            }
-            else if (_url_preview_internal__same(key, "og:description") || _url_preview_internal__same(key, "twitter:description") || _url_preview_internal__same(key, "description"))
-            {
-                description_rank = _url_preview_internal__same(key, "og:description") ? 3 : _url_preview_internal__same(key, "twitter:description") ? 2 : 1;
-                _url_preview_internal__choose(preview->description, sizeof(preview->description), content, description_rank, &description_priority);
-            }
-            else if (_url_preview_internal__same(key, "og:image") || _url_preview_internal__same(key, "og:image:secure_url") || _url_preview_internal__same(key, "twitter:image"))
-            {
-                priority = _url_preview_internal__same(key, "og:image:secure_url") ? 4 : _url_preview_internal__same(key, "og:image") ? 3 : 2;
-                _url_preview_internal__choose(preview->image_url, sizeof(preview->image_url), content, priority, &image_priority);
-            }
-            else if (_url_preview_internal__same(key, "og:site_name"))
-            {
-                _url_preview_internal__text(content, clib__strlen(content), preview->site_name, sizeof(preview->site_name));
-            }
-        }
-    }
-}
-
-/**
  * @brief removes current-directory and parent-directory steps from the path in an absolute URL
- *
- * A picture such as ../images/cover.png names a file one directory above the page
- * these steps are removed before requesting it, while everything after '?' stays
- * unchanged because it belongs to the website's query
  *
  * @param char* url -> a writable absolute URL containing ://, updated in place
  *
@@ -570,9 +751,13 @@ static void _url_preview_internal__remove_directory_steps(char *url)
     char *read = NULL_POINTER;
     char *write = NULL_POINTER;
     uint64 remaining = 0;
-    char *authority = (char *)clib__strstr(url, "://") + 3;
-    char *path = (char *)clib__strchr(authority, '/');
-    char *query = (char *)clib__strchr(authority, '?');
+    char *authority = NULL_POINTER;
+    char *path = NULL_POINTER;
+    char *query = NULL_POINTER;
+
+    authority = (char *)clib__strstr(url, "://") + 3;
+    path = (char *)clib__strchr(authority, '/');
+    query = (char *)clib__strchr(authority, '?');
 
     // no path to change
     if (path == NULL || (query != NULL && query < path))
@@ -631,88 +816,6 @@ static void _url_preview_internal__remove_directory_steps(char *url)
 }
 
 /**
- * @brief turns a page-relative picture or redirect link into a complete HTTP or HTTPS URL
- *
- * fragments and directory steps are removed from the completed URL
- *
- * @param const char* base -> the absolute URL of the page containing the link
- * @param const char* reference -> the absolute or relative link to resolve
- * @param char* output -> receives the resolved URL and an ending zero byte
- * @param uint64 capacity -> the size of output in bytes
- *
- * @return boole -> TRUE when the complete URL fits and passes validation, otherwise FALSE
- */
-boole url_preview__absolute_url(const char *base, const char *reference, char *output, uint64 capacity)
-{
-    char clean[2049] = { 0 };
-    uint64 length = 0;
-    int64 written = 0;
-    char *query = NULL_POINTER;
-    char *slash = NULL_POINTER;
-    httpclient_url_t parsed;
-
-    // check arguments
-    if (httpclient__parse_url(base, &parsed) != HTTPCLIENT_OK || reference == NULL || capacity == 0 || capacity > SIZE_MAX)
-    {
-        return 0;
-    }
-
-    // remove URL fragment
-    length = strcspn(reference, "#");
-    if (length >= sizeof(clean))
-    {
-        return 0;
-    }
-    _url_preview_internal__copy(clean, sizeof(clean), reference, length);
-
-    // resolve relative link
-    if (_url_preview_internal__starts_with(clean, "http://") || _url_preview_internal__starts_with(clean, "https://"))
-    {
-        written = clib__string_format(output, capacity, "%s", clean);
-    }
-    else if (clean[0] == '/' && clean[1] == '/')
-    {
-        written = clib__string_format(output, capacity, "%s:%s", parsed.is_https ? "https" : "http", clean);
-    }
-    else
-    {
-        // a colon before the first slash means a different URL scheme, not a
-        // relative filename. never turn file:, data: or javascript: into a fetch
-        if (strcspn(clean, ":") < strcspn(clean, "/?"))
-        {
-            return 0;
-        }
-
-        // remove base query
-        query = (char *)clib__strchr(parsed.target, '?');
-        if (query != NULL && clean[0] != 0)
-        {
-            *query = 0;
-        }
-
-        // keep base directory
-        if (clean[0] != '/' && clean[0] != '?' && clean[0] != 0)
-        {
-            slash = (char *)clib__strrchr(parsed.target, '/');
-            slash[1] = 0;
-        }
-
-        // build complete URL
-        written = clib__string_format(output, capacity, "%s://%s%s%s:%s%s%s", parsed.is_https ? "https" : "http", parsed.is_ipv6 ? "[" : "", parsed.host, parsed.is_ipv6 ? "]" : "", parsed.port, clean[0] == '/' ? "" : parsed.target, clean);
-    }
-
-    // validate complete URL
-    if (written <= 0 || (uint64)written >= capacity || httpclient__parse_url(output, &parsed) != HTTPCLIENT_OK)
-    {
-        return 0;
-    }
-
-    // resolve directory steps
-    _url_preview_internal__remove_directory_steps(output);
-    return 1;
-}
-
-/**
  * @brief copies the value of a named HTTP response header without surrounding spaces
  *
  * @param const char* headers -> the response status line and headers, separated by CRLF line endings
@@ -758,11 +861,11 @@ static boole _url_preview_internal__header(const char *headers, const char *name
             {
                 // trim surrounding spaces
                 value = colon + 1;
-                while (value < end && clib__isspace((ubyte)*value))
+                while (value < end && clib__isspace((uint8)*value))
                 {
                     value++;
                 }
-                while (end > value && clib__isspace((ubyte)end[-1]))
+                while (end > value && clib__isspace((uint8)end[-1]))
                 {
                     end--;
                 }
@@ -789,13 +892,14 @@ static boole _url_preview_internal__header(const char *headers, const char *name
  * @brief downloads a public preview resource with bounded redirects and size
  *
  * @param char* url -> URL to fetch, updated after redirects
- * @param uint64 url_capacity -> URL buffer capacity in bytes
- * @param uint64 limit -> maximum response body size
+ * @param uint64 capacity_bytes -> URL buffer capacity in bytes
+ * @param uint64 limit_bytes -> maximum response body size in bytes
  * @param httpclient_response_t* response -> receives the response. The caller frees it even on failure
+ * @param boole* skip_shared_cache -> set when a page, redirect or image prevents caching
  *
  * @return boole -> TRUE for an uncompressed HTTP 200 response, otherwise FALSE
  */
-static boole _url_preview_internal__download(char *url, uint64 url_capacity, uint64 limit, httpclient_response_t *response)
+static boole _url_preview_internal__download(char *url, uint64 capacity_bytes, uint64 limit_bytes, httpclient_response_t *response, boole *skip_shared_cache)
 {
     uint64 redirect = 0;
     httpclient_request_t request = { 0 };
@@ -806,13 +910,13 @@ static boole _url_preview_internal__download(char *url, uint64 url_capacity, uin
     const httpclient_header_t headers[] = { { "User-Agent", "LemonChat-LinkPreview/1.0" }, { "Accept", "text/html,application/xhtml+xml,image/png,image/jpeg,image/gif,image/webp;q=0.8,*/*;q=0.1" } };
 
     // limit redirect count
-    for (redirect = 0; redirect <= PREVIEW_REDIRECT_LIMIT; redirect++)
+    for (redirect = 0; redirect <= LOCAL_DEFINE__PREVIEW_REDIRECT_LIMIT; redirect++)
     {
         // set download limits
         request = (httpclient_request_t){ 0 };
         request.url = url;
         request.timeout_ms = 8000;
-        request.max_response_bytes = limit;
+        request.max_response_bytes = limit_bytes;
         request.public_addresses_only = 1;
         request.headers = headers;
         request.header_count = sizeof(headers) / sizeof(headers[0]);
@@ -821,6 +925,12 @@ static boole _url_preview_internal__download(char *url, uint64 url_capacity, uin
         if (httpclient__request(&request, response) != HTTPCLIENT_OK)
         {
             return 0;
+        }
+
+        // retain earlier restrictions
+        if (response->skip_shared_cache)
+        {
+            *skip_shared_cache = TRUE;
         }
 
         // check response encoding
@@ -845,143 +955,9 @@ static boole _url_preview_internal__download(char *url, uint64 url_capacity, uin
         }
 
         // use the new URL
-        clib__string_copy(url, url_capacity, next);
+        clib__string_copy(url, capacity_bytes, next);
     }
 
     // too many redirects
     return 0;
-}
-
-/**
- * @brief downloads a website page and an optional picture to build the preview shown below a chat
- *        link
- *
- * downloads use public addresses and limited redirects. Supported pictures become base64 data URLs
- *
- * @param const char* url -> the absolute website URL, limited to 2048 characters
- * @param url_preview_t* preview -> an empty preview that receives text and optional allocated image data; release it with url_preview__free()
- *
- * @return boole -> TRUE when a title or description was found, even if no picture was available, otherwise FALSE
- */
-boole url_preview__resolve(const char *url, url_preview_t *preview)
-{
-    httpclient_response_t response = { 0 };
-    boole success = FALSE;
-    char content_type[128] = { 0 };
-    char *separator = NULL_POINTER;
-    char image_url[2049] = { 0 };
-    const char *mime = NULL_POINTER;
-    const ubyte *bytes = NULL_POINTER;
-    uint64 capacity = 0;
-    int64 prefix = 0;
-    size_t written = 0; // mbedTLS requires size_t*
-
-    // clear the preview
-    clib__memset(preview, 0, sizeof(*preview));
-
-    // check the URL
-    if (url == NULL || clib__strlen(url) > 2048)
-    {
-        return 0;
-    }
-
-    // copy the URL
-    clib__string_copy(preview->url, sizeof(preview->url), url);
-
-    // download preview page
-    success = _url_preview_internal__download(preview->url, sizeof(preview->url), PREVIEW_PAGE_LIMIT, &response);
-
-    // check HTML type
-    if (success && _url_preview_internal__header(response.headers, "Content-Type", content_type, sizeof(content_type)))
-    {
-        separator = (char *)clib__strchr(content_type, ';');
-        if (separator != NULL)
-        {
-            *separator = 0;
-        }
-        success = _url_preview_internal__same(content_type, "text/html") || _url_preview_internal__same(content_type, "application/xhtml+xml");
-    }
-    else
-    {
-        success = 0;
-    }
-    if (success)
-    {
-        // extract preview fields
-        url_preview__read_html((const char *)response.body, preview);
-        success = preview->title[0] || preview->description[0];
-    }
-
-    // free the response
-    httpclient__response_free(&response);
-
-    // preview has no text
-    if (!success)
-    {
-        return 0;
-    }
-
-    // no usable picture URL
-    if (!preview->image_url[0] || !url_preview__absolute_url(preview->url, preview->image_url, image_url, sizeof(image_url)))
-    {
-        return 1;
-    }
-
-    // download preview image
-    if (_url_preview_internal__download(image_url, sizeof(image_url), PREVIEW_IMAGE_LIMIT, &response))
-    {
-        mime = NULL;
-        bytes = response.body;
-
-        // check image signature
-        if (response.body_size >= 8 && !clib__memcmp(bytes, "\x89PNG\r\n\x1a\n", 8))
-        {
-            mime = "image/png";
-        }
-        else if (response.body_size >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff)
-        {
-            mime = "image/jpeg";
-        }
-        else if (response.body_size >= 6 && (!clib__memcmp(bytes, "GIF87a", 6) || !clib__memcmp(bytes, "GIF89a", 6)))
-        {
-            mime = "image/gif";
-        }
-        else if (response.body_size >= 12 && !clib__memcmp(bytes, "RIFF", 4) && !clib__memcmp(bytes + 8, "WEBP", 4))
-        {
-            mime = "image/webp";
-        }
-        if (mime != NULL)
-        {
-            // encode image data
-            capacity = ((uint64)response.body_size + 2) / 3 * 4 + 64;
-            preview->image_data = malloc(capacity);
-            if (preview->image_data != NULL)
-            {
-                prefix = clib__string_format(preview->image_data, capacity, "data:%s;base64,", mime);
-                written = 0;
-                if (mbedtls_base64_encode((ubyte *)preview->image_data + prefix, capacity - (uint64)prefix, &written, response.body, response.body_size) != 0)
-                {
-                    free(preview->image_data);
-                    preview->image_data = NULL;
-                }
-            }
-        }
-    }
-
-    // free the response
-    httpclient__response_free(&response);
-    return 1;
-}
-
-/**
- * @brief frees a URL preview picture and clears the preview for reuse
- *
- * @param url_preview_t* preview -> an initialized preview to clear; this pointer must not be NULL
- *
- * @return void
- */
-void url_preview__free(url_preview_t *preview)
-{
-    free(preview->image_data);
-    clib__memset(preview, 0, sizeof(*preview));
 }

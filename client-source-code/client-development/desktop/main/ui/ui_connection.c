@@ -1,3 +1,5 @@
+// this file manages the connection form and identity settings
+
 #include "ui/ui_connection.h"
 #include "ui/ui_headers.h"
 #include "ui/ui_layout.h"
@@ -12,30 +14,31 @@
 #include <stdlib.h>
 #include "../../third-party/dave-g-json/cJSON.h"
 
+// static function declarations
+static void _ui_connection_internal__settings_open(gui_event_t *event);
+static void _ui_connection_internal__settings_close(gui_event_t *event);
+static void _ui_connection_internal__settings_save(gui_event_t *event);
+static void _ui_connection_internal__text(const char *id, const char *text);
+static void _ui_connection_internal__panel(const char *id, boole visible);
+static gui_node_t *_ui_connection_internal__node(const char *prefix, int64 index);
+static void _ui_connection_internal__result(const char *text);
+static boole _ui_connection_internal__identity_file_valid(const char *identity);
+static void _ui_connection_internal__add(gui_event_t *event);
+static void _ui_connection_internal__remove(gui_event_t *event);
+static void _ui_connection_internal__reveal(gui_event_t *event);
+static void _ui_connection_internal__advanced(gui_event_t *event);
+static void _ui_connection_internal__identity_open(gui_event_t *event);
+static void _ui_connection_internal__identity_close(gui_event_t *event);
+static void _ui_connection_internal__identity_pick(gui_event_t *event);
+static void _ui_connection_internal__identity_submit(gui_event_t *event);
+
+// file globals
 static const char *g_connection_ciphers[] = { "aes256", "chacha20", "camellia256", "twofish256", "serpent256", "trivium80" };
 
 static int64 g_connection_key_count;
 static desktop_settings_t *g_connection_settings;
 static boole g_identity_export;
 static char g_identity_selected_path[DESKTOP_ATTACHMENT_PATH];
-
-// declarations
-static gui_node_t *_ui_connection_internal__node(const char *prefix, int64 index);
-static void _ui_connection_internal__result(const char *text);
-static void _ui_connection_internal__add(gui_event_t *event);
-static void _ui_connection_internal__remove(gui_event_t *event);
-static void _ui_connection_internal__reveal(gui_event_t *event);
-static void _ui_connection_internal__advanced(gui_event_t *event);
-static void _ui_connection_internal__text(const char *id, const char *text);
-static void _ui_connection_internal__panel(const char *id, boole visible);
-static void _ui_connection_internal__identity_open(gui_event_t *event);
-static void _ui_connection_internal__identity_close(gui_event_t *event);
-static void _ui_connection_internal__identity_pick(gui_event_t *event);
-static void _ui_connection_internal__identity_submit(gui_event_t *event);
-static boole _ui_connection_internal__identity_file_valid(const char *identity);
-static void _ui_connection_internal__settings_open(gui_event_t *event);
-static void _ui_connection_internal__settings_close(gui_event_t *event);
-static void _ui_connection_internal__settings_save(gui_event_t *event);
 
 /**
  * @brief updates Connect, Disconnect and Cancel controls
@@ -47,8 +50,12 @@ static void _ui_connection_internal__settings_save(gui_event_t *event);
  */
 void desktop_ui_connection__state(boole connected, boole busy)
 {
-    gui_node_t *disconnect = scene__find_by_id("connection-disconnect");
-    gui_node_t *connect = scene__find_by_id("connection-connect");
+    gui_node_t *disconnect = NULL_POINTER;
+    gui_node_t *connect = NULL_POINTER;
+
+    // find the controls
+    disconnect = scene__find_by_id("connection-disconnect");
+    connect = scene__find_by_id("connection-connect");
 
     // update the disconnect button
     if (disconnect)
@@ -75,16 +82,23 @@ void desktop_ui_connection__state(boole connected, boole busy)
 }
 
 /**
- * @brief restores the saved identity, preserving older valid RSA sizes in the selector
+ * @brief restores the saved identity and its original RSA key size
+ *
+ * @return void
  */
 void desktop_ui_connection__apply_identity(void)
 {
-    gui_node_t *select = scene__find_by_id("identity-bits");
+    gui_node_t *select = NULL_POINTER;
     gui_node_t *option = NULL_POINTER;
-    gui_node_t *reveal = scene__find_by_id("identity-reveal");
-    gui_node_t *identity = scene__find_by_id("identity-string");
+    gui_node_t *reveal = NULL_POINTER;
+    gui_node_t *identity = NULL_POINTER;
     char number[16] = { 0 };
     int64 index = 0;
+
+    // find the controls
+    select = scene__find_by_id("identity-bits");
+    reveal = scene__find_by_id("identity-reveal");
+    identity = scene__find_by_id("identity-string");
 
     // check the settings
     if (!g_connection_settings || !select)
@@ -113,194 +127,14 @@ void desktop_ui_connection__apply_identity(void)
         }
         index++;
     }
-    // existing identities can use any multiple of 256 in the supported range
-    // changing that size would derive a different public key
+
+    // preserve the original size to derive the same public key
     option = scene__node_new(GUI_NODE_TYPE__OPTION);
     if (option)
     {
         scene__set_text(option, number, clib__strlen(number));
         scene__add_child(select, option);
         select->value = (float)index;
-    }
-}
-
-/**
- * @brief opens identity settings with the saved values
- *
- * @param gui_event_t* event -> unused UI event
- *
- * @return void
- */
-static void _ui_connection_internal__settings_open(gui_event_t *event)
-{
-    (void)event;
-
-    // open the identity panel
-    desktop_ui_connection__apply_identity();
-    _ui_connection_internal__text("identity-result", "Identity changes apply to your next connection.");
-    _ui_connection_internal__panel("identity-panel", TRUE);
-}
-
-/**
- * @brief closes identity settings and restores the saved values
- *
- * @param gui_event_t* event -> unused UI event
- *
- * @return void
- */
-static void _ui_connection_internal__settings_close(gui_event_t *event)
-{
-    (void)event;
-
-    // close both panels
-    _ui_connection_internal__panel("identity-file-panel", FALSE);
-    _ui_connection_internal__panel("identity-panel", FALSE);
-
-    // restore the saved identity
-    desktop_ui_connection__apply_identity();
-}
-
-/**
- * @brief validates and saves the identity for the next connection
- *
- * @param gui_event_t* event -> unused UI event
- *
- * @return void
- */
-static void _ui_connection_internal__settings_save(gui_event_t *event)
-{
-    gui_node_t *identity = scene__find_by_id("identity-string");
-    gui_node_t *select = scene__find_by_id("identity-bits");
-    gui_node_t *option = NULL_POINTER;
-    desktop_settings_t settings = { 0 };
-    char *end = NULL_POINTER;
-    long bits = 0;
-    int64 index = 0;
-    (void)event;
-
-    // check the controls
-    if (!g_connection_settings || !identity || !select)
-    {
-        return;
-    }
-
-    // read the key size
-    option = select->first_child;
-    for (index = 0; option && index < (int64)select->value; index++)
-    {
-        option = option->next_sibling;
-    }
-    if (option)
-    {
-        bits = clib__strtol(option->text, &end, 10);
-    }
-
-    // check the key size
-    if (!end || *end || bits < 2048 || bits > 8192 || bits % 256)
-    {
-        _ui_connection_internal__text("identity-result", "Choose a supported RSA key size.");
-        return;
-    }
-
-    // check the identity
-    if (identity->text[0] && !desktop_ui_connection__identity_valid(identity->text))
-    {
-        _ui_connection_internal__text("identity-result", "An identity needs 199 to 512 printable characters. Leave it empty to create one.");
-        return;
-    }
-
-    // save the identity
-    settings = *g_connection_settings;
-    if (!clib__string_copy(settings.identity, sizeof(settings.identity), identity->text))
-    {
-        _ui_connection_internal__text("identity-result", "The identity is too long.");
-    }
-    else
-    {
-        settings.key_bits = bits;
-        if (desktop_settings__save(&settings))
-        {
-            *g_connection_settings = settings;
-            _ui_connection_internal__text("identity-result", "Identity saved. It will be used on your next connection.");
-        }
-        else
-        {
-            _ui_connection_internal__text("identity-result", "Could not save the identity. Check the settings directory permissions.");
-        }
-    }
-
-    // erase the local copy
-    desktop_memory__erase(&settings, sizeof(settings));
-}
-
-/**
- * @brief copies plain text into a connection control
- *
- * @param const char* id -> existing control ID
- * @param const char* text -> copied text
- *
- * @return void
- */
-static void _ui_connection_internal__text(const char *id, const char *text)
-{
-    gui_node_t *node = scene__find_by_id((char *)id);
-    if (node)
-    {
-        scene__set_text(node, text, clib__strlen(text));
-    }
-}
-
-/**
- * @brief shows or hides the identity file window without blocking the chat
- *
- * @param const char* id -> panel ID
- * @param boole visible -> desired visibility
- *
- * @return void
- */
-static void _ui_connection_internal__panel(const char *id, boole visible)
-{
-    gui_node_t *node = scene__find_by_id((char *)id);
-
-    // change the visibility
-    if (node)
-    {
-        clib__string_copy(node->klass, sizeof(node->klass), visible ? "column panel" : "column panel hidden");
-        if (visible)
-        {
-            desktop_ui_layout__raise(node);
-        }
-    }
-}
-
-/**
- * @brief finds one scene owned key control without retaining pointers across hot reload
- *
- * @param const char* prefix -> control ID prefix
- * @param int64 index -> bounded key slot
- *
- * @return gui_node_t* -> borrowed node, or NULL
- */
-static gui_node_t *_ui_connection_internal__node(const char *prefix, int64 index)
-{
-    char id[64] = { 0 };
-    clib__string_format(id, sizeof(id), "%s-%lld", prefix, index);
-    return scene__find_by_id(id);
-}
-
-/**
- * @brief reports a form validation problem without discarding its draft
- *
- * @param const char* text -> nonsecret user facing explanation
- *
- * @return void
- */
-static void _ui_connection_internal__result(const char *text)
-{
-    gui_node_t *node = scene__find_by_id("login-result");
-    if (node)
-    {
-        scene__set_text(node, text, clib__strlen(text));
     }
 }
 
@@ -313,8 +147,10 @@ static void _ui_connection_internal__result(const char *text)
  */
 boole desktop_ui_connection__identity_valid(const char *identity)
 {
-    int64 length = clib__string_length(identity, sizeof(((desktop_connection_t *)0)->identity));
+    int64 length = 0;
     int64 index = 0;
+
+    length = clib__string_length(identity, sizeof(((desktop_connection_t *)0)->identity));
 
     // check the length
     if (length < 199)
@@ -334,19 +170,6 @@ boole desktop_ui_connection__identity_valid(const char *identity)
 }
 
 /**
- * @brief checks the stricter length accepted by the browser .lmn file importer
- *
- * @param const char* identity -> already decoded identity string
- *
- * @return boole -> TRUE for a portable 199 or 200 byte identity file
- */
-static boole _ui_connection_internal__identity_file_valid(const char *identity)
-{
-    int64 length = clib__string_length(identity, 201);
-    return (length == 199 || length == 200) && desktop_ui_connection__identity_valid(identity);
-}
-
-/**
  * @brief decodes the browser .lmn format without changing the selected identity on failure
  *
  * @param const ubyte* bytes -> exact file bytes
@@ -359,7 +182,9 @@ static boole _ui_connection_internal__identity_file_valid(const char *identity)
 boole desktop_ui_connection__identity_decode(const ubyte *bytes, uint64 size, char *identity, uint64 capacity)
 {
     uint64 start = 0;
-    uint64 end = size;
+    uint64 end = 0;
+
+    end = size;
 
     // check arguments
     if (!bytes || !identity || !capacity || capacity > SIZE_MAX || capacity > INT64_MAX || size > 4096)
@@ -404,11 +229,16 @@ boole desktop_ui_connection__refresh(void)
 {
     gui_node_t *row = NULL_POINTER;
     gui_node_t *input = NULL_POINTER;
-    gui_node_t *add = scene__find_by_id("server-key-add");
-    gui_node_t *identity = scene__find_by_id("identity-string");
-    gui_node_t *reveal = scene__find_by_id("identity-reveal");
+    gui_node_t *add = NULL_POINTER;
+    gui_node_t *identity = NULL_POINTER;
+    gui_node_t *reveal = NULL_POINTER;
     int64 index = 0;
-    boole complete = add != NULL && identity != NULL && scene__set_text_limit(identity, sizeof(((desktop_connection_t *)0)->identity) - 1) && scene__reserve_text(identity, sizeof(((desktop_connection_t *)0)->identity) - 1);
+    boole complete = FALSE;
+
+    add = scene__find_by_id("server-key-add");
+    identity = scene__find_by_id("identity-string");
+    reveal = scene__find_by_id("identity-reveal");
+    complete = add != NULL_POINTER && identity != NULL_POINTER && scene__set_text_limit(identity, sizeof(((desktop_connection_t *)0)->identity) - 1) && scene__reserve_text(identity, sizeof(((desktop_connection_t *)0)->identity) - 1);
 
     // set identity text visibility
     if (identity && reveal)
@@ -442,104 +272,6 @@ boole desktop_ui_connection__refresh(void)
         add->state = g_connection_key_count >= DESKTOP_SERVER_KEY_LIMIT ? GUI_NODE_STATE__DISABLED : GUI_NODE_STATE__DEFAULT;
     }
     return complete;
-}
-
-/**
- * @brief appends one empty key row without changing saved connection details
- *
- * @param gui_event_t* event -> unused add button event
- *
- * @return void
- */
-static void _ui_connection_internal__add(gui_event_t *event)
-{
-    gui_node_t *input = NULL_POINTER;
-    (void)event;
-
-    // check the key limit
-    if (g_connection_key_count >= DESKTOP_SERVER_KEY_LIMIT)
-    {
-        return;
-    }
-
-    // find the next field
-    input = _ui_connection_internal__node("server-key-value", g_connection_key_count);
-    if (!input)
-    {
-        return;
-    }
-
-    // show the new row
-    g_connection_key_count++;
-    desktop_ui_connection__refresh();
-    scene__set_focus(input);
-}
-
-/**
- * @brief removes a key and preserves the order of the remaining encryption layers
- *
- * @param gui_event_t* event -> row remove button event
- *
- * @return void
- */
-static void _ui_connection_internal__remove(gui_event_t *event)
-{
-    gui_node_t *input = NULL_POINTER;
-    gui_node_t *next = NULL_POINTER;
-    gui_node_t *button = NULL_POINTER;
-    int64 index = 0;
-    int64 selected = -1;
-
-    // check arguments
-    if (!event || !event->sender)
-    {
-        return;
-    }
-
-    // find the clicked row
-    for (index = 0; index < g_connection_key_count; index++)
-    {
-        button = _ui_connection_internal__node("server-key-remove", index);
-        if (button == event->sender)
-        {
-            selected = index;
-            break;
-        }
-    }
-
-    // nothing to remove
-    if (selected < 0)
-    {
-        return;
-    }
-    // reserve every destination before changing any row, so allocation failure retains all keys
-    for (index = selected; index + 1 < g_connection_key_count; index++)
-    {
-        input = _ui_connection_internal__node("server-key-value", index);
-        next = _ui_connection_internal__node("server-key-value", index + 1);
-        if (!input || !next || !scene__reserve_text(input, next->text_len))
-        {
-            _ui_connection_internal__result("Could not remove the key. Your keys are unchanged.");
-            return;
-        }
-    }
-
-    // remove the focus
-    scene__set_focus(NULL);
-
-    // move later keys up
-    for (index = selected; index < g_connection_key_count; index++)
-    {
-        input = _ui_connection_internal__node("server-key-value", index);
-        next = index + 1 < g_connection_key_count ? _ui_connection_internal__node("server-key-value", index + 1) : NULL;
-        desktop_memory__erase(input->text, input->text_capacity);
-        scene__set_text(input, next ? next->text : "", next ? next->text_len : 0);
-        _ui_connection_internal__node("server-key-type", index)->value = next ? _ui_connection_internal__node("server-key-type", index + 1)->value : 0;
-    }
-
-    // decrease the key count
-    g_connection_key_count--;
-    desktop_ui_connection__refresh();
 }
 
 /**
@@ -577,7 +309,7 @@ void desktop_ui_connection__clear_keys(void)
  */
 boole desktop_ui_connection__load_keys(const char *keys)
 {
-    int64 length = clib__string_length(keys, sizeof(((desktop_connection_t *)0)->server_keys));
+    int64 length = 0;
     int64 starts[DESKTOP_SERVER_KEY_LIMIT] = { 0 };
     int64 lengths[DESKTOP_SERVER_KEY_LIMIT] = { 0 };
     int64 count = 0;
@@ -588,7 +320,9 @@ boole desktop_ui_connection__load_keys(const char *keys)
     cJSON *entry = NULL_POINTER;
     const char *password = NULL_POINTER;
     const char *cipher = NULL_POINTER;
-    int selected = 0;
+    int64 selected = 0;
+
+    length = clib__string_length(keys, sizeof(((desktop_connection_t *)0)->server_keys));
 
     // check the length
     if (length < 0)
@@ -640,15 +374,15 @@ boole desktop_ui_connection__load_keys(const char *keys)
         type = _ui_connection_internal__node("server-key-type", index);
 
         // read the JSON entry
-        entry = keys[starts[index]] == '{' ? cJSON_ParseWithLength(keys + starts[index], lengths[index]) : NULL;
+        entry = keys[starts[index]] == '{' ? cJSON_ParseWithLength(keys + starts[index], lengths[index]) : NULL_POINTER;
         password = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(entry, "password"));
         cipher = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(entry, "type"));
 
         // find the cipher
         selected = 0;
-        if (password != NULL && cipher != NULL)
+        if (password != NULL_POINTER && cipher != NULL_POINTER)
         {
-            for (selected = 0; selected < (int)(sizeof(g_connection_ciphers) / sizeof(g_connection_ciphers[0])); selected++)
+            for (selected = 0; selected < (int64)(sizeof(g_connection_ciphers) / sizeof(g_connection_ciphers[0])); selected++)
             {
                 if (clib__strcmp(cipher, g_connection_ciphers[selected]) == 0)
                 {
@@ -658,7 +392,7 @@ boole desktop_ui_connection__load_keys(const char *keys)
         }
 
         // set the key text
-        if (selected == (int)(sizeof(g_connection_ciphers) / sizeof(g_connection_ciphers[0])) || !scene__set_text(input, password != NULL && cipher != NULL ? password : keys + starts[index], password != NULL && cipher != NULL ? clib__strlen(password) : lengths[index]))
+        if (selected == (int64)(sizeof(g_connection_ciphers) / sizeof(g_connection_ciphers[0])) || !scene__set_text(input, password != NULL_POINTER && cipher != NULL_POINTER ? password : keys + starts[index], password != NULL_POINTER && cipher != NULL_POINTER ? clib__strlen(password) : lengths[index]))
         {
             crypto_session__free_json(entry);
             desktop_ui_connection__clear_keys();
@@ -723,7 +457,7 @@ boole desktop_ui_connection__keys(char *output, uint64 capacity)
         {
             entry = cJSON_CreateObject();
             complete = entry && cJSON_AddStringToObject(entry, "type", g_connection_ciphers[(int)type->value]) && cJSON_AddStringToObject(entry, "password", input->text);
-            encoded = complete ? cJSON_PrintUnformatted(entry) : NULL;
+            encoded = complete ? cJSON_PrintUnformatted(entry) : NULL_POINTER;
             complete = encoded && clib__string_append(output, capacity, encoded);
             crypto_session__free_text(encoded);
             crypto_session__free_json(entry);
@@ -750,8 +484,13 @@ boole desktop_ui_connection__keys(char *output, uint64 capacity)
  */
 boole desktop_ui_connection__address(char *output, uint64 capacity)
 {
-    gui_node_t *host = scene__find_by_id("server-address");
-    gui_node_t *port = scene__find_by_id("server-port");
+    gui_node_t *host = NULL_POINTER;
+    gui_node_t *port = NULL_POINTER;
+
+    // find the controls
+    host = scene__find_by_id("server-address");
+    port = scene__find_by_id("server-port");
+
     return host && port && desktop_endpoint__compose(host->text, port->text, "/", output, capacity);
 }
 
@@ -765,10 +504,14 @@ boole desktop_ui_connection__address(char *output, uint64 capacity)
 boole desktop_ui_connection__load_address(const char *address)
 {
     desktop_endpoint_t endpoint = { 0 };
-    gui_node_t *host = scene__find_by_id("server-address");
-    gui_node_t *port = scene__find_by_id("server-port");
+    gui_node_t *host = NULL_POINTER;
+    gui_node_t *port = NULL_POINTER;
     char number[8] = { 0 };
     char normalized[1024] = { 0 };
+
+    // find the controls
+    host = scene__find_by_id("server-address");
+    port = scene__find_by_id("server-port");
 
     // parse the address
     if (!host || !port || !desktop_endpoint__parse(address, &endpoint))
@@ -790,6 +533,378 @@ boole desktop_ui_connection__load_address(const char *address)
 }
 
 /**
+ * @brief keeps settings and registers connection panel handlers
+ *
+ * @param desktop_settings_t* settings -> settings retained for the lifetime of the panel
+ *
+ * @return void
+ */
+void desktop_ui_connection__initialize(desktop_settings_t *settings)
+{
+    // store the settings
+    g_connection_settings = settings;
+
+    // register the handlers
+    scene__register_handler("on_identity_settings_open", _ui_connection_internal__settings_open);
+    scene__register_handler("on_identity_settings_close", _ui_connection_internal__settings_close);
+    scene__register_handler("on_identity_settings_save", _ui_connection_internal__settings_save);
+    scene__register_handler("on_server_key_add", _ui_connection_internal__add);
+    scene__register_handler("on_server_key_remove", _ui_connection_internal__remove);
+    scene__register_handler("on_identity_reveal", _ui_connection_internal__reveal);
+    scene__register_handler("on_connection_advanced", _ui_connection_internal__advanced);
+    scene__register_handler("on_identity_file_open", _ui_connection_internal__identity_open);
+    scene__register_handler("on_identity_file_close", _ui_connection_internal__identity_close);
+    scene__register_handler("on_identity_file_pick", _ui_connection_internal__identity_pick);
+    scene__register_handler("on_identity_file_submit", _ui_connection_internal__identity_submit);
+}
+
+/**
+ * @brief wipes editable secrets before the scene releases its buffers, including revealed identities
+ *
+ * @return void
+ */
+void desktop_ui_connection__shutdown(void)
+{
+    gui_node_t *input = NULL_POINTER;
+    int64 index = 0;
+
+    input = scene__find_by_id("identity-string");
+
+    // erase the identity field
+    if (input)
+    {
+        desktop_memory__erase(input->text, input->text_capacity);
+    }
+
+    // erase every key field
+    for (index = 0; index < DESKTOP_SERVER_KEY_LIMIT; index++)
+    {
+        input = _ui_connection_internal__node("server-key-value", index);
+        if (input)
+        {
+            desktop_memory__erase(input->text, input->text_capacity);
+        }
+    }
+
+    // reset the stored values
+    g_connection_key_count = 0;
+    g_connection_settings = NULL_POINTER;
+    g_identity_export = FALSE;
+    desktop_memory__erase(g_identity_selected_path, sizeof(g_identity_selected_path));
+}
+
+/**
+ * @brief opens identity settings with the saved values
+ *
+ * @param gui_event_t* event -> unused UI event
+ *
+ * @return void
+ */
+static void _ui_connection_internal__settings_open(gui_event_t *event)
+{
+    (void)event;
+
+    // open the identity panel
+    desktop_ui_connection__apply_identity();
+    _ui_connection_internal__text("identity-result", "Identity changes apply to your next connection.");
+    _ui_connection_internal__panel("identity-panel", TRUE);
+}
+
+/**
+ * @brief closes identity settings and restores the saved values
+ *
+ * @param gui_event_t* event -> unused UI event
+ *
+ * @return void
+ */
+static void _ui_connection_internal__settings_close(gui_event_t *event)
+{
+    (void)event;
+
+    // close both panels
+    _ui_connection_internal__panel("identity-file-panel", FALSE);
+    _ui_connection_internal__panel("identity-panel", FALSE);
+
+    // restore the saved identity
+    desktop_ui_connection__apply_identity();
+}
+
+/**
+ * @brief validates and saves the identity for the next connection
+ *
+ * @param gui_event_t* event -> unused UI event
+ *
+ * @return void
+ */
+static void _ui_connection_internal__settings_save(gui_event_t *event)
+{
+    gui_node_t *identity = NULL_POINTER;
+    gui_node_t *select = NULL_POINTER;
+    gui_node_t *option = NULL_POINTER;
+    desktop_settings_t settings = { 0 };
+    char *end = NULL_POINTER;
+    int64 bits = 0;
+    int64 index = 0;
+
+    (void)event;
+
+    // find the controls
+    identity = scene__find_by_id("identity-string");
+    select = scene__find_by_id("identity-bits");
+
+    // check the controls
+    if (!g_connection_settings || !identity || !select)
+    {
+        return;
+    }
+
+    // read the key size
+    option = select->first_child;
+    for (index = 0; option && index < (int64)select->value; index++)
+    {
+        option = option->next_sibling;
+    }
+    if (option)
+    {
+        bits = clib__strtol(option->text, &end, 10);
+    }
+
+    // check the key size
+    if (!end || *end || bits < 2048 || bits > 8192 || bits % 256)
+    {
+        _ui_connection_internal__text("identity-result", "Choose a supported RSA key size.");
+        return;
+    }
+
+    // check the identity
+    if (identity->text[0] && !desktop_ui_connection__identity_valid(identity->text))
+    {
+        _ui_connection_internal__text("identity-result", "An identity needs 199 to 512 printable characters. Leave it empty to create one.");
+        return;
+    }
+
+    // save the identity
+    settings = *g_connection_settings;
+    if (!clib__string_copy(settings.identity, sizeof(settings.identity), identity->text))
+    {
+        _ui_connection_internal__text("identity-result", "The identity is too long.");
+    }
+    else
+    {
+        settings.key_bits = bits;
+        if (desktop_settings__save(&settings))
+        {
+            *g_connection_settings = settings;
+            DBG_DESKTOP_LOG("Identity settings saved.");
+            _ui_connection_internal__text("identity-result", "Identity saved. It will be used on your next connection.");
+        }
+        else
+        {
+            _ui_connection_internal__text("identity-result", "Could not save the identity. Check the settings directory permissions.");
+        }
+    }
+
+    // erase the local copy
+    desktop_memory__erase(&settings, sizeof(settings));
+}
+
+/**
+ * @brief copies plain text into a connection control
+ *
+ * @param const char* id -> existing control ID
+ * @param const char* text -> copied text
+ *
+ * @return void
+ */
+static void _ui_connection_internal__text(const char *id, const char *text)
+{
+    gui_node_t *node = NULL_POINTER;
+
+    node = scene__find_by_id((char *)id);
+
+    if (node)
+    {
+        scene__set_text(node, text, clib__strlen(text));
+    }
+}
+
+/**
+ * @brief shows or hides the identity file window without blocking the chat
+ *
+ * @param const char* id -> panel ID
+ * @param boole visible -> desired visibility
+ *
+ * @return void
+ */
+static void _ui_connection_internal__panel(const char *id, boole visible)
+{
+    gui_node_t *node = NULL_POINTER;
+
+    node = scene__find_by_id((char *)id);
+
+    // change the visibility
+    if (node)
+    {
+        clib__string_copy(node->klass, sizeof(node->klass), visible ? "column panel" : "column panel hidden");
+        if (visible)
+        {
+            desktop_ui_layout__raise(node);
+        }
+    }
+}
+
+/**
+ * @brief finds one scene owned key control without retaining pointers across hot reload
+ *
+ * @param const char* prefix -> control ID prefix
+ * @param int64 index -> bounded key slot
+ *
+ * @return gui_node_t* -> borrowed node, or NULL_POINTER
+ */
+static gui_node_t *_ui_connection_internal__node(const char *prefix, int64 index)
+{
+    char id[64] = { 0 };
+
+    clib__string_format(id, sizeof(id), "%s-%lld", prefix, index);
+    return scene__find_by_id(id);
+}
+
+/**
+ * @brief reports a form validation problem without discarding its draft
+ *
+ * @param const char* text -> nonsecret user facing explanation
+ *
+ * @return void
+ */
+static void _ui_connection_internal__result(const char *text)
+{
+    gui_node_t *node = NULL_POINTER;
+
+    node = scene__find_by_id("login-result");
+
+    if (node)
+    {
+        scene__set_text(node, text, clib__strlen(text));
+    }
+}
+
+/**
+ * @brief checks the stricter length accepted by the browser .lmn file importer
+ *
+ * @param const char* identity -> already decoded identity string
+ *
+ * @return boole -> TRUE for a portable 199 or 200 byte identity file
+ */
+static boole _ui_connection_internal__identity_file_valid(const char *identity)
+{
+    int64 length = 0;
+
+    length = clib__string_length(identity, 201);
+
+    return (length == 199 || length == 200) && desktop_ui_connection__identity_valid(identity);
+}
+
+/**
+ * @brief appends one empty key row without changing saved connection details
+ *
+ * @param gui_event_t* event -> unused add button event
+ *
+ * @return void
+ */
+static void _ui_connection_internal__add(gui_event_t *event)
+{
+    gui_node_t *input = NULL_POINTER;
+
+    (void)event;
+
+    // check the key limit
+    if (g_connection_key_count >= DESKTOP_SERVER_KEY_LIMIT)
+    {
+        return;
+    }
+
+    // find the next field
+    input = _ui_connection_internal__node("server-key-value", g_connection_key_count);
+    if (!input)
+    {
+        return;
+    }
+
+    // show the new row
+    g_connection_key_count++;
+    desktop_ui_connection__refresh();
+    scene__set_focus(input);
+}
+
+/**
+ * @brief removes a key and preserves the order of the remaining encryption layers
+ *
+ * @param gui_event_t* event -> row remove button event
+ *
+ * @return void
+ */
+static void _ui_connection_internal__remove(gui_event_t *event)
+{
+    gui_node_t *input = NULL_POINTER;
+    gui_node_t *next = NULL_POINTER;
+    gui_node_t *button = NULL_POINTER;
+    int64 index = 0;
+    int64 selected = -1;
+
+    // check arguments
+    if (!event || !event->sender)
+    {
+        return;
+    }
+
+    // find the clicked row
+    for (index = 0; index < g_connection_key_count; index++)
+    {
+        button = _ui_connection_internal__node("server-key-remove", index);
+        if (button == event->sender)
+        {
+            selected = index;
+            break;
+        }
+    }
+
+    // nothing to remove
+    if (selected < 0)
+    {
+        return;
+    }
+
+    // reserve every destination before changing any row, so allocation failure retains all keys
+    for (index = selected; index + 1 < g_connection_key_count; index++)
+    {
+        input = _ui_connection_internal__node("server-key-value", index);
+        next = _ui_connection_internal__node("server-key-value", index + 1);
+        if (!input || !next || !scene__reserve_text(input, next->text_len))
+        {
+            _ui_connection_internal__result("Could not remove the key. Your keys are unchanged.");
+            return;
+        }
+    }
+
+    // remove the focus
+    scene__set_focus(NULL_POINTER);
+
+    // move later keys up
+    for (index = selected; index < g_connection_key_count; index++)
+    {
+        input = _ui_connection_internal__node("server-key-value", index);
+        next = index + 1 < g_connection_key_count ? _ui_connection_internal__node("server-key-value", index + 1) : NULL_POINTER;
+        desktop_memory__erase(input->text, input->text_capacity);
+        scene__set_text(input, next ? next->text : "", next ? next->text_len : 0);
+        _ui_connection_internal__node("server-key-type", index)->value = next ? _ui_connection_internal__node("server-key-type", index + 1)->value : 0;
+    }
+
+    // decrease the key count
+    g_connection_key_count--;
+    desktop_ui_connection__refresh();
+}
+
+/**
  * @brief reveals the identity on request, enabling normal selected text copying
  *
  * @param gui_event_t* event -> show identity checkbox event
@@ -798,7 +913,10 @@ boole desktop_ui_connection__load_address(const char *address)
  */
 static void _ui_connection_internal__reveal(gui_event_t *event)
 {
-    gui_node_t *input = scene__find_by_id("identity-string");
+    gui_node_t *input = NULL_POINTER;
+
+    input = scene__find_by_id("identity-string");
+
     if (input && event && event->sender)
     {
         input->input_password = event->sender->value == 0;
@@ -814,7 +932,10 @@ static void _ui_connection_internal__reveal(gui_event_t *event)
  */
 static void _ui_connection_internal__advanced(gui_event_t *event)
 {
-    gui_node_t *section = scene__find_by_id("connection-advanced");
+    gui_node_t *section = NULL_POINTER;
+
+    section = scene__find_by_id("connection-advanced");
+
     if (section && event && event->sender)
     {
         clib__string_copy(section->klass, sizeof(section->klass), event->sender->value != 0 ? "column" : "column hidden");
@@ -830,12 +951,17 @@ static void _ui_connection_internal__advanced(gui_event_t *event)
  */
 static void _ui_connection_internal__identity_open(gui_event_t *event)
 {
-    gui_node_t *picker = scene__find_by_id("identity-file-picker");
-    gui_node_t *filename = scene__find_by_id("identity-file-name");
-    gui_node_t *username = scene__find_by_id("username");
+    gui_node_t *picker = NULL_POINTER;
+    gui_node_t *filename = NULL_POINTER;
+    gui_node_t *username = NULL_POINTER;
     char path[DESKTOP_ATTACHMENT_PATH] = { 0 };
     char name[256] = { 0 };
-    const char *source = username && username->text[0] ? username->text : "identity";
+    const char *source = NULL_POINTER;
+
+    picker = scene__find_by_id("identity-file-picker");
+    filename = scene__find_by_id("identity-file-name");
+    username = scene__find_by_id("username");
+    source = username && username->text[0] ? username->text : "identity";
 
     // choose import or export
     g_identity_export = event && event->sender && clib__strcmp(event->sender->id, "identity-export") == 0;
@@ -938,10 +1064,10 @@ static void _ui_connection_internal__identity_pick(gui_event_t *event)
  */
 static void _ui_connection_internal__identity_submit(gui_event_t *event)
 {
-    gui_node_t *identity = scene__find_by_id("identity-string");
-    gui_node_t *filename = scene__find_by_id("identity-file-name");
-    gui_node_t *picker = scene__find_by_id("identity-file-picker");
-    const char *directory = picker ? widget_filepicker__path(picker) : NULL;
+    gui_node_t *identity = NULL_POINTER;
+    gui_node_t *filename = NULL_POINTER;
+    gui_node_t *picker = NULL_POINTER;
+    const char *directory = NULL_POINTER;
     ubyte *bytes = NULL_POINTER;
     uint64 size = 0;
     int64 name_length = 0;
@@ -949,7 +1075,13 @@ static void _ui_connection_internal__identity_submit(gui_event_t *event)
     char name[256] = { 0 };
     char path[DESKTOP_ATTACHMENT_PATH] = { 0 };
     boole complete = FALSE;
+
     (void)event;
+
+    identity = scene__find_by_id("identity-string");
+    filename = scene__find_by_id("identity-file-name");
+    picker = scene__find_by_id("identity-file-picker");
+    directory = picker ? widget_filepicker__path(picker) : NULL_POINTER;
 
     // export or import identity
     if (g_identity_export)
@@ -1011,6 +1143,7 @@ static void _ui_connection_internal__identity_submit(gui_event_t *event)
         // close the file panel
         _ui_connection_internal__panel("identity-file-panel", FALSE);
         _ui_connection_internal__text("identity-result", "Identity imported. Choose the same RSA size as the other client, then Save identity.");
+        DBG_DESKTOP_LOG("Identity loaded into the settings form.");
         desktop_memory__erase(g_identity_selected_path, sizeof(g_identity_selected_path));
     }
 label_finished:
@@ -1023,63 +1156,4 @@ label_finished:
     desktop_memory__erase(imported, sizeof(imported));
     desktop_memory__erase(name, sizeof(name));
     desktop_memory__erase(path, sizeof(path));
-}
-
-/**
- * @brief keeps settings and registers connection panel handlers
- *
- * @param desktop_settings_t* settings -> settings retained for the lifetime of the panel
- *
- * @return void
- */
-void desktop_ui_connection__initialize(desktop_settings_t *settings)
-{
-    // store the settings
-    g_connection_settings = settings;
-
-    // register the handlers
-    scene__register_handler("on_identity_settings_open", _ui_connection_internal__settings_open);
-    scene__register_handler("on_identity_settings_close", _ui_connection_internal__settings_close);
-    scene__register_handler("on_identity_settings_save", _ui_connection_internal__settings_save);
-    scene__register_handler("on_server_key_add", _ui_connection_internal__add);
-    scene__register_handler("on_server_key_remove", _ui_connection_internal__remove);
-    scene__register_handler("on_identity_reveal", _ui_connection_internal__reveal);
-    scene__register_handler("on_connection_advanced", _ui_connection_internal__advanced);
-    scene__register_handler("on_identity_file_open", _ui_connection_internal__identity_open);
-    scene__register_handler("on_identity_file_close", _ui_connection_internal__identity_close);
-    scene__register_handler("on_identity_file_pick", _ui_connection_internal__identity_pick);
-    scene__register_handler("on_identity_file_submit", _ui_connection_internal__identity_submit);
-}
-
-/**
- * @brief wipes editable secrets before the scene releases its buffers, including revealed identities
- *
- * @return void
- */
-void desktop_ui_connection__shutdown(void)
-{
-    gui_node_t *input = scene__find_by_id("identity-string");
-    int64 index = 0;
-
-    // erase the identity field
-    if (input)
-    {
-        desktop_memory__erase(input->text, input->text_capacity);
-    }
-
-    // erase every key field
-    for (index = 0; index < DESKTOP_SERVER_KEY_LIMIT; index++)
-    {
-        input = _ui_connection_internal__node("server-key-value", index);
-        if (input)
-        {
-            desktop_memory__erase(input->text, input->text_capacity);
-        }
-    }
-
-    // reset the stored values
-    g_connection_key_count = 0;
-    g_connection_settings = NULL;
-    g_identity_export = FALSE;
-    desktop_memory__erase(g_identity_selected_path, sizeof(g_identity_selected_path));
 }

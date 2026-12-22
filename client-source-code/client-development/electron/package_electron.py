@@ -1,13 +1,13 @@
 # Packs client.html as the Lemon Chat desktop app with Electron.
-# On Windows it writes buildresult/client-electron-amd64.exe, client-electron-arm64.exe and client-electron-i386.exe,
+# Windows packages go in buildresult/electron under the target architecture. They are
 # portable programs, each a starter program with the app files appended. On Linux it writes
-# client-electron-amd64.AppImage, client-electron-arm64.AppImage and client-electron-armhf.AppImage, which need
-# mksquashfs from the squashfs-tools package. On macOS it writes client-electron-amd64.dmg and
+# client-electron-x86_64.AppImage, client-electron-arm64.AppImage and client-electron-armv7hf.AppImage, which need
+# mksquashfs from the squashfs-tools package. On macOS it writes client-electron-x86_64.dmg and
 # client-electron-arm64.dmg, which need the Xcode command line tools. --target builds only the named target and can
 # be given more than once. The Windows targets can be built on any system with Zig.
 #
 # browser/build.cjs --electron calls this after it has written client.html. It can also run alone, for example
-# python package_electron.py --client ../../client.html --target win32-arm64
+# python package_electron.py --target win32-arm64
 #
 # Nothing is installed from npm. The Electron archives are downloaded once into electron/.downloads and checked
 # against electron-downloads.txt before every use. The push-to-talk helper (ptt-helper) and the Windows starter are
@@ -31,7 +31,8 @@ ELECTRON_FOLDER = os.path.dirname(os.path.abspath(__file__))
 DEVELOPMENT_FOLDER = os.path.dirname(ELECTRON_FOLDER)
 REPOSITORY_FOLDER = os.path.dirname(os.path.dirname(DEVELOPMENT_FOLDER))
 DOWNLOAD_FOLDER = os.path.join(ELECTRON_FOLDER, '.downloads')
-BUILD_FOLDER = os.path.join(ELECTRON_FOLDER, '.build')
+BUILD_ROOT = os.path.join(REPOSITORY_FOLDER, 'buildresult')
+BUILD_FOLDER = os.path.join(BUILD_ROOT, 'intermediate', 'electron')
 ASSET_FOLDER = os.path.join(DEVELOPMENT_FOLDER, 'desktop', 'assets')
 MINIZ_FOLDER = os.path.join(REPOSITORY_FOLDER, 'server-source-code', 'main-server', 'third-party', 'miniz-3.1.2')
 MINIZ_DEFINES = ['-DMINIZ_NO_STDIO', '-DMINIZ_NO_TIME', '-DMINIZ_NO_ARCHIVE_APIS', '-DMINIZ_NO_ZLIB_APIS', '-DMINIZ_NO_DEFLATE_APIS']
@@ -39,16 +40,22 @@ MINIZ_DEFINES = ['-DMINIZ_NO_STDIO', '-DMINIZ_NO_TIME', '-DMINIZ_NO_ARCHIVE_APIS
 # Zig target or clang architecture, output file and AppImage runtime of each Electron target. The 32-bit targets
 # win32-ia32 and linux-armv7l use Electron 43, the last version published for them (see electron-downloads.txt).
 TARGETS = {
-    'win32-x64': {'zig_target': 'x86_64-windows-gnu', 'output_name': 'client-electron-amd64.exe'},
+    'win32-x64': {'zig_target': 'x86_64-windows-gnu', 'output_name': 'client-electron-x86_64.exe'},
     'win32-arm64': {'zig_target': 'aarch64-windows-gnu', 'output_name': 'client-electron-arm64.exe'},
     'win32-ia32': {'zig_target': 'x86-windows-gnu', 'output_name': 'client-electron-i386.exe'},
-    'linux-x64': {'zig_target': 'x86_64-linux-gnu.2.17', 'output_name': 'client-electron-amd64.AppImage', 'runtime': 'runtime-x86_64'},
+    'linux-x64': {'zig_target': 'x86_64-linux-gnu.2.17', 'output_name': 'client-electron-x86_64.AppImage', 'runtime': 'runtime-x86_64'},
     'linux-arm64': {'zig_target': 'aarch64-linux-gnu.2.17', 'output_name': 'client-electron-arm64.AppImage', 'runtime': 'runtime-aarch64'},
-    'linux-armv7l': {'zig_target': 'arm-linux-gnueabihf.2.17', 'output_name': 'client-electron-armhf.AppImage', 'runtime': 'runtime-armhf'},
-    'darwin-x64': {'clang_architecture': 'x86_64', 'output_name': 'client-electron-amd64.dmg'},
+    'linux-armv7l': {'zig_target': 'arm-linux-gnueabihf.2.17', 'output_name': 'client-electron-armv7hf.AppImage', 'runtime': 'runtime-armhf'},
+    'darwin-x64': {'clang_architecture': 'x86_64', 'output_name': 'client-electron-x86_64.dmg'},
     'darwin-arm64': {'clang_architecture': 'arm64', 'output_name': 'client-electron-arm64.dmg'},
 }
 
+
+def target_folder(target):
+    system, arch = target.split('-')
+    system = {'win32': 'windows', 'darwin': 'macos'}.get(system, system)
+    arch = {'x64': 'x86_64', 'ia32': 'x86', 'armv7l': 'armv7hf'}.get(arch, arch)
+    return system + '-' + arch
 
 def fail(message):
     """prints the reason and ends the script with exit code 1"""
@@ -208,9 +215,9 @@ def build_payload(folder):
 
 
 def package_windows(client, zig, target, archive, output_folder):
-    """builds client-electron-amd64.exe or client-electron-arm64.exe"""
+    """builds client-electron-x86_64.exe or client-electron-arm64.exe"""
     zig_target = TARGETS[target]['zig_target']
-    stage = os.path.join(BUILD_FOLDER, target)
+    stage = os.path.join(BUILD_FOLDER, target_folder(target))
     app_folder = os.path.join(stage, 'app')
     launcher_folder = os.path.join(stage, 'launcher')
     shutil.rmtree(stage, ignore_errors=True)
@@ -253,9 +260,9 @@ def package_windows(client, zig, target, archive, output_folder):
 
 
 def package_linux(client, zig, target, archive, output_folder):
-    """builds client-electron-amd64.AppImage or client-electron-arm64.AppImage"""
+    """builds client-electron-x86_64.AppImage or client-electron-arm64.AppImage"""
     zig_target = TARGETS[target]['zig_target']
-    stage = os.path.join(BUILD_FOLDER, target)
+    stage = os.path.join(BUILD_FOLDER, target_folder(target))
     app_dir = os.path.join(stage, 'AppDir')
     app_folder = os.path.join(app_dir, 'lemon-chat')
     shutil.rmtree(stage, ignore_errors=True)
@@ -300,9 +307,9 @@ def package_linux(client, zig, target, archive, output_folder):
 
 
 def package_macos(client, target, archive, output_folder):
-    """builds client-electron-amd64.dmg or client-electron-arm64.dmg, on macOS only"""
+    """builds client-electron-x86_64.dmg or client-electron-arm64.dmg, on macOS only"""
     architecture = TARGETS[target]['clang_architecture']
-    stage = os.path.join(BUILD_FOLDER, target)
+    stage = os.path.join(BUILD_FOLDER, target_folder(target))
     image_folder = os.path.join(stage, 'image')
     app_bundle = os.path.join(image_folder, 'Lemon Chat.app')
     shutil.rmtree(stage, ignore_errors=True)
@@ -341,11 +348,11 @@ def package_macos(client, target, archive, output_folder):
 
 def main():
     parser = argparse.ArgumentParser(description='Packs client.html as the Lemon Chat Electron app.')
-    parser.add_argument('--client', default=os.path.join(REPOSITORY_FOLDER, 'client-source-code', 'client.html'), help='the built client.html')
+    parser.add_argument('--client', default=os.path.join(BUILD_ROOT, 'browser', 'client.html'), help='the built client.html')
     parser.add_argument('--zig', help='the Zig compiler, found automatically when omitted')
     parser.add_argument('--target', action='append', choices=list(TARGETS),
                         help='a target to build, can be given more than once, all targets of this system when omitted')
-    parser.add_argument('--output-folder', default=os.path.join(REPOSITORY_FOLDER, 'buildresult'))
+    parser.add_argument('--output-folder', help='override the default package directory for all selected targets')
     policy = parser.add_mutually_exclusive_group()
     policy.add_argument('--download-tools', dest='policy', action='store_const', const='yes')
     policy.add_argument('--no-download-tools', dest='policy', action='store_const', const='no')
@@ -356,7 +363,6 @@ def main():
     # inputs
     if not os.path.isfile(arguments.client) or os.path.getsize(arguments.client) == 0:
         fail('client.html was not found at ' + arguments.client + '. Build the client first.')
-    os.makedirs(arguments.output_folder, exist_ok=True)
 
     # tools of the targets
     zig = None
@@ -370,13 +376,15 @@ def main():
 
     # package each target
     for target in targets:
+        folder = arguments.output_folder or os.path.join(BUILD_ROOT, 'electron', target_folder(target))
+        os.makedirs(folder, exist_ok=True)
         print('\nPacking the Electron app for ' + target + '.')
         if target.startswith('win32'):
-            output = package_windows(arguments.client, zig, target, archives[target], arguments.output_folder)
+            output = package_windows(arguments.client, zig, target, archives[target], folder)
         elif target.startswith('linux'):
-            output = package_linux(arguments.client, zig, target, archives[target], arguments.output_folder)
+            output = package_linux(arguments.client, zig, target, archives[target], folder)
         else:
-            output = package_macos(arguments.client, target, archives[target], arguments.output_folder)
+            output = package_macos(arguments.client, target, archives[target], folder)
         print('The Electron app is written to ' + output + ' (' + str(os.path.getsize(output) // (1024 * 1024)) + ' MB).')
 
 

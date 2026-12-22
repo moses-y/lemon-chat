@@ -1,10 +1,11 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
+if "%~1"=="--build-steps" if "%LEMON_BUILD_CONFIRMED%"=="1" goto build_steps
 
 :: Build the Windows server and browser client into ..\..\buildresult.
 :: Run this script from cmd; all paths are relative to this file.
 ::
-:: Build order: toolchain -> eight libraries -> client -> server -> optional stunnel.
+:: Build the server and browser page before packaging them together.
 :: The bootstrap offers to download missing tools. Git for Windows is needed
 :: for the optional stunnel build; its Bash and Perl are selected explicitly.
 :: Stop the server before copying a new EXE or DLL into buildresult.
@@ -18,16 +19,13 @@ setlocal EnableExtensions DisableDelayedExpansion
 :: >>> EDIT THIS to point at your own w64devkit "bin" folder <<<
 SET "MINGWPATH=%USERPROFILE%\Downloads\w64devkit\bin"
 set "BUILD_CONFIG=Release"
-set "BUILD_JOBS=2"
-:: Use Debug for native debugging; lower BUILD_JOBS if the compiler runs out of RAM.
+:: Set BUILD_JOBS before running to override automatic processor and memory detection.
 set "ROOT_DIRECTORY=%~dp0"
-set "SERVER_BUILD_DIRECTORY=%ROOT_DIRECTORY%build\windows"
 set "THIRD_PARTY_DIRECTORY=%ROOT_DIRECTORY%third-party"
 set "CMAKE_MAKE_PROGRAM=%MINGWPATH%\ninja.exe"
 SET "PATH=%MINGWPATH%;%PATH%"
 
-:: third-party projects still declare ancient cmake_minimum_required versions; CMake 4
-:: refuses those outright unless this floor is set (same fix the linux script uses)
+:: Keep older CMake projects compatible with CMake 4.
 set "CMAKE_POLICY_VERSION_MINIMUM=3.5"
 
 :: =============================================================================
@@ -227,10 +225,23 @@ exit /b 1
 :: SETUP | Confirm the selected toolchain
 :: =============================================================================
 
+:: BUILD_JOBS takes priority over CMAKE_BUILD_PARALLEL_LEVEL.
+set "REPORTER=%ROOT_DIRECTORY%..\..\tools\server_build_output.py"
+for %%D in ("%ROOT_DIRECTORY%..\..") do set "PROJECT_DIR=%%~fD"
+set "TARGET_NAME=windows-x86_64"
+set "WORK=%PROJECT_DIR%\buildresult\intermediate\server\%TARGET_NAME%"
+set "SERVER_BUILD_DIRECTORY=%WORK%\cmake"
+set "DEPS=%WORK%\dependencies"
+set "LINK_DIR=%WORK%\libraries"
+set "OUTPUT_DIR=%PROJECT_DIR%\buildresult\server\%TARGET_NAME%"
+set "CLIENT_SCRIPT=%PROJECT_DIR%\client-source-code\client-development\browser\build.cjs"
+set "CLIENT_PAGE=%PROJECT_DIR%\buildresult\browser\client.html"
+set "EXISTING_PAGE=%CLIENT_PAGE%"
+if not exist "%EXISTING_PAGE%" set "EXISTING_PAGE=%PROJECT_DIR%\client-source-code\client.html"
+
 :: Static libraries use the MinGW .a suffix. libdatachannel also supplies a DLL.
 echo.
 echo Tools used for building : cmake, ninja, Python, w64devkit  [gcc, g++, ld, make, windres]
-echo Missing ones were just auto-downloaded to %TOOLDOWNLOADS% by the bootstrap above.
 echo The optional stunnel/wss build runs in Git for Windows' bash (no extra Perl needed).
 
 :: ---- show the paths this build will use, and confirm before doing anything ----
@@ -245,11 +256,8 @@ echo    g++            = %MINGWPATH%/g++.exe
 echo    ld             = %MINGWPATH%/ld.exe
 echo    project root   = %ROOT_DIRECTORY%
 echo    third-party    = %THIRD_PARTY_DIRECTORY%
-echo.
-echo  ====================================================================
-echo    parallel build jobs (-j) : %BUILD_JOBS%
-echo    to change, edit   set "BUILD_JOBS=N"   near the top of this script
-echo  ====================================================================
+echo    server package = %OUTPUT_DIR%
+echo    build files    = %WORK%
 echo.
 set /p pathsok= "Are these paths correct? (y/n): "
 if /i not "%pathsok%"=="y" (
@@ -259,18 +267,79 @@ if /i not "%pathsok%"=="y" (
 )
 
 :: =============================================================================
-:: OPTIONS | Select cleanup and the optional TLS front-end
+:: OPTIONS | Choose parallel jobs, cleanup and optional components
 :: =============================================================================
 
-:: A clean build recompiles the Windows server and its libraries. Settings,
-:: certificates, uploads, IDE preferences and other platforms' output are kept.
+set "JOB_COUNT="
+for /f "tokens=1,*" %%J in ('call "%PYTHON_EXECUTABLE%" -B "%REPORTER%" --choose-jobs') do (
+    set "JOB_COUNT=%%J"
+    set "JOB_SOURCE=%%K"
+)
+if not defined JOB_COUNT (
+    pause
+    exit /b 1
+)
+set "BUILD_JOBS=%JOB_COUNT%"
+set "CMAKE_BUILD_PARALLEL_LEVEL=%JOB_COUNT%"
+echo Selected parallel jobs: %BUILD_JOBS% ^(%JOB_SOURCE%^)
+echo.
+
+:: Keep the server package and settings during a clean build.
 set "CLEAN_BUILD=n"
-set /p CLEAN_BUILD= "Clean previous Windows build files? (y/n) [n]: "
+set /p CLEAN_BUILD= "Clean compiler files only? The server folder and data are kept. (y/n) [n]: "
 
 :: Keep existing stunnel files when its optional build is skipped.
 set "BUILD_STUNNEL=n"
 set /p BUILD_STUNNEL= "Build stunnel and its OpenSSL dependency too? (y/n) [n]: "
 
+set "SHOW_FILES=y"
+set /p SHOW_FILES= "Show compiler progress for each file? (y/n) [y]: "
+set "BUILD_OUTPUT=verbose"
+if /i "%SHOW_FILES%"=="n" set "BUILD_OUTPUT=compact"
+
+:: Resolve the client choice before starting any compilation.
+set "CAN_BUILD_CLIENT="
+set "ALLOW_EXISTING=n"
+where node >nul 2>nul
+if errorlevel 1 goto no_node
+set "CAN_BUILD_CLIENT=y"
+if /i "%LEMON_CLIENT_BUILD_MODE%"=="unminified" goto client_options_done
+if defined LEMON_CLIENT_BUILD_MODE if /i not "%LEMON_CLIENT_BUILD_MODE%"=="minified" (
+    echo ERROR: Set LEMON_CLIENT_BUILD_MODE to minified or unminified.
+    exit /b 1
+)
+node "%CLIENT_SCRIPT%" --check-minifier >nul 2>nul
+if errorlevel 1 (
+    if defined LEMON_CLIENT_BUILD_MODE (
+        echo ERROR: Minification was requested but Terser is unavailable.
+        exit /b 1
+    )
+    echo Browser client: unminified. Minification is disabled because Terser is unavailable.
+    set "LEMON_CLIENT_BUILD_MODE=unminified"
+    goto client_options_done
+)
+if defined LEMON_CLIENT_BUILD_MODE goto client_options_done
+echo 1. Minified browser client
+echo 2. Unminified browser client
+:choose_client
+set "CLIENT_CHOICE=1"
+set /p CLIENT_CHOICE= "Choose [1/2] [1]: "
+if "%CLIENT_CHOICE%"=="1" set "LEMON_CLIENT_BUILD_MODE=minified"
+if "%CLIENT_CHOICE%"=="2" set "LEMON_CLIENT_BUILD_MODE=unminified"
+if not defined LEMON_CLIENT_BUILD_MODE goto choose_client
+goto client_options_done
+
+:no_node
+echo WARNING: Node.js is unavailable. The browser client cannot be rebuilt.
+:client_options_done
+if exist "%EXISTING_PAGE%" set /p ALLOW_EXISTING= "Allow the existing client.html if the browser build fails? (y/n) [n]: "
+if not defined CAN_BUILD_CLIENT if /i not "%ALLOW_EXISTING%"=="y" (
+    echo No browser client selected. Install Node.js or approve the existing page.
+    exit /b 1
+)
+set "STAGES=10"
+if /i "%BUILD_STUNNEL%"=="y" set "STAGES=11"
+set "buildok="
 set /p buildok= "Proceed with the build? (y/n): "
 if /i not "%buildok%"=="y" (
     echo Build cancelled - no build files were removed.
@@ -278,29 +347,29 @@ if /i not "%buildok%"=="y" (
     exit /b 0
 )
 
+:: Stream the build once. The reporter preserves the batch exit code.
+set "LEMON_BUILD_CONFIRMED=1"
+"%PYTHON_EXECUTABLE%" -B "%REPORTER%"
+set "BUILD_STATUS=%errorlevel%"
+pause
+exit /b %BUILD_STATUS%
+
+:build_steps
+echo ==^> Preparing %BUILD_CONFIG% build ^(%BUILD_OUTPUT% output, parallel jobs: %BUILD_JOBS%^)
+cmake "-DLEMON_SERVER_BUILD=%ROOT_DIRECTORY%build-windows.bat" "-DLEMON_BUILD_STUNNEL=%BUILD_STUNNEL%" -P "%PROJECT_DIR%\tools\build_libraries.cmake"
+if errorlevel 1 exit /b 1
+
 :: =============================================================================
-:: CLEAN | Remove recognised output once, after the build is confirmed
+:: Prepare this Windows target
 :: =============================================================================
 
-if /i not "%CLEAN_BUILD%"=="y" goto cleanup_done
-set "CLEAN_STUNNEL_ARGUMENT="
-if /i "%BUILD_STUNNEL%"=="y" set "CLEAN_STUNNEL_ARGUMENT=--include-stunnel"
-echo Cleaning previous Windows build files...
-"%PYTHON_EXECUTABLE%" "%ROOT_DIRECTORY%..\..\tools\clean.py" --scope server-windows --quiet %CLEAN_STUNNEL_ARGUMENT%
-if errorlevel 1 (
-    echo ERROR: Cleanup failed. Stop the server and check the file or permission error above.
-    echo The build has not started.
-    pause
-    exit /b 1
-)
-:cleanup_done
+cmake "-DTARGET_NAME=%TARGET_NAME%" "-DCLEAN_BUILD=%CLEAN_BUILD%" "-DBUILD_STUNNEL=%BUILD_STUNNEL%" -P "%PROJECT_DIR%\tools\prepare_server_build.cmake"
+if errorlevel 1 exit /b 1
 
 :: =============================================================================
 :: SETUP | Compiler flags shared by CMake projects
 :: =============================================================================
 
-mkdir "%ROOT_DIRECTORY%\build\linkage-files\windows\"
-mkdir "%ROOT_DIRECTORY%\..\..\buildresult\"
 set "CMAKE_CXX_COMPILER=%MINGWPATH%/g++.exe"
 set "CMAKE_C_COMPILER=%MINGWPATH%/gcc.exe"
 set "CMAKE_C_COMPILER_AR=%MINGWPATH%/gcc-ar.exe"
@@ -313,255 +382,148 @@ set "CMAKE_C_FLAGS_RELWITHDEBINFO= -O2 -g -DNDEBUG"
 set "CMAKE_LINKER=%MINGWPATH%\ld.exe"
 
 :: =============================================================================
-:: DEPENDENCY 1/8 | Mbed TLS: TLS and RSA libraries
+:: DEPENDENCIES | Configure each library with its own options
 :: =============================================================================
 
-cd /d "%THIRD_PARTY_DIRECTORY%\mbedtls-3.6.6"
-if errorlevel 1 goto build_failed
-
-:: CMake selects Ninja and uses the shared compiler settings in :configure_cmake.
-call :configure_cmake
-if errorlevel 1 goto build_failed
+echo ==^> [1/%STAGES%] Mbed TLS
+call :dependency "mbedtls-3.6.8"
+if errorlevel 1 exit /b 1
+call :configure_cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.10 "-DPython3_EXECUTABLE:FILEPATH=%PYTHON_EXECUTABLE%"
+if errorlevel 1 exit /b 1
 cmake --build . -j%BUILD_JOBS% --target mbedtls
-if errorlevel 1 goto build_failed
+if errorlevel 1 exit /b 1
 
-:: libdatachannel reads these headers from its deps tree. Keep existing copies
-:: and copy only missing or newer headers so an unchanged build can reuse them.
-if not exist "%THIRD_PARTY_DIRECTORY%\libdatachannel-0.24.2\deps\mbedtls\include" mkdir "%THIRD_PARTY_DIRECTORY%\libdatachannel-0.24.2\deps\mbedtls\include"
-if not exist "%THIRD_PARTY_DIRECTORY%\libdatachannel-0.24.2\deps\mbedtls\lib" mkdir "%THIRD_PARTY_DIRECTORY%\libdatachannel-0.24.2\deps\mbedtls\lib"
-xcopy "%THIRD_PARTY_DIRECTORY%\mbedtls-3.6.6\include" "%THIRD_PARTY_DIRECTORY%\libdatachannel-0.24.2\deps\mbedtls\include" /E /H /I /Y /D
+cmake -E copy_if_different library\libmbedtls.a library\libmbedx509.a library\libmbedcrypto.a "%LINK_DIR%"
+if errorlevel 1 exit /b 1
 
-:: Stage all three Mbed TLS archives for libdatachannel.
-copy ^
-    "%THIRD_PARTY_DIRECTORY%\mbedtls-3.6.6\library\libmbedtls.a" ^
-    "%THIRD_PARTY_DIRECTORY%\libdatachannel-0.24.2\deps\mbedtls\lib\libmbedtls.a"
-copy ^
-    "%THIRD_PARTY_DIRECTORY%\mbedtls-3.6.6\library\libmbedx509.a" ^
-    "%THIRD_PARTY_DIRECTORY%\libdatachannel-0.24.2\deps\mbedtls\lib\libmbedx509.a"
-copy ^
-    "%THIRD_PARTY_DIRECTORY%\mbedtls-3.6.6\library\libmbedcrypto.a" ^
-    "%THIRD_PARTY_DIRECTORY%\libdatachannel-0.24.2\deps\mbedtls\lib\libmbedcrypto.a"
+echo ==^> [2/%STAGES%] libdatachannel
+call :dependency "libdatachannel-0.25.0"
+if errorlevel 1 exit /b 1
+call :configure_cmake "-DCMAKE_CXX_COMPILER=%CMAKE_CXX_COMPILER%" -C "%PROJECT_DIR%\tools\mbedtls_paths.cmake"
+if errorlevel 1 exit /b 1
+cmake --build . -j%BUILD_JOBS% --target datachannel
+if errorlevel 1 exit /b 1
+cmake -E copy_if_different libdatachannel.dll libdatachannel.dll.a "%LINK_DIR%"
+if errorlevel 1 exit /b 1
 
-:: The server also links these archives directly for RSA and media encryption.
-copy "%THIRD_PARTY_DIRECTORY%\mbedtls-3.6.6\library\libmbedtls.a" "%ROOT_DIRECTORY%\build\linkage-files\windows\libmbedtls.a"
-copy "%THIRD_PARTY_DIRECTORY%\mbedtls-3.6.6\library\libmbedx509.a" "%ROOT_DIRECTORY%\build\linkage-files\windows\libmbedx509.a"
-copy "%THIRD_PARTY_DIRECTORY%\mbedtls-3.6.6\library\libmbedcrypto.a" "%ROOT_DIRECTORY%\build\linkage-files\windows\libmbedcrypto.a"
+echo ==^> [3/%STAGES%] LibTomMath
+call :dependency "libtom\libtommath"
+if errorlevel 1 exit /b 1
+:: LibTomMath enables warnings in compiler headers. Keep its own warnings enabled.
+call :configure_cmake -DLTM_CFLAGS=-Wno-system-headers
+if errorlevel 1 exit /b 1
+call :build_library libtommath libtommath.a
+if errorlevel 1 exit /b 1
 
-:: =============================================================================
-:: DEPENDENCY 2/8 | libdatachannel: WebRTC transport
-:: =============================================================================
-
-cd /d "%THIRD_PARTY_DIRECTORY%\libdatachannel-0.24.2"
-if errorlevel 1 goto build_failed
-call :configure_cmake
-if errorlevel 1 goto build_failed
-cmake --build . -j%BUILD_JOBS%  --target datachannel
-if errorlevel 1 goto build_failed
-
-::building the explicit "datachannel" target avoids picking up a stale .a from leftover files
-copy ^
-    "%THIRD_PARTY_DIRECTORY%\libdatachannel-0.24.2\libdatachannel.dll" ^
-    "%ROOT_DIRECTORY%\build\linkage-files\windows\libdatachannel.dll"
-
-::the .dll.a import library is needed at link time; mingw produces it alongside the .dll so other code can link against the DLL
-copy ^
-    "%THIRD_PARTY_DIRECTORY%\libdatachannel-0.24.2\libdatachannel.dll.a" ^
-    "%ROOT_DIRECTORY%\build\linkage-files\windows\libdatachannel.dll.a"
-
-:: =============================================================================
-:: DEPENDENCY 3/8 | LibTomMath: integer arithmetic
-:: =============================================================================
-
-cd /d "%THIRD_PARTY_DIRECTORY%\libtom\libtommath"
-if errorlevel 1 goto build_failed
-call :configure_cmake
-if errorlevel 1 goto build_failed
-cmake --build . -j%BUILD_JOBS%  --target libtommath
-if errorlevel 1 goto build_failed
-copy "%THIRD_PARTY_DIRECTORY%\libtom\libtommath\libtommath.a" "%ROOT_DIRECTORY%\build\linkage-files\windows\libtommath.a"
-
-:: =============================================================================
-:: DEPENDENCY 4/8 | LibTomCrypt: cryptographic primitives
-:: =============================================================================
-
-cd /d "%THIRD_PARTY_DIRECTORY%\libtom\libtomcrypt"
-if errorlevel 1 goto build_failed
-
-:: LibTomCrypt uses its supplied MinGW makefile instead of CMake.
+echo ==^> [4/%STAGES%] LibTomCrypt
+cd /d "%DEPS%\libtom\libtomcrypt" || exit /b 1
 make -f makefile.mingw -j%BUILD_JOBS%
-if errorlevel 1 goto build_failed
-copy "%THIRD_PARTY_DIRECTORY%\libtom\libtomcrypt\libtomcrypt.a" "%ROOT_DIRECTORY%\build\linkage-files\windows\libtomcrypt.a"
+if errorlevel 1 exit /b 1
+cmake -E copy_if_different libtomcrypt.a "%LINK_DIR%"
+if errorlevel 1 exit /b 1
 
-:: =============================================================================
-:: DEPENDENCY 5/8 | WebSocket transport
-:: =============================================================================
-
-cd /d "%THIRD_PARTY_DIRECTORY%\theldus-websocket"
-if errorlevel 1 goto build_failed
+echo ==^> [5/%STAGES%] Violet
+call :dependency "libviolet-0.5.4"
+if errorlevel 1 exit /b 1
 call :configure_cmake
-if errorlevel 1 goto build_failed
-cmake --build . -j%BUILD_JOBS%  --target ws
-if errorlevel 1 goto build_failed
-copy "%THIRD_PARTY_DIRECTORY%\theldus-websocket\libws.a" "%ROOT_DIRECTORY%\build\linkage-files\windows\libws.a"
+if errorlevel 1 exit /b 1
+call :build_library violet libviolet.a
+if errorlevel 1 exit /b 1
 
-:: =============================================================================
-:: DEPENDENCY 6/8 | Violet
-:: =============================================================================
-
-cd /d "%THIRD_PARTY_DIRECTORY%\libviolet-0.5.4"
-if errorlevel 1 goto build_failed
+echo ==^> [6/%STAGES%] MaxMind DB
+call :dependency "libmaxminddb-1.12.2"
+if errorlevel 1 exit /b 1
 call :configure_cmake
-if errorlevel 1 goto build_failed
-cmake --build . -j%BUILD_JOBS%  --target violet
-if errorlevel 1 goto build_failed
-copy "%THIRD_PARTY_DIRECTORY%\libviolet-0.5.4\libviolet.a" "%ROOT_DIRECTORY%\build\linkage-files\windows\libviolet.a"
+if errorlevel 1 exit /b 1
+call :build_library maxminddb libmaxminddb.a
+if errorlevel 1 exit /b 1
 
-:: =============================================================================
-:: DEPENDENCY 7/8 | MaxMind DB: country lookup
-:: =============================================================================
-
-cd /d "%THIRD_PARTY_DIRECTORY%\libmaxminddb-1.12.2"
-if errorlevel 1 goto build_failed
-call :configure_cmake
-if errorlevel 1 goto build_failed
-cmake --build . -j%BUILD_JOBS% --target maxminddb
-if errorlevel 1 goto build_failed
-copy "%THIRD_PARTY_DIRECTORY%\libmaxminddb-1.12.2\libmaxminddb.a" "%ROOT_DIRECTORY%\build\linkage-files\windows\libmaxminddb.a"
-
-:: =============================================================================
-:: DEPENDENCY 8/8 | Opus: audio codec
-:: =============================================================================
-
-cd /d "%THIRD_PARTY_DIRECTORY%\libopus-1.6.1"
-if errorlevel 1 goto build_failed
-:: Restore upstream CPU detection defaults, including runtime SSE4.1/AVX2 selection.
+echo ==^> [7/%STAGES%] Opus
+call :dependency "libopus-1.6.1"
+if errorlevel 1 exit /b 1
 call :configure_cmake -DOPUS_DISABLE_INTRINSICS=OFF -UOPUS_X86_*
-if errorlevel 1 goto build_failed
-cmake --build . -j%BUILD_JOBS% --target opus
-if errorlevel 1 goto build_failed
-copy "%THIRD_PARTY_DIRECTORY%\libopus-1.6.1\libopus.a" "%ROOT_DIRECTORY%\build\linkage-files\windows\libopus.a"
+if errorlevel 1 exit /b 1
+call :build_library opus libopus.a
+if errorlevel 1 exit /b 1
 
 :: =============================================================================
-:: CLIENT | Generate the browser page
+:: SERVER | Build the executable before generating the browser page
 :: =============================================================================
 
-:: Client rebuilding is optional; its failure must not stop the server build.
-where node >nul 2>nul
-if errorlevel 1 goto client_build_skipped
-echo Building the browser client client.html ...
-node "%ROOT_DIRECTORY%\..\..\client-source-code\client-development\browser\build.cjs" --no-download-tools
-if errorlevel 1 goto client_build_failed
-goto client_build_done
-
-:client_build_failed
-echo   WARNING: Browser client build failed; continuing the server build.
-goto client_build_fallback
-
-:client_build_skipped
-echo   WARNING: Node.js not found; skipping browser client rebuild and continuing the server build.
-
-:client_build_fallback
-echo   WARNING: The existing client-source-code/client.html will be packaged if available; it may be outdated.
-
-:client_build_done
-
-:: =============================================================================
-:: SERVER | Build chat-server
-:: =============================================================================
-
-cd /d "%ROOT_DIRECTORY%\main"
-if errorlevel 1 goto build_failed
-:: Keep compiler output and CMake's cache outside the source directory.
-call :configure_cmake -B "%SERVER_BUILD_DIRECTORY%"
-if errorlevel 1 goto build_failed
+echo ==^> [8/%STAGES%] Chat server
+set "CMAKE_SOURCE=%ROOT_DIRECTORY%main"
+call :configure_cmake -B "%SERVER_BUILD_DIRECTORY%" "-DLEMON_PACKAGE_TARGET=%TARGET_NAME%"
+if errorlevel 1 exit /b 1
 cmake --build "%SERVER_BUILD_DIRECTORY%" -j%BUILD_JOBS%
-if errorlevel 1 goto build_failed
+if errorlevel 1 exit /b 1
 
-:: =============================================================================
-:: PACKAGE | Copy runtime files into buildresult
-:: =============================================================================
+echo ==^> [9/%STAGES%] Browser client
+if not defined CAN_BUILD_CLIENT goto existing_client
+node "%CLIENT_SCRIPT%" --no-download-tools --no-server-copy
+if not errorlevel 1 goto client_ready
 
-copy "%THIRD_PARTY_DIRECTORY%\libmaxminddb-1.12.2\dbip-country-lite-2025-06.mmdb" "%ROOT_DIRECTORY%\..\..\buildresult\"
-copy /Y "%THIRD_PARTY_DIRECTORY%\libdatachannel-0.24.2\libdatachannel.dll" "%ROOT_DIRECTORY%\..\..\buildresult\"
-if errorlevel 1 goto deployment_failed
-copy /Y "%SERVER_BUILD_DIRECTORY%\chat-server.exe" "%ROOT_DIRECTORY%\..\..\buildresult\"
-if errorlevel 1 goto deployment_failed
+:existing_client
+if /i not "%ALLOW_EXISTING%"=="y" (
+    echo ERROR: No fresh browser client. Packaging stopped because the existing page was not approved.
+    exit /b 1
+)
+set "CLIENT_PAGE=%EXISTING_PAGE%"
+if not exist "%CLIENT_PAGE%" (
+    echo ERROR: The approved client.html is missing. Packaging stopped.
+    exit /b 1
+)
+echo WARNING: Using the existing client.html. It may be out of date.
+set "LEMON_CLIENT_BUILD_MODE=existing page"
 
-:: Package the rebuilt page, or the existing page if the client rebuild was skipped or failed.
-if exist "%ROOT_DIRECTORY%\..\..\client-source-code\client.html" (
-    copy /Y "%ROOT_DIRECTORY%\..\..\client-source-code\client.html" "%ROOT_DIRECTORY%\..\..\buildresult\"
-) else (
-    echo   WARNING: client.html not found - the bundled http server will have no page to serve.
+:client_ready
+if /i not "%BUILD_STUNNEL%"=="y" goto package
+echo ==^> [10/%STAGES%] stunnel and OpenSSL
+set "STUNNEL_BIN=%DEPS%\stunnel\stunnel-5.75\bin\MGW32"
+call "%DEPS%\stunnel\_bundle_and_build_windows.bat"
+if errorlevel 1 exit /b 1
+if not exist "%STUNNEL_BIN%\stunnel.exe" if not exist "%STUNNEL_BIN%\tstunnel.exe" (
+    echo ERROR: stunnel produced no executable.
+    exit /b 1
 )
 
 :: =============================================================================
-:: TLS FRONT-END | Build and collect stunnel
+:: PACKAGE | Report only the files copied by this build
 :: =============================================================================
 
-:: stunnel.exe and tstunnel.exe let the server also serve wss:// and https:// on Windows.
-:: the build runs in Git for Windows' bash with its own perl (the perl modules OpenSSL
-:: needs are vendored in third-party\stunnel\perl-extra-lib). without bash the stunnel
-:: build is SKIPPED and the server still builds - it runs over ws:// without it.
-if /i not "%BUILD_STUNNEL%"=="y" goto stunnel_skipped
-echo.
-echo building the bundled stunnel wss/https front-end...
-call "%THIRD_PARTY_DIRECTORY%\stunnel\_bundle_and_build_windows.bat"
-if errorlevel 2 goto stunnel_nobash
-if errorlevel 1 goto stunnel_failed
-if exist "%THIRD_PARTY_DIRECTORY%\stunnel\stunnel-5.75\bin\MGW32\stunnel.exe" (
-    copy /Y ^
-        "%THIRD_PARTY_DIRECTORY%\stunnel\stunnel-5.75\bin\MGW32\stunnel.exe" ^
-        "%ROOT_DIRECTORY%\..\..\buildresult\stunnel.exe"
-    if errorlevel 1 goto deployment_failed
+:package
+echo ==^> [%STAGES%/%STAGES%] Packaging into "%OUTPUT_DIR%"
+echo     Browser client: %LEMON_CLIENT_BUILD_MODE%
+call :publish "%THIRD_PARTY_DIRECTORY%\libmaxminddb-1.12.2\dbip-country-lite-2025-06.mmdb"
+if errorlevel 1 exit /b 1
+call :publish "%LINK_DIR%\libdatachannel.dll"
+if errorlevel 1 exit /b 1
+call :publish "%SERVER_BUILD_DIRECTORY%\chat-server.exe"
+if errorlevel 1 exit /b 1
+call :publish "%CLIENT_PAGE%"
+if errorlevel 1 exit /b 1
+if /i not "%BUILD_STUNNEL%"=="y" exit /b 0
+for %%F in (stunnel.exe tstunnel.exe) do (
+    if exist "%STUNNEL_BIN%\%%F" (
+        call :publish "%STUNNEL_BIN%\%%F"
+        if errorlevel 1 exit /b 1
+    )
 )
-
-:: the console build is what the server starts by preference (no tray icon, no window); the gui build above is the fallback
-if exist "%THIRD_PARTY_DIRECTORY%\stunnel\stunnel-5.75\bin\MGW32\tstunnel.exe" (
-    copy /Y ^
-        "%THIRD_PARTY_DIRECTORY%\stunnel\stunnel-5.75\bin\MGW32\tstunnel.exe" ^
-        "%ROOT_DIRECTORY%\..\..\buildresult\tstunnel.exe"
-    if errorlevel 1 goto deployment_failed
-)
-goto stunnel_done
-
-:stunnel_skipped
-echo.
-echo   Skipping stunnel and OpenSSL as selected at the start.
-goto stunnel_done
-
-:stunnel_nobash
-echo   Git for Windows not found - the optional stunnel build was skipped.
-goto stunnel_done
-
-:stunnel_done
-echo.
-pause
 exit /b 0
 
-:: =============================================================================
-:: ERROR HANDLING | Leave build outputs available for retry
-:: =============================================================================
+:publish
+cmake -E copy_if_different "%~1" "%OUTPUT_DIR%\%~nx1"
+if errorlevel 1 (
+    echo ERROR: Could not package "%~nx1". Check the source file and stop any program using the destination.
+    exit /b 1
+)
+for %%F in ("%OUTPUT_DIR%\%~nx1") do echo     Output %%~nxF    %%~zF bytes
+exit /b 0
 
-:build_failed
-echo.
-echo ERROR: The build failed. See the command output above.
-pause
-exit /b 1
-
-:deployment_failed
-echo.
-echo ERROR: Could not update the server files in buildresult.
-echo Stop chat-server.exe and its stunnel processes, then run this build again.
-echo Running programs lock their EXE and DLL files.
-echo The newly built files are still in their build directories.
-pause
-exit /b 1
-
-:stunnel_failed
-echo.
-echo ERROR: The stunnel build failed. See the error above; existing stunnel files were not copied.
-pause
-exit /b 1
+:build_library
+cmake --build . -j%BUILD_JOBS% --target %1
+if errorlevel 1 exit /b 1
+cmake -E copy_if_different "%~2" "%LINK_DIR%"
+exit /b %errorlevel%
 
 :: =============================================================================
 :: HELPERS | Find a working Python and check its installer
@@ -594,15 +556,19 @@ exit /b %ERRORLEVEL%
 :: HELPERS | Configure the current CMake project
 :: =============================================================================
 
+:dependency
+set "CMAKE_SOURCE=%THIRD_PARTY_DIRECTORY%\%~1"
+cmake -E make_directory "%DEPS%\%~1"
+if errorlevel 1 exit /b 1
+cd /d "%DEPS%\%~1" || exit /b 1
+exit /b 0
+
 :configure_cmake
-cmake -G Ninja . %* ^
-    "-DPython3_EXECUTABLE:FILEPATH=%PYTHON_EXECUTABLE%" ^
-    "-DPYTHON_EXECUTABLE:FILEPATH=%PYTHON_EXECUTABLE%" ^
+cmake -G Ninja -S "%CMAKE_SOURCE%" %* ^
     -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% ^
     "-DCMAKE_MAKE_PROGRAM=%CMAKE_MAKE_PROGRAM%" ^
     "-DCMAKE_LINKER=%CMAKE_LINKER%" ^
     -DCMAKE_C_COMPILER="%CMAKE_C_COMPILER%" ^
-    -DCMAKE_CXX_COMPILER="%CMAKE_CXX_COMPILER%" ^
     "-DCMAKE_C_COMPILER_AR=%CMAKE_C_COMPILER_AR%" ^
     "-DCMAKE_C_COMPILER_RANLIB=%CMAKE_C_COMPILER_RANLIB%" ^
     "-DCMAKE_C_FLAGS=%CMAKE_C_FLAGS%" ^

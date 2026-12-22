@@ -1,11 +1,12 @@
 // this file provides helpers for clocks, threads, memory usage, executable lookup, random data, hashing and JSON
+
 #include "definitions.h"
 #include "clib/clib.h"
 #include "util.h"
 #include "../third-party/zhicheng/base64.h"
 #include "../third-party/ITH-sha/sha256.h"
-#include "../third-party/mbedtls-3.6.6/include/mbedtls/entropy.h"
-#include "../third-party/mbedtls-3.6.6/include/mbedtls/ctr_drbg.h"
+#include <mbedtls/entropy.h>
+#include <mbedtls/ctr_drbg.h>
 #include "../third-party/rxi-log/log.h"
 #include <string.h>
 #ifdef _WIN32
@@ -20,99 +21,17 @@
 #endif
 #endif
 
-// declarations
+// static function declarations
 static boole _util_internal__check_executable(cstring candidate, char *path, uint64 capacity);
-
-/**
- * @brief checks one executable file and returns its absolute path
- *
- * @param cstring candidate File to check
- * @param char* path Buffer receiving the absolute path
- * @param uint64 capacity Buffer size in bytes
- *
- * @return boole Whether a usable executable was found
- */
-static boole _util_internal__check_executable(cstring candidate, char *path, uint64 capacity)
-{
-    uint64 length = 0;
-#ifdef _WIN32
-    uint64 attributes = 0;
-    DWORD binary_type = 0; // GetBinaryTypeA writes a DWORD
-    uint64 required = 0;
-    uint64 written = 0;
-#else
-    struct stat information = { 0 };
-    char *absolute = NULL_POINTER;
-#endif
-
-#ifdef _WIN32
-    // check the exe ending
-    length = clib__strlen(candidate);
-    if (length < 4 || _stricmp(candidate + length - 4, ".exe") != 0)
-    {
-        return FALSE;
-    }
-
-    // check the file type
-    attributes = GetFileAttributesA(candidate);
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 || !GetBinaryTypeA(candidate, &binary_type))
-    {
-        return FALSE;
-    }
-    if (binary_type != SCS_32BIT_BINARY && binary_type != SCS_64BIT_BINARY)
-    {
-        return FALSE;
-    }
-
-    // write the absolute path
-    required = GetFullPathNameA(candidate, 0, NULL_POINTER, NULL_POINTER);
-    if (required == 0 || (uint64)required > capacity)
-    {
-        return FALSE;
-    }
-    written = GetFullPathNameA(candidate, (DWORD)required, path, NULL_POINTER);
-    if (written == 0 || written >= required)
-    {
-        path[0] = 0;
-        return FALSE;
-    }
-#else
-    (void)length;
-
-    // check file is executable
-    if (stat(candidate, &information) != 0 || !S_ISREG(information.st_mode) || access(candidate, X_OK) != 0)
-    {
-        return FALSE;
-    }
-
-    // find the absolute path
-    absolute = realpath(candidate, NULL_POINTER);
-    if (absolute == NULL_POINTER)
-    {
-        return FALSE;
-    }
-
-    // copy the absolute path
-    length = clib__strlen(absolute);
-    if (length >= capacity)
-    {
-        free(absolute);
-        return FALSE;
-    }
-    clib__memcpy(path, absolute, length + 1);
-    free(absolute);
-#endif
-    return TRUE;
-}
 
 /**
  * @brief resolves an explicit executable path or searches the PATH directories
  *
- * @param cstring command Executable name or path without shell arguments
- * @param char* path Buffer receiving the absolute path
- * @param uint64 capacity Buffer size in bytes
+ * @param cstring command -> executable name or path without shell arguments
+ * @param char* path -> buffer receiving the absolute path
+ * @param uint64 capacity -> buffer size in bytes
  *
- * @return boole Whether an executable was found and fit in the buffer
+ * @return boole -> TRUE if an executable was found and fit in the buffer
  */
 boole util__find_executable(cstring command, char *path, uint64 capacity)
 {
@@ -149,30 +68,30 @@ boole util__find_executable(cstring command, char *path, uint64 capacity)
     // check for explicit path
     command_length = clib__strlen(command);
     explicit_path = clib__strchr(command, '/') != NULL_POINTER;
-#ifdef _WIN32
-    // use Windows separators
-    separator = ';';
-    slash = '\\';
-    explicit_path = explicit_path || clib__strchr(command, '\\') != NULL_POINTER || clib__strchr(command, ':') != NULL_POINTER;
 
-    // find the file name
-    basename = command;
-    for (cursor = command; *cursor != 0; cursor++)
+    // use Windows separators
+    RUNTIME_WINDOWS
     {
-        if (*cursor == '/' || *cursor == '\\')
+        separator = ';';
+        slash = '\\';
+        explicit_path = explicit_path || clib__strchr(command, '\\') != NULL_POINTER || clib__strchr(command, ':') != NULL_POINTER;
+
+        // find the file name
+        basename = command;
+        for (cursor = command; *cursor != 0; cursor++)
         {
-            basename = cursor + 1;
+            if (*cursor == '/' || *cursor == '\\')
+            {
+                basename = cursor + 1;
+            }
+        }
+
+        // add the exe ending
+        if (clib__strchr(basename, '.') == NULL_POINTER)
+        {
+            suffix = ".exe";
         }
     }
-
-    // add the exe ending
-    if (clib__strchr(basename, '.') == NULL_POINTER)
-    {
-        suffix = ".exe";
-    }
-#else
-    (void)basename;
-#endif
 
     // check the total length
     suffix_length = clib__strlen(suffix);
@@ -212,12 +131,13 @@ boole util__find_executable(cstring command, char *path, uint64 capacity)
         quoted = FALSE;
         while (*cursor != 0)
         {
-#ifdef _WIN32
-            if (*cursor == '"')
+            RUNTIME_WINDOWS
             {
-                quoted = !quoted;
+                if (*cursor == '"')
+                {
+                    quoted = !quoted;
+                }
             }
-#endif
             if (*cursor == separator && quoted == FALSE)
             {
                 break;
@@ -225,14 +145,16 @@ boole util__find_executable(cstring command, char *path, uint64 capacity)
             cursor++;
         }
         end = cursor;
-#ifdef _WIN32
+
         // remove surrounding quotes
-        if (end > start + 1 && *start == '"' && end[-1] == '"')
+        RUNTIME_WINDOWS
         {
-            start++;
-            end--;
+            if (end > start + 1 && *start == '"' && end[-1] == '"')
+            {
+                start++;
+                end--;
+            }
         }
-#endif
 
         // check this directory
         directory_length = (uint64)(end - start);
@@ -341,9 +263,10 @@ boole util__get_process_ram_usage(uint64 *bytes)
  * @brief starts a worker thread that releases its thread resources when it finishes
  *
  * @param void* (*)(void*) entry -> function run by the worker
- * @param void* argument -> value passed to entry; the caller retains it if starting fails
+ * @param void* argument -> value passed to entry. The caller retains it if starting fails
  *
  * @return boole -> TRUE when started; FALSE when thread setup or creation fails
+ *
  * @note no join is needed, even if the worker finishes before this function returns
  */
 boole util__start_detached_thread(void *(*entry)(void *), void *argument)
@@ -382,7 +305,7 @@ boole util__start_detached_thread(void *(*entry)(void *), void *argument)
  * @param cJSON* json_entry -> candidate array element (must be a 2-letter string)
  * @param char* out_code -> receives 2 uppercase letters plus terminator (COUNTRY_ISO_CODE_LENGTH bytes)
  *
- * @return boole TRUE when the entry was usable
+ * @return boole -> TRUE when the entry was usable
  */
 boole util__normalize_country_code(cJSON *json_entry, char *out_code)
 {
@@ -438,15 +361,13 @@ boole util__normalize_country_code(cJSON *json_entry, char *out_code)
 uint64 util__get_timestamp_ms(void)
 {
 #ifdef WIN32
-    uint64 timestamp_msec = GetTickCount64();
+    uint64 timestamp_msec = 0;
+
+    timestamp_msec = GetTickCount64();
 
     return timestamp_msec;
 #else
-    // every non-Windows platform (Linux, macOS, BSD) has POSIX gettimeofday. this MUST have an
-    // #else, not an #ifdef __linux__: on macOS __linux__ is undefined, so a linux-only branch left
-    // the function with no return - it fell off the end and returned garbage, which made every
-    // spam-protected request (channel create/join/delete, chat, etc.) compare against a bogus
-    // "now" and get silently rejected while auth (no spam check) still worked
+    // read the system time
     struct timeval tv = { 0 };
     uint64 timestamp_msec = 0;
 
@@ -527,12 +448,14 @@ void util__sleep_for_milliseconds(uint64 milliseconds)
  *
  * @param char* out_directory -> buffer receiving the directory, or an empty string on failure
  * @param uint64 out_directory_size -> buffer capacity in bytes
+ *
+ * @return void
  */
 void util__get_executable_directory(char *out_directory, uint64 out_directory_size)
 {
     const char *last_slash = NULL_POINTER;
 #if defined(__APPLE__)
-    uint image_path_size = 0; // _NSGetExecutablePath takes a pointer to an unsigned 32-bit capacity
+    uint32 image_path_size = 0; // _NSGetExecutablePath takes a pointer to an unsigned 32-bit capacity
     char image_path[4096] = { 0 }; // raw (possibly relative/symlinked) path from the loader
     char resolved_path[4096] = { 0 }; // realpath output; realpath needs a PATH_MAX-sized buffer
 #else
@@ -553,9 +476,8 @@ void util__get_executable_directory(char *out_directory, uint64 out_directory_si
     }
 
 #if defined(__APPLE__)
-    // macOS has no /proc; the dynamic loader hands back the executable's path, then realpath
-    // canonicalizes it to an absolute path so sibling files (stunnel.conf, the binary) resolve
-    image_path_size = (uint)sizeof(image_path);
+    // ask the macOS loader
+    image_path_size = (uint32)sizeof(image_path);
     if (_NSGetExecutablePath(image_path, &image_path_size) != 0)
     {
         out_directory[0] = 0;
@@ -601,6 +523,8 @@ void util__get_executable_directory(char *out_directory, uint64 out_directory_si
  *
  * @param char* out_directory -> buffer receiving the directory, or an empty string on failure
  * @param uint64 out_directory_size -> buffer capacity in bytes
+ *
+ * @return void
  */
 void util__get_executable_directory(char *out_directory, uint64 out_directory_size)
 {
@@ -638,12 +562,12 @@ void util__get_executable_directory(char *out_directory, uint64 out_directory_si
 /**
  * @brief fills a buffer with unpredictable random bytes for keys and login checks
  *
- * @param ubyte* out_buffer -> buffer receiving the random bytes
+ * @param uint8* out_buffer -> buffer receiving the random bytes
  * @param uint64 length -> byte count, at most MBEDTLS_CTR_DRBG_MAX_REQUEST
  *
- * @return boole -> TRUE on success; the caller must stop the operation on failure
+ * @return boole -> TRUE on success. The caller must stop the operation on failure
  */
-boole util__fill_secure_random_bytes(ubyte *out_buffer, uint64 length)
+boole util__fill_secure_random_bytes(uint8 *out_buffer, uint64 length)
 {
     mbedtls_entropy_context entropy;
     mbedtls_ctr_drbg_context ctr_drbg;
@@ -662,7 +586,7 @@ boole util__fill_secure_random_bytes(ubyte *out_buffer, uint64 length)
     mbedtls_ctr_drbg_init(&ctr_drbg);
 
     // seed the generator
-    ret = mbedtls_ctr_drbg_seed(&ctr_drbg, mbedtls_entropy_func, &entropy, (const ubyte *)pers, clib__strlen(pers));
+    ret = mbedtls_ctr_drbg_seed(&ctr_drbg, mbedtls_entropy_func, &entropy, (const uint8 *)pers, clib__strlen(pers));
     if (ret != 0)
     {
         DBG_ENCRYPTION log_info("%s %lld", "util__fill_secure_random_bytes: ctr_drbg_seed failed ", ret);
@@ -693,7 +617,7 @@ boole util__fill_secure_random_bytes(ubyte *out_buffer, uint64 length)
  * @param char* block -> buffer receiving the characters, without a string terminator
  * @param uint64 length -> number of characters to write
  *
- * @return boole -> TRUE on success; the caller must reject the login on failure
+ * @return boole -> TRUE on success. The caller must reject the login on failure
  */
 boole util__fill_block_of_data_with_ascii_characters(char *block, uint64 length)
 {
@@ -702,7 +626,7 @@ boole util__fill_block_of_data_with_ascii_characters(char *block, uint64 length)
     uint64 i = 0;
 
     // fill with random bytes
-    if (util__fill_secure_random_bytes((ubyte *)block, length) == FALSE)
+    if (util__fill_secure_random_bytes((uint8 *)block, length) == FALSE)
     {
         return FALSE;
     }
@@ -710,7 +634,7 @@ boole util__fill_block_of_data_with_ascii_characters(char *block, uint64 length)
     // convert to printable characters
     for (i = 0; i < length; i++)
     {
-        block[i] = (char)((ubyte)block[i] % (upperbound - lowerbound + 1)) + lowerbound;
+        block[i] = (char)((uint8)block[i] % (upperbound - lowerbound + 1)) + lowerbound;
     }
 
     return TRUE;
@@ -721,6 +645,8 @@ boole util__fill_block_of_data_with_ascii_characters(char *block, uint64 length)
  *
  * @param cJSON* json_root_object1 -> JSON object to delete
  * @param char* json_root_object1_string -> printed JSON string to free
+ *
+ * @return void
  */
 void util__free_json_message(cJSON *json_root_object1, char *json_root_object1_string)
 {
@@ -739,8 +665,63 @@ void util__free_json_message(cJSON *json_root_object1, char *json_root_object1_s
 }
 
 /**
- * @brief SHA256-hashes a password then base64-encodes it, so auth secrets can be stored without
- *        plaintext
+ * @brief counts complete Unicode characters in a new administrator password
+ *
+ * @param cstring password -> borrowed password from setup or an administrator request
+ *
+ * @return boole -> TRUE when the character minimum and encoded byte limit are met
+ */
+boole util__is_valid_new_admin_password(cstring password)
+{
+    const uint8 *text = NULL_POINTER;
+    int64 length_bytes = 0;
+    int64 characters = 0;
+    int64 i = 0;
+    int64 remaining = 0;
+    uint8 first = 0;
+
+    // bound the input
+    length_bytes = clib__utf8_string_length_check_max_length(password, ADMIN_PASSWORD_MAX_LENGTH);
+    if (length_bytes < ADMIN_PASSWORD_MIN_LENGTH)
+    {
+        return FALSE;
+    }
+    text = (const uint8 *)password;
+
+    // count complete characters
+    while (i < length_bytes)
+    {
+        first = text[i++];
+        characters++;
+        if (first < 0x80)
+        {
+            continue;
+        }
+        if (first < 0xc2 || first > 0xf4 || i == length_bytes)
+        {
+            return FALSE;
+        }
+
+        // exclude invalid scalar values
+        if ((first == 0xe0 && text[i] < 0xa0) || (first == 0xed && text[i] >= 0xa0) || (first == 0xf0 && text[i] < 0x90) || (first == 0xf4 && text[i] >= 0x90))
+        {
+            return FALSE;
+        }
+        remaining = first < 0xe0 ? 1 : (first < 0xf0 ? 2 : 3);
+        while (remaining > 0)
+        {
+            if (i == length_bytes || (text[i++] & 0xc0) != 0x80)
+            {
+                return FALSE;
+            }
+            remaining--;
+        }
+    }
+    return characters >= ADMIN_PASSWORD_MIN_LENGTH;
+}
+
+/**
+ * @brief returns the Base64 encoded SHA256 hash of a password
  *
  * @param char* plaintext -> the password to hash
  * @param char* out -> caller buffer for the base64(SHA256) text (44 chars + NUL)
@@ -751,12 +732,12 @@ void util__free_json_message(cJSON *json_root_object1, char *json_root_object1_s
 void util__hash_password_to_base64(cstring plaintext, char *out, int64 out_size)
 {
     ITH_SHA256_CTX ctx;
-    ubyte digest[32] = { 0 };
+    uint8 digest[32] = { 0 };
     char encoded[BASE64_ENCODE_OUT_SIZE(32)] = { 0 };
 
     // hash the password
     ith_sha256_init(&ctx);
-    ith_sha256_update(&ctx, (ubyte *)plaintext, clib__strlen(plaintext));
+    ith_sha256_update(&ctx, (uint8 *)plaintext, clib__strlen(plaintext));
     ith_sha256_final(&ctx, digest);
 
     // convert to base64
@@ -786,6 +767,7 @@ boole util__password_matches(char *plaintext, char *stored_base64_hash)
 
 /**
  * @brief reads a JSON integer only after validating its type and conversion range
+ *
  * @attention A failed read leaves the destination unchanged
  *
  * @param const cJSON* value -> JSON number to check
@@ -827,6 +809,7 @@ boole util__json_read_int64(const cJSON *value, int64 minimum, int64 maximum, in
 
 /**
  * @brief reads an unsigned JSON integer without fractional or out-of-range casts
+ *
  * @attention A failed read leaves the destination unchanged
  *
  * @param const cJSON* value -> JSON number to check
@@ -867,9 +850,12 @@ boole util__json_read_uint64(const cJSON *value, uint64 maximum, uint64 *result)
 
 /**
  * @brief clears owned JSON strings before releasing a tree
+ *
  * @attention borrowed strings and referenced child trees remain owned by their caller
  *
  * @param cJSON* root -> owned tree to clear and free, or NULL for no work
+ *
+ * @return void
  */
 void util__json_delete_secure(cJSON *root)
 {
@@ -947,8 +933,92 @@ boole util__json_add_owned_array(cJSON *array, cJSON *child)
  *
  * @param cJSON* object -> object containing the property
  * @param const char* name -> exact property name to remove
+ *
+ * @return void
  */
 void util__json_delete_item_secure(cJSON *object, const char *name)
 {
     util__json_delete_secure(cJSON_DetachItemFromObjectCaseSensitive(object, name));
+}
+
+/**
+ * @brief checks one executable file and returns its absolute path
+ *
+ * @param cstring candidate -> file to check
+ * @param char* path -> buffer receiving the absolute path
+ * @param uint64 capacity -> buffer size in bytes
+ *
+ * @return boole -> TRUE if a usable executable was found
+ */
+static boole _util_internal__check_executable(cstring candidate, char *path, uint64 capacity)
+{
+    uint64 length = 0;
+#ifdef _WIN32
+    uint64 attributes = 0;
+    DWORD binary_type = 0; // GetBinaryTypeA writes a DWORD
+    uint64 required = 0;
+    uint64 written = 0;
+#else
+    struct stat information = { 0 };
+    char *absolute = NULL_POINTER;
+#endif
+
+#ifdef _WIN32
+    // check the exe ending
+    length = clib__strlen(candidate);
+    if (length < 4 || _stricmp(candidate + length - 4, ".exe") != 0)
+    {
+        return FALSE;
+    }
+
+    // check the file type
+    attributes = GetFileAttributesA(candidate);
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 || !GetBinaryTypeA(candidate, &binary_type))
+    {
+        return FALSE;
+    }
+    if (binary_type != SCS_32BIT_BINARY && binary_type != SCS_64BIT_BINARY)
+    {
+        return FALSE;
+    }
+
+    // write the absolute path
+    required = GetFullPathNameA(candidate, 0, NULL_POINTER, NULL_POINTER);
+    if (required == 0 || (uint64)required > capacity)
+    {
+        return FALSE;
+    }
+    written = GetFullPathNameA(candidate, (DWORD)required, path, NULL_POINTER);
+    if (written == 0 || written >= required)
+    {
+        path[0] = 0;
+        return FALSE;
+    }
+#else
+    (void)length;
+
+    // check file is executable
+    if (stat(candidate, &information) != 0 || !S_ISREG(information.st_mode) || access(candidate, X_OK) != 0)
+    {
+        return FALSE;
+    }
+
+    // find the absolute path
+    absolute = realpath(candidate, NULL_POINTER);
+    if (absolute == NULL_POINTER)
+    {
+        return FALSE;
+    }
+
+    // copy the absolute path
+    length = clib__strlen(absolute);
+    if (length >= capacity)
+    {
+        free(absolute);
+        return FALSE;
+    }
+    clib__memcpy(path, absolute, length + 1);
+    free(absolute);
+#endif
+    return TRUE;
 }

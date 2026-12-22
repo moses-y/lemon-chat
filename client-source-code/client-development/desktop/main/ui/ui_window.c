@@ -1,4 +1,5 @@
-// main window controls: connection form, chat tabs, channel/client selection and overlay preferences
+// this file connects the main window controls to the session and overlay
+
 #include "ui/ui_window.h"
 #include "ui/ui_theme.h"
 #include "ui/ui_effects.h"
@@ -28,9 +29,36 @@
 #include "ui/member_view.h"
 #include "clib.h"
 
-// these pointers belong to main.c and remain valid until shutdown. Only the window
-// thread reads this copied session view or modifies these controls and preferences
-static desktop_session_t *g_session;
+// static function declarations
+static const desktop_client_t *_ui_window_internal__member(void);
+static void _ui_window_internal__member_controls(void);
+static void _ui_window_internal__on_member(gui_event_t *event);
+static void _ui_window_internal__show_member(void);
+static void _ui_window_internal__on_close_member(gui_event_t *event);
+static void _ui_window_internal__on_private_message(gui_event_t *event);
+static void _ui_window_internal__on_mute_member(gui_event_t *event);
+static void _ui_window_internal__on_choose_conversation(gui_event_t *event);
+static void _ui_window_internal__on_close_conversation(gui_event_t *event);
+static void _ui_window_internal__panel(const char *id, boole visible);
+static void _ui_window_internal__on_show_connection(gui_event_t *event);
+static void _ui_window_internal__on_close_connection(gui_event_t *event);
+static void _ui_window_internal__on_show_settings(gui_event_t *event);
+static void _ui_window_internal__on_close_settings(gui_event_t *event);
+static void _ui_window_internal__set_text(const char *id, const char *text);
+static void _ui_window_internal__on_connect(gui_event_t *event);
+static void _ui_window_internal__on_disconnect(gui_event_t *event);
+static void _ui_window_internal__on_send_chat(gui_event_t *event);
+static void _ui_window_internal__submit(void);
+static void _ui_window_internal__on_join_channel(gui_event_t *event);
+static void _ui_window_internal__join_channel(int64 id);
+static void _ui_window_internal__on_join_password(gui_event_t *event);
+static void _ui_window_internal__on_close_join(gui_event_t *event);
+static void _ui_window_internal__on_overlay_preview(gui_event_t *event);
+static void _ui_window_internal__on_save_overlay(gui_event_t *event);
+
+// file globals
+// main owns this state and only the window thread updates the copied view
+static desktop_session_t *g_session = NULL_POINTER;
 static desktop_session_view_t *g_view;
 static desktop_overlay_controller_t *g_overlay;
 static desktop_settings_t *g_settings;
@@ -41,23 +69,288 @@ static int64 g_join_channel = -1;
 static int64 g_member = -1;
 static uint64 g_member_serial;
 
-// declarations
-static void _ui_window_internal__panel(const char *id, boole visible);
-static void _ui_window_internal__set_text(const char *id, const char *text);
-static void _ui_window_internal__request_render(void);
-static void _ui_window_internal__submit(void);
-static const desktop_client_t *_ui_window_internal__member(void);
-static void _ui_window_internal__member_controls(void);
-static void _ui_window_internal__show_member(void);
-static void _ui_window_internal__join_channel(int64 id);
+/**
+ * @brief registers window actions and loads the controls from assets/main.ui
+ *
+ * @param desktop_session_t* session -> connection and command queue owned by main
+ * @param desktop_session_view_t* view -> main's copy of clients, channels and messages
+ * @param desktop_settings_t* settings -> preferences kept alive for the whole application
+ * @param desktop_overlay_controller_t* overlay -> object that finds the chosen game and supplies its overlay data
+ * @param boole preview -> display example members until a connection is requested
+ * @param boole native_devices -> allow access to the computer's audio devices
+ *
+ * @attention use the window thread and keep session, view and settings alive through shutdown
+ *
+ * @attention keep the overlay alive until window actions and updates stop
+ *
+ * @return boole -> TRUE when controls and their input handlers are ready
+ */
+boole desktop_ui_window__initialize(desktop_session_t *session, desktop_session_view_t *view, desktop_settings_t *settings, desktop_overlay_controller_t *overlay, boole preview, boole native_devices)
+{
+    // store the arguments
+    g_session = session;
+    g_view = view;
+    g_settings = settings;
+    g_overlay = overlay;
+    g_preview = preview;
+    g_refresh = TRUE;
+
+    // set icon and fonts
+    desktop_system__window_icon();
+    desktop_ui_theme__fonts();
+
+    // register the handlers
+    scene__register_handler("on_show_connection", _ui_window_internal__on_show_connection);
+    scene__register_handler("on_close_connection", _ui_window_internal__on_close_connection);
+    scene__register_handler("on_show_settings", _ui_window_internal__on_show_settings);
+    scene__register_handler("on_close_settings", _ui_window_internal__on_close_settings);
+    scene__register_handler("on_connect", _ui_window_internal__on_connect);
+    scene__register_handler("on_disconnect", _ui_window_internal__on_disconnect);
+    scene__register_handler("on_overlay_preview", _ui_window_internal__on_overlay_preview);
+    scene__register_handler("on_save_overlay", _ui_window_internal__on_save_overlay);
+    scene__register_handler("on_send_chat", _ui_window_internal__on_send_chat);
+    scene__register_handler("on_join_channel", _ui_window_internal__on_join_channel);
+    scene__register_handler("on_join_password", _ui_window_internal__on_join_password);
+    scene__register_handler("on_close_join", _ui_window_internal__on_close_join);
+    scene__register_handler("on_member", _ui_window_internal__on_member);
+    scene__register_handler("on_close_member", _ui_window_internal__on_close_member);
+    scene__register_handler("on_private_message", _ui_window_internal__on_private_message);
+    scene__register_handler("on_mute_member", _ui_window_internal__on_mute_member);
+    scene__register_handler("on_choose_conversation", _ui_window_internal__on_choose_conversation);
+    scene__register_handler("on_close_conversation", _ui_window_internal__on_close_conversation);
+
+    // initialize the UI modules
+    desktop_ui_actions__initialize(g_session, g_view, g_settings);
+    desktop_ui_bookmarks__initialize(g_settings);
+    desktop_ui_channels__initialize(g_session, g_view);
+    desktop_ui_server__initialize(g_session, g_view);
+    desktop_ui_audio__initialize(g_session, g_settings, native_devices);
+    desktop_ui_chat__initialize(g_session, g_view);
+    desktop_ui_chat_format__initialize(g_session, g_settings);
+    desktop_ui_connection__initialize(g_settings);
+    desktop_ui_input__register(_ui_window_internal__submit);
+    desktop_ui_layout__register();
+
+    // register voice drawing before images and tree rows
+    desktop_ui_voice__register();
+    desktop_ui_attachments__initialize(g_session, g_view, g_settings);
+    desktop_ui_tree__initialize(g_session, g_view);
+    desktop_ui_effects__register();
+    desktop_ui_context__initialize(g_session, g_view, _ui_window_internal__show_member, _ui_window_internal__join_channel);
+
+    // install pointer handling last to keep the earlier handlers
+    if (!desktop_ui_pointer__initialize())
+    {
+        return FALSE;
+    }
+
+    // load the layout after registering its handlers
+    return desktop_ui_theme__load("") && hot_reload__watch_ui("assets/main.ui") && desktop_ui_input__limits();
+}
+
+/**
+ * @brief restores connection fields and applies audio, chat and game overlay preferences
+ *
+ * @attention load the settings and create the controls first
+ *
+ * @return void
+ */
+void desktop_ui_window__apply_settings(void)
+{
+    gui_node_t *enabled = NULL_POINTER;
+
+    // load the saved theme
+    if (g_settings->theme[0] && !desktop_ui_theme__load(g_settings->theme))
+    {
+        _ui_window_internal__set_text("chat-settings-result", "Saved theme could not be loaded; using Classic.");
+    }
+
+    // apply the saved settings
+    desktop_ui_audio__apply();
+    desktop_ui_attachments__apply();
+    desktop_overlay_controller__configure(g_overlay, g_settings);
+    desktop_ui_chat_format__apply();
+    RUNTIME_NO_GAME_OVERLAY _ui_window_internal__set_text("overlay-support", "Game injection is unavailable in this build. Preview channel and speakers works in this window.");
+
+    // fill the saved fields
+    _ui_window_internal__set_text("game-executable", g_settings->game_executable);
+    desktop_ui_connection__load_address(g_settings->address[0] ? g_settings->address : "wss://127.0.0.1:3000/");
+    _ui_window_internal__set_text("username", g_settings->username);
+    desktop_ui_connection__apply_identity();
+
+    // load the server keys
+    if (!desktop_ui_connection__load_keys(g_settings->server_keys))
+    {
+        _ui_window_internal__set_text("login-result", "Saved server keys are invalid. Enter them again before connecting.");
+    }
+
+    // set the overlay controls
+    _ui_window_internal__set_text("preview-button", g_preview ? "Stop overlay preview" : "Preview channel and speakers");
+    enabled = scene__find_by_id("overlay-enabled");
+    if (enabled)
+    {
+        enabled->value = g_settings->overlay_enabled;
+    }
+}
+
+/**
+ * @brief reapplies theme, picture sizes and text limits after the layout file changes
+ *
+ * @return void
+ */
+void desktop_ui_window__reload(void)
+{
+    // apply the settings again
+    desktop_ui_theme__apply();
+    desktop_ui_attachments__apply();
+    desktop_ui_chat_format__apply();
+
+    // check the text limits
+    if (!desktop_ui_input__limits())
+    {
+        _ui_window_internal__set_text("connection-status", "Reloaded fields exceed their text limits; drafts have been retained.");
+        DBG_DESKTOP_LOG("Reloaded input limits could not be applied.");
+    }
+
+    // request a refresh
+    g_refresh = TRUE;
+}
+
+/**
+ * @brief updates chat, client rows, open forms and microphone controls on the window thread
+ *
+ * @param boole changed -> the copied session or attachment data changed this iteration
+ *
+ * @return void
+ */
+void desktop_ui_window__update(boole changed)
+{
+    char detail[128] = { 0 };
+
+    // update the chat format
+    g_refresh |= desktop_ui_chat_format__tick();
+
+    // discard stale textures before rebuilding rows
+    // local clicks can request a refresh without a server update
+    if (changed || g_refresh)
+    {
+        // release old pictures
+        desktop_ui_images__refresh(&g_view->attachments);
+
+        // show the connection status
+        _ui_window_internal__set_text("connection-status", g_view->detail);
+        _ui_window_internal__set_text("login-result", g_view->detail);
+
+        // update audio and client
+        desktop_ui_audio__update(g_view);
+        _ui_window_internal__member_controls();
+
+        // show the counts
+        clib__string_format(detail, sizeof(detail), "%lld members / %lld channels", g_view->client_count, g_view->channel_count);
+        _ui_window_internal__set_text("received-status", detail);
+
+        // update tree and messages
+        if (!g_preview)
+        {
+            desktop_session_view__update(g_view, g_refresh);
+            _ui_window_internal__set_text("tree-caption", g_view->connected ? "Right-click a channel or client for actions." : "Connect through the Connections menu.");
+            DESKTOP_UI_REQUEST_RENDER();
+        }
+        g_refresh = FALSE;
+    }
+
+    // update the other panels
+    desktop_ui_connection__state(g_view->connected, desktop_session__busy(g_session));
+    desktop_ui_actions__update();
+    desktop_ui_channels__update();
+    desktop_ui_server__update();
+    desktop_ui_audio__tick();
+
+    // update menu and tree
+    if (desktop_ui_context__tick())
+    {
+        DESKTOP_UI_REQUEST_RENDER();
+    }
+    if (desktop_ui_tree__tick(!g_preview))
+    {
+        DESKTOP_UI_REQUEST_RENDER();
+    }
+}
+
+/**
+ * @brief displays the current channel and overlay status, or example members in preview mode
+ *
+ * @param const desktop_overlay_snapshot_t* snapshot -> copied channel name and speaking states
+ * @param const char* status -> game detection or overlay status to show in settings
+ *
+ * @return void
+ */
+void desktop_ui_window__overlay(const desktop_overlay_snapshot_t *snapshot, const char *status)
+{
+    // show the overlay status
+    _ui_window_internal__set_text("overlay-status", status);
+
+    // show a changed snapshot
+    if (clib__memcmp(&g_displayed, snapshot, sizeof(*snapshot)) != 0)
+    {
+        _ui_window_internal__set_text("channel-title", snapshot->channel);
+        _ui_window_internal__set_text("channel-path", snapshot->channel);
+        if (g_preview)
+        {
+            _ui_window_internal__set_text("view-caption", "Overlay preview - sample channel and members");
+            _ui_window_internal__set_text("tree-caption", "Sample members for the overlay preview");
+            desktop_member_view__update(scene__find_by_id("member-list"), snapshot);
+        }
+        g_displayed = *snapshot;
+        DESKTOP_UI_REQUEST_RENDER();
+    }
+}
+
+/**
+ * @brief reports whether the user is displaying example channel members for the overlay
+ *
+ * @return boole -> TRUE for preview data, FALSE for the current server connection
+ */
+boole desktop_ui_window__preview(void)
+{
+    return g_preview;
+}
+
+/**
+ * @brief releases window owned images, conversation data and editable connection secrets
+ *
+ * @attention keep the renderer alive until all textures are released
+ *
+ * @return void
+ */
+void desktop_ui_window__shutdown(void)
+{
+    // stop the UI modules
+    desktop_ui_context__close();
+    desktop_ui_actions__shutdown();
+    desktop_ui_channels__shutdown();
+    desktop_ui_tree__shutdown();
+    desktop_ui_voice__shutdown();
+    desktop_ui_attachments__shutdown();
+    desktop_ui_connection__shutdown();
+    desktop_session_view__shutdown();
+
+    // erase the shown snapshot
+    desktop_memory__erase(&g_displayed, sizeof(g_displayed));
+
+    // clear the pointers
+    g_session = NULL_POINTER;
+    g_view = NULL_POINTER;
+    g_settings = NULL_POINTER;
+    g_overlay = NULL_POINTER;
+}
 
 // selected clients and private conversations
 
 /**
  * @brief finds the selected client only if its ID and connection serial still match
- * A new connection can reuse an old ID. Actions must not target that new client
  *
- * @return const desktop_client_t* -> GUI owned member snapshot, or NULL after disconnect
+ * @return const desktop_client_t* -> GUI owned member snapshot, or NULL_POINTER after disconnect
  */
 static const desktop_client_t *_ui_window_internal__member(void)
 {
@@ -66,12 +359,13 @@ static const desktop_client_t *_ui_window_internal__member(void)
     // find the selected client
     for (index = 0; index < g_view->client_count; index++)
     {
+        // match the serial because a new connection can reuse an ID
         if (g_view->connected && g_view->clients[index].id == g_member && g_view->clients[index].serial == g_member_serial)
         {
             return &g_view->clients[index];
         }
     }
-    return NULL;
+    return NULL_POINTER;
 }
 
 /**
@@ -81,11 +375,15 @@ static const desktop_client_t *_ui_window_internal__member(void)
  */
 static void _ui_window_internal__member_controls(void)
 {
-    const desktop_client_t *member = _ui_window_internal__member();
-    gui_node_t *message = scene__find_by_id("member-message");
-    gui_node_t *mute = scene__find_by_id("member-mute");
+    const desktop_client_t *member = NULL_POINTER;
+    gui_node_t *message = NULL_POINTER;
+    gui_node_t *mute = NULL_POINTER;
     int64 index = 0;
     char text[192] = { 0 };
+
+    member = _ui_window_internal__member();
+    message = scene__find_by_id("member-message");
+    mute = scene__find_by_id("member-mute");
 
     // update the message button
     if (message)
@@ -132,7 +430,9 @@ static void _ui_window_internal__member_controls(void)
  */
 static void _ui_window_internal__on_member(gui_event_t *event)
 {
-    nuint index = event && event->sender ? (nuint)event->sender->user_data : 0;
+    nuint index = 0;
+
+    index = event && event->sender ? (nuint)event->sender->user_data : 0;
 
     // check the row index
     if (!index || index > g_view->client_count)
@@ -182,6 +482,7 @@ static void _ui_window_internal__show_member(void)
 static void _ui_window_internal__on_close_member(gui_event_t *event)
 {
     (void)event;
+
     _ui_window_internal__panel("member-panel", 0);
 }
 
@@ -194,8 +495,11 @@ static void _ui_window_internal__on_close_member(gui_event_t *event)
  */
 static void _ui_window_internal__on_private_message(gui_event_t *event)
 {
-    const desktop_client_t *member = _ui_window_internal__member();
+    const desktop_client_t *member = NULL_POINTER;
+
     (void)event;
+
+    member = _ui_window_internal__member();
 
     // open the private conversation
     if (member && !member->music && member->id != g_view->local_id)
@@ -205,8 +509,8 @@ static void _ui_window_internal__on_private_message(gui_event_t *event)
             _ui_window_internal__set_text("connection-status", "Close a private conversation before opening another one.");
             return;
         }
-        g_refresh = 1;
-        _ui_window_internal__on_close_member(NULL);
+        g_refresh = TRUE;
+        _ui_window_internal__on_close_member(NULL_POINTER);
     }
 }
 
@@ -219,8 +523,12 @@ static void _ui_window_internal__on_private_message(gui_event_t *event)
  */
 static void _ui_window_internal__on_mute_member(gui_event_t *event)
 {
-    const desktop_client_t *member = _ui_window_internal__member();
+    const desktop_client_t *member = NULL_POINTER;
+
     (void)event;
+
+    member = _ui_window_internal__member();
+
     if (member && member->id != g_view->local_id)
     {
         desktop_session__mute(g_session, member->id, member->serial, !member->muted);
@@ -236,14 +544,16 @@ static void _ui_window_internal__on_mute_member(gui_event_t *event)
  */
 static void _ui_window_internal__on_choose_conversation(gui_event_t *event)
 {
-    nuint index = event && event->sender ? (nuint)event->sender->user_data : 0;
+    nuint index = 0;
+
+    index = event && event->sender ? (nuint)event->sender->user_data : 0;
 
     // select the conversation tab
     if (index)
     {
         desktop_session_view__select((int64)index - 1);
-        g_refresh = 1;
-        _ui_window_internal__request_render();
+        g_refresh = TRUE;
+        DESKTOP_UI_REQUEST_RENDER();
     }
 }
 
@@ -278,8 +588,8 @@ static void _ui_window_internal__on_close_conversation(gui_event_t *event)
     }
 
     // draw again
-    g_refresh = 1;
-    _ui_window_internal__request_render();
+    g_refresh = TRUE;
+    DESKTOP_UI_REQUEST_RENDER();
 }
 
 // floating windows and connection details
@@ -307,20 +617,21 @@ static void _ui_window_internal__panel(const char *id, boole visible)
         {
             desktop_ui_layout__raise(node);
         }
-        _ui_window_internal__request_render();
+        DESKTOP_UI_REQUEST_RENDER();
     }
 }
 
 /**
  * @brief opens the server connection panel
  *
- * @param gui_event_t* event -> UI event. Unused by this handler
+ * @param gui_event_t* event -> unused UI event
  *
  * @return void
  */
 static void _ui_window_internal__on_show_connection(gui_event_t *event)
 {
     (void)event;
+
     desktop_ui_connection__state(g_view->connected, desktop_session__busy(g_session));
     _ui_window_internal__panel("connection-panel", 1);
 }
@@ -328,39 +639,42 @@ static void _ui_window_internal__on_show_connection(gui_event_t *event)
 /**
  * @brief closes the server connection panel
  *
- * @param gui_event_t* event -> UI event. Unused by this handler
+ * @param gui_event_t* event -> unused UI event
  *
  * @return void
  */
 static void _ui_window_internal__on_close_connection(gui_event_t *event)
 {
     (void)event;
+
     _ui_window_internal__panel("connection-panel", 0);
 }
 
 /**
  * @brief opens the local game overlay settings panel
  *
- * @param gui_event_t* event -> UI event. Unused by this handler
+ * @param gui_event_t* event -> unused UI event
  *
  * @return void
  */
 static void _ui_window_internal__on_show_settings(gui_event_t *event)
 {
     (void)event;
+
     _ui_window_internal__panel("settings-panel", 1);
 }
 
 /**
  * @brief closes settings without applying unsaved values
  *
- * @param gui_event_t* event -> UI event. Unused by this handler
+ * @param gui_event_t* event -> unused UI event
  *
  * @return void
  */
 static void _ui_window_internal__on_close_settings(gui_event_t *event)
 {
     (void)event;
+
     _ui_window_internal__panel("settings-panel", 0);
 }
 
@@ -383,14 +697,14 @@ static void _ui_window_internal__set_text(const char *id, const char *text)
     if (node && clib__strcmp(node->text, text) != 0)
     {
         scene__set_text(node, text, clib__strlen(text));
-        _ui_window_internal__request_render();
+        DESKTOP_UI_REQUEST_RENDER();
     }
 }
 
 /**
  * @brief saves connection details and starts a connection unless the Save button was used
  *
- * @param gui_event_t* event -> connect or Save button event. NULL connects
+ * @param gui_event_t* event -> connect or Save button event. NULL_POINTER connects
  *
  * @return void
  */
@@ -399,7 +713,9 @@ static void _ui_window_internal__on_connect(gui_event_t *event)
     gui_node_t *username = NULL_POINTER;
     desktop_connection_t connection = { 0 };
     desktop_settings_t settings = { 0 };
-    boole connect_now = !event || !event->sender || clib__strcmp(event->sender->id, "connection-save") != 0;
+    boole connect_now = FALSE;
+
+    connect_now = !event || !event->sender || clib__strcmp(event->sender->id, "connection-save") != 0;
 
     (void)event;
 
@@ -473,6 +789,7 @@ static void _ui_window_internal__on_connect(gui_event_t *event)
         // use the saved settings
         *g_settings = settings;
         _ui_window_internal__set_text("identity-string", settings.identity);
+        DBG_DESKTOP_LOG("Connection settings saved.");
 
         // stop after saving
         if (!connect_now)
@@ -489,9 +806,10 @@ static void _ui_window_internal__on_connect(gui_event_t *event)
         }
 
         // close the connection panel
-        g_preview = 0;
-        g_refresh = 1;
+        g_preview = FALSE;
+        g_refresh = TRUE;
         _ui_window_internal__set_text("login-result", "Connecting...");
+        DBG_DESKTOP_LOG("Connection start requested.");
         _ui_window_internal__set_text("preview-button", "Preview channel and speakers");
         _ui_window_internal__panel("connection-panel", 0);
     }
@@ -504,14 +822,16 @@ label_finished:
 /**
  * @brief cancels the active WebSocket connection
  *
- * @param gui_event_t* event -> UI event. Unused by this handler
+ * @param gui_event_t* event -> unused UI event
  *
  * @return void
  */
 static void _ui_window_internal__on_disconnect(gui_event_t *event)
 {
     (void)event;
+
     desktop_session__disconnect(g_session);
+    DBG_DESKTOP_LOG("Disconnect requested.");
 }
 
 // sending messages and joining channels
@@ -519,16 +839,20 @@ static void _ui_window_internal__on_disconnect(gui_event_t *event)
 /**
  * @brief queues a channel or private message and clears the input only when it is accepted
  *
- * @param gui_event_t* event -> GUI event, or NULL for handlers that do not use its sender
+ * @param gui_event_t* event -> GUI event, or NULL_POINTER for handlers that do not use its sender
  *
  * @return void
  */
 static void _ui_window_internal__on_send_chat(gui_event_t *event)
 {
-    gui_node_t *input = scene__find_by_id("message-input");
+    gui_node_t *input = NULL_POINTER;
     uint64 serial = 0;
-    int64 peer = desktop_session_view__peer(&serial);
+    int64 peer = 0;
+
     (void)event;
+
+    input = scene__find_by_id("message-input");
+    peer = desktop_session_view__peer(&serial);
 
     // queue the message
     if (input && (peer >= 0 ? desktop_session__direct(g_session, peer, serial, input->text) : desktop_session__chat(g_session, input->text)))
@@ -538,6 +862,7 @@ static void _ui_window_internal__on_send_chat(gui_event_t *event)
     else
     {
         _ui_window_internal__set_text("connection-status", "Message not queued. Check the connection, recipient and channel keys.");
+        DBG_DESKTOP_LOG("Chat message could not be queued.");
     }
 }
 
@@ -548,19 +873,21 @@ static void _ui_window_internal__on_send_chat(gui_event_t *event)
  */
 static void _ui_window_internal__submit(void)
 {
-    _ui_window_internal__on_send_chat(NULL);
+    _ui_window_internal__on_send_chat(NULL_POINTER);
 }
 
 /**
  * @brief selects a channel row. Joining and editing are explicit context menu actions
  *
- * @param gui_event_t* event -> GUI event, or NULL for handlers that do not use its sender
+ * @param gui_event_t* event -> GUI event, or NULL_POINTER for handlers that do not use its sender
  *
  * @return void
  */
 static void _ui_window_internal__on_join_channel(gui_event_t *event)
 {
-    nuint index = event && event->sender ? (nuint)event->sender->user_data : 0;
+    nuint index = 0;
+
+    index = event && event->sender ? (nuint)event->sender->user_data : 0;
 
     // check the row index
     if (!index || index > g_view->channel_count)
@@ -629,20 +956,24 @@ static void _ui_window_internal__join_channel(int64 id)
     else if (!desktop_session__join(g_session, channel->id, ""))
     {
         _ui_window_internal__set_text("connection-status", "Channel request could not be queued.");
+        DBG_DESKTOP_LOG("Channel join could not be queued.");
     }
 }
 
 /**
  * @brief submits the password without retaining it in local settings
  *
- * @param gui_event_t* event -> GUI event, or NULL for handlers that do not use its sender
+ * @param gui_event_t* event -> GUI event, or NULL_POINTER for handlers that do not use its sender
  *
  * @return void
  */
 static void _ui_window_internal__on_join_password(gui_event_t *event)
 {
-    gui_node_t *password = scene__find_by_id("channel-password");
+    gui_node_t *password = NULL_POINTER;
+
     (void)event;
+
+    password = scene__find_by_id("channel-password");
 
     // send the join request
     if (password && desktop_session__join(g_session, g_join_channel, password->text))
@@ -655,13 +986,14 @@ static void _ui_window_internal__on_join_password(gui_event_t *event)
 /**
  * @brief closes the channel password panel without sending a request
  *
- * @param gui_event_t* event -> GUI event, or NULL for handlers that do not use its sender
+ * @param gui_event_t* event -> GUI event, or NULL_POINTER for handlers that do not use its sender
  *
  * @return void
  */
 static void _ui_window_internal__on_close_join(gui_event_t *event)
 {
     (void)event;
+
     _ui_window_internal__set_text("channel-password", "");
     _ui_window_internal__panel("join-panel", 0);
 }
@@ -671,7 +1003,7 @@ static void _ui_window_internal__on_close_join(gui_event_t *event)
 /**
  * @brief toggles the explicitly marked sample channel and speaking members
  *
- * @param gui_event_t* event -> UI event. Unused by this handler
+ * @param gui_event_t* event -> unused UI event
  *
  * @return void
  */
@@ -681,14 +1013,14 @@ static void _ui_window_internal__on_overlay_preview(gui_event_t *event)
 
     // switch the overlay preview
     g_preview = !g_preview;
-    g_refresh = 1;
+    g_refresh = TRUE;
     _ui_window_internal__set_text("preview-button", g_preview ? "Stop overlay preview" : "Preview channel and speakers");
 }
 
 /**
  * @brief saves the chosen game executable and whether to display the overlay inside that game
  *
- * @param gui_event_t* event -> UI event. Unused by this handler
+ * @param gui_event_t* event -> unused UI event
  *
  * @return void
  */
@@ -730,311 +1062,5 @@ static void _ui_window_internal__on_save_overlay(gui_event_t *event)
     *g_settings = settings;
     desktop_overlay_controller__configure(g_overlay, g_settings);
     _ui_window_internal__set_text("settings-result", "Settings saved");
-}
-
-/**
- * @brief requests a frame on the event driven Windows host. POSIX hosts draw each tick
- *
- * @return void
- */
-static void _ui_window_internal__request_render(void)
-{
-#ifdef _WIN32
-    platform_win32__request_render();
-#endif
-}
-
-// window initialization, updates and cleanup
-
-/**
- * @brief registers window actions and loads the controls from assets/main.ui
- * the caller owns all four objects. Keep session, view and settings until shutdown,
- * even if initialization fails. Stop actions and updates before destroying overlay
- * UI cleanup does not use it, so main can stop game detection first
- *
- * @param desktop_session_t* session -> connection and command queue owned by main
- * @param desktop_session_view_t* view -> main's copy of clients, channels and messages
- * @param desktop_settings_t* settings -> preferences kept alive for the whole application
- * @param desktop_overlay_controller_t* overlay -> object that finds the chosen game and supplies its overlay data
- * @param boole preview -> display example members until a connection is requested
- * @param boole native_devices -> allow access to the computer's audio devices
- *
- * @return boole -> TRUE when controls and their input handlers are ready
- */
-// call these functions on the window thread. The caller owns all four objects
-// keep session, view and settings alive through shutdown. The overlay must remain
-// alive while actions or updates run. Main stops it before freeing UI resources
-/**
- * @brief binds the desktop UI and loads its theme and layout
- *
- * @param desktop_session_t* session -> session used by UI actions
- * @param desktop_session_view_t* view -> session view used for rendering
- * @param desktop_settings_t* settings -> saved client settings
- * @param desktop_overlay_controller_t* overlay -> overlay controller
- * @param boole preview -> whether the window is a preview
- * @param boole native_devices -> whether to enumerate native audio devices
- *
- * @return boole -> true when pointer setup, theme loading, layout watching and input limits succeed
- */
-boole desktop_ui_window__initialize(desktop_session_t *session, desktop_session_view_t *view, desktop_settings_t *settings, desktop_overlay_controller_t *overlay, boole preview, boole native_devices)
-{
-    // store the arguments
-    g_session = session;
-    g_view = view;
-    g_settings = settings;
-    g_overlay = overlay;
-    g_preview = preview;
-    g_refresh = TRUE;
-
-    // set icon and fonts
-    desktop_system__window_icon();
-    desktop_ui_theme__fonts();
-
-    // register the handlers
-    scene__register_handler("on_show_connection", _ui_window_internal__on_show_connection);
-    scene__register_handler("on_close_connection", _ui_window_internal__on_close_connection);
-    scene__register_handler("on_show_settings", _ui_window_internal__on_show_settings);
-    scene__register_handler("on_close_settings", _ui_window_internal__on_close_settings);
-    scene__register_handler("on_connect", _ui_window_internal__on_connect);
-    scene__register_handler("on_disconnect", _ui_window_internal__on_disconnect);
-    scene__register_handler("on_overlay_preview", _ui_window_internal__on_overlay_preview);
-    scene__register_handler("on_save_overlay", _ui_window_internal__on_save_overlay);
-    scene__register_handler("on_send_chat", _ui_window_internal__on_send_chat);
-    scene__register_handler("on_join_channel", _ui_window_internal__on_join_channel);
-    scene__register_handler("on_join_password", _ui_window_internal__on_join_password);
-    scene__register_handler("on_close_join", _ui_window_internal__on_close_join);
-    scene__register_handler("on_member", _ui_window_internal__on_member);
-    scene__register_handler("on_close_member", _ui_window_internal__on_close_member);
-    scene__register_handler("on_private_message", _ui_window_internal__on_private_message);
-    scene__register_handler("on_mute_member", _ui_window_internal__on_mute_member);
-    scene__register_handler("on_choose_conversation", _ui_window_internal__on_choose_conversation);
-    scene__register_handler("on_close_conversation", _ui_window_internal__on_close_conversation);
-
-    // initialize the UI modules
-    desktop_ui_actions__initialize(g_session, g_view, g_settings);
-    desktop_ui_bookmarks__initialize(g_settings);
-    desktop_ui_channels__initialize(g_session, g_view);
-    desktop_ui_server__initialize(g_session, g_view);
-    desktop_ui_audio__initialize(g_session, g_settings, native_devices);
-    desktop_ui_chat__initialize(g_session, g_view);
-    desktop_ui_chat_format__initialize(g_session, g_settings);
-    desktop_ui_connection__initialize(g_settings);
-    desktop_ui_input__register(_ui_window_internal__submit);
-    desktop_ui_layout__register();
-    desktop_ui_voice__register();
-    desktop_ui_attachments__initialize(g_session, g_view, g_settings);
-    desktop_ui_tree__initialize(g_session, g_view);
-    desktop_ui_effects__register();
-    desktop_ui_context__initialize(g_session, g_view, _ui_window_internal__show_member, _ui_window_internal__join_channel);
-
-    // each widget extension calls the implementation registered before it. voice
-    // indicators must precede images and tree rows. Pointer handling comes last
-    // so right clicks retain all of those drawing and input functions
-    if (!desktop_ui_pointer__initialize())
-    {
-        return FALSE;
-    }
-
-    // register actions and widget extensions before parsing the layout that uses them
-    // keeping the stylesheet separate allows a theme change without replacing controls
-    return desktop_ui_theme__load("") && hot_reload__watch_ui("assets/main.ui") && desktop_ui_input__limits();
-}
-
-/**
- * @brief restores connection fields and applies audio, chat and game overlay preferences
- * call after loading settings and after the controls have been created. This fills
- * the connection form. It does not connect to the saved server automatically
- *
- * @return void
- */
-void desktop_ui_window__apply_settings(void)
-{
-    gui_node_t *enabled = NULL_POINTER;
-
-    // load the saved theme
-    if (g_settings->theme[0] && !desktop_ui_theme__load(g_settings->theme))
-    {
-        _ui_window_internal__set_text("chat-settings-result", "Saved theme could not be loaded; using Classic.");
-    }
-
-    // apply the saved settings
-    desktop_ui_audio__apply();
-    desktop_ui_attachments__apply();
-    desktop_overlay_controller__configure(g_overlay, g_settings);
-    desktop_ui_chat_format__apply();
-#ifndef LEMON_GAME_OVERLAY_AVAILABLE
-    // report the missing overlay
-    _ui_window_internal__set_text("overlay-support", "Game injection is unavailable in this build. Preview channel and speakers works in this window.");
-#endif
-
-    // fill the saved fields
-    _ui_window_internal__set_text("game-executable", g_settings->game_executable);
-    desktop_ui_connection__load_address(g_settings->address[0] ? g_settings->address : "wss://127.0.0.1:3000/");
-    _ui_window_internal__set_text("username", g_settings->username);
-    desktop_ui_connection__apply_identity();
-
-    // load the server keys
-    if (!desktop_ui_connection__load_keys(g_settings->server_keys))
-    {
-        _ui_window_internal__set_text("login-result", "Saved server keys are invalid. Enter them again before connecting.");
-    }
-
-    // set the overlay controls
-    _ui_window_internal__set_text("preview-button", g_preview ? "Stop overlay preview" : "Preview channel and speakers");
-    enabled = scene__find_by_id("overlay-enabled");
-    if (enabled)
-    {
-        enabled->value = g_settings->overlay_enabled;
-    }
-}
-
-/**
- * @brief reapplies theme, picture sizes and text limits after the layout file changes
- *
- * @return void
- */
-void desktop_ui_window__reload(void)
-{
-    // apply the settings again
-    desktop_ui_theme__apply();
-    desktop_ui_attachments__apply();
-    desktop_ui_chat_format__apply();
-
-    // check the text limits
-    if (!desktop_ui_input__limits())
-    {
-        _ui_window_internal__set_text("connection-status", "Reloaded fields exceed their text limits; drafts have been retained.");
-    }
-
-    // request a refresh
-    g_refresh = TRUE;
-}
-
-/**
- * @brief updates chat, client rows, open forms and microphone controls on the window thread
- *
- * @param boole changed -> the copied session or attachment data changed this iteration
- *
- * @return void
- */
-void desktop_ui_window__update(boole changed)
-{
-    char detail[128] = { 0 };
-
-    // update the chat format
-    g_refresh |= desktop_ui_chat_format__tick();
-
-    // discard outdated picture textures before rebuilding rows that may use them
-    // a local click can request a refresh even when no server message has arrived
-    if (changed || g_refresh)
-    {
-        // release old pictures
-        desktop_ui_images__refresh(&g_view->attachments);
-
-        // show the connection status
-        _ui_window_internal__set_text("connection-status", g_view->detail);
-        _ui_window_internal__set_text("login-result", g_view->detail);
-
-        // update audio and client
-        desktop_ui_audio__update(g_view);
-        _ui_window_internal__member_controls();
-
-        // show the counts
-        clib__string_format(detail, sizeof(detail), "%lld members / %lld channels", g_view->client_count, g_view->channel_count);
-        _ui_window_internal__set_text("received-status", detail);
-
-        // update tree and messages
-        if (!g_preview)
-        {
-            desktop_session_view__update(g_view, g_refresh);
-            _ui_window_internal__set_text("tree-caption", g_view->connected ? "Right-click a channel or client for actions." : "Connect through the Connections menu.");
-            _ui_window_internal__request_render();
-        }
-        g_refresh = 0;
-    }
-
-    // update the other panels
-    desktop_ui_connection__state(g_view->connected, desktop_session__busy(g_session));
-    desktop_ui_actions__update();
-    desktop_ui_channels__update();
-    desktop_ui_server__update();
-    desktop_ui_audio__tick();
-
-    // update menu and tree
-    if (desktop_ui_context__tick())
-    {
-        _ui_window_internal__request_render();
-    }
-    if (desktop_ui_tree__tick(!g_preview))
-    {
-        _ui_window_internal__request_render();
-    }
-}
-
-/**
- * @brief displays the current channel and overlay status, or example members in preview mode
- *
- * @param const desktop_overlay_snapshot_t* snapshot -> copied channel name and speaking states
- * @param const char* status -> game detection or overlay status to show in settings
- *
- * @return void
- */
-void desktop_ui_window__overlay(const desktop_overlay_snapshot_t *snapshot, const char *status)
-{
-    // show the overlay status
-    _ui_window_internal__set_text("overlay-status", status);
-
-    // show a changed snapshot
-    if (clib__memcmp(&g_displayed, snapshot, sizeof(*snapshot)) != 0)
-    {
-        _ui_window_internal__set_text("channel-title", snapshot->channel);
-        _ui_window_internal__set_text("channel-path", snapshot->channel);
-        if (g_preview)
-        {
-            _ui_window_internal__set_text("view-caption", "Overlay preview - sample channel and members");
-            _ui_window_internal__set_text("tree-caption", "Sample members for the overlay preview");
-            desktop_member_view__update(scene__find_by_id("member-list"), snapshot);
-        }
-        g_displayed = *snapshot;
-        _ui_window_internal__request_render();
-    }
-}
-
-/**
- * @brief reports whether the user is displaying example channel members for the overlay
- *
- * @return boole -> TRUE for preview data, FALSE for the current server connection
- */
-boole desktop_ui_window__preview(void)
-{
-    return g_preview;
-}
-
-/**
- * @brief releases window owned images, conversation data and editable connection secrets
- * the renderer must still exist while textures are released. The caller stops the
- * connection and frees the settings after these controls no longer use them
- *
- * @return void
- */
-void desktop_ui_window__shutdown(void)
-{
-    // stop the UI modules
-    desktop_ui_context__close();
-    desktop_ui_actions__shutdown();
-    desktop_ui_channels__shutdown();
-    desktop_ui_tree__shutdown();
-    desktop_ui_voice__shutdown();
-    desktop_ui_attachments__shutdown();
-    desktop_ui_connection__shutdown();
-    desktop_session_view__shutdown();
-
-    // erase the shown snapshot
-    desktop_memory__erase(&g_displayed, sizeof(g_displayed));
-
-    // clear the pointers
-    g_session = NULL;
-    g_view = NULL;
-    g_settings = NULL;
-    g_overlay = NULL;
+    DBG_DESKTOP_LOG("Overlay settings saved.");
 }

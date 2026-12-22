@@ -35,8 +35,7 @@ final class ChatFeatures
     {
         this.session = session;
         attachments = new ChatAttachments(session);
-        avatars = new AvatarLoader(new AvatarLoader.Host()
-        {
+        avatars = new AvatarLoader(new AvatarLoader.Host() {
             @Override
             public Member member(int id)
             {
@@ -84,7 +83,14 @@ final class ChatFeatures
 
     void policy(JSONObject value)
     {
-        capabilities = new ClientCapabilities(value.optBoolean("is_blocking_direct_chat_pictures_active"), value.optBoolean("is_blocking_direct_chat_files_active"), value.optBoolean("is_blocking_channel_chat_pictures_active"), value.optBoolean("is_blocking_channel_chat_files_active"), value.optBoolean("is_avatar_upload_allowed"), value.optBoolean("is_file_upload_allowed"), value.optBoolean("is_chat_picture_allowed"), Math.max(0, Math.min(92160, value.optInt("avatar_max_size", 92160))), Math.max(0, value.optLong("file_upload_max_size", 0)), Math.max(0, value.optLong("chat_picture_max_size", 0)));
+        String scope = value.optString("chat_picture_scope", "all");
+        boolean pictures = value.optBoolean("is_chat_picture_allowed");
+        if (!value.optBoolean("is_private_messaging_allowed", true))
+        {
+            pictures = pictures && !"private".equals(scope);
+            scope = "channel";
+        }
+        capabilities = new ClientCapabilities(value.optBoolean("is_blocking_direct_chat_pictures_active"), value.optBoolean("is_blocking_direct_chat_files_active"), value.optBoolean("is_blocking_channel_chat_pictures_active"), value.optBoolean("is_blocking_channel_chat_files_active"), value.optBoolean("is_avatar_upload_allowed"), value.optBoolean("is_file_upload_allowed"), pictures, scope, Math.max(0, Math.min(92160, value.optInt("avatar_max_size", 92160))), Math.max(0, value.optLong("file_upload_max_size", 0)), Math.max(0, value.optLong("chat_picture_max_size", 0)));
         avatars.setEnabled(capabilities.avatarUpload);
         sendPreferences();
         requestCatalog();
@@ -573,7 +579,7 @@ final class ChatFeatures
 
     static int number(JSONObject value, String field) throws JSONException
     {
-        return (int) ProtocolJson.integer(value, field, 0, Integer.MAX_VALUE);
+        return (int)ProtocolJson.integer(value, field, 0, Integer.MAX_VALUE);
     }
 
     static JSONObject body(String type)
@@ -650,7 +656,7 @@ final class ChatFeatures
             {
                 return false;
             }
-            SequenceKey value = (SequenceKey) other;
+            SequenceKey value = (SequenceKey)other;
             return message == value.message && actor.equals(value.actor) && kind.equals(value.kind);
         }
 

@@ -1,3 +1,5 @@
+// this file defines the moduli used for key exchange
+
 #ifndef DH_PARAMETERS_H
 #define DH_PARAMETERS_H
 

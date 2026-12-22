@@ -18,13 +18,13 @@ function read_reference(file)
     return fs.readFileSync(fs.existsSync(legacy_file) ? legacy_file : (vendor_path + file), "utf8");
 }
 
-let wasm_base64 = fs.readFileSync(process.env.LEMON_RSA_WASM || (__dirname + "/../build/rsa_keygen.wasm")).toString("base64");
+let wasm_base64 = fs.readFileSync(process.env.LEMON_RSA_WASM || require('../../compiler.cjs').moduleOutput('rsa_keygen.wasm')).toString("base64");
 
 // provide the browser globals used by the vendor libraries
 let sandbox = {
     navigator: { appName: "node", appVersion: "5" },
     console: console,
-    atob: function (s)
+    atob: function(s)
     {
         return Buffer.from(s, "base64").toString("binary");
     },
@@ -40,11 +40,11 @@ vm.createContext(sandbox);
 vm.runInContext(read_reference("aes-js.js") + "\n}));", sandbox, { filename: "aes-js.js" });
 
 // load the legacy libraries in their original order
-let old_source = ["biginteger.js", "jsbn.js", "sha256.js", "sha1.js", "md5.js", "rsa.js", "rsa-sign.js", "cryptico.js"] .map(read_reference) .join("\n");
+let old_source = ["biginteger.js", "jsbn.js", "sha256.js", "sha1.js", "md5.js", "rsa.js", "rsa-sign.js", "cryptico.js"].map(read_reference).join("\n");
 vm.runInContext(old_source, sandbox, { filename: "vendor-stack.js" });
 
 // embed the Wasm bytes in the current implementation
-let new_source = fs.readFileSync(app_path + "crypto/rsa-crypto.js", "utf8") .replace("'@@WASM:wasm/rsa_keygen.wasm@@'", JSON.stringify(wasm_base64));
+let new_source = fs.readFileSync(app_path + "crypto/rsa-crypto.js", "utf8").replace("'@@WASM:wasm/rsa_keygen.wasm@@'", JSON.stringify(wasm_base64));
 vm.runInContext(new_source, sandbox, { filename: "crypto/rsa-crypto.js" });
 
 let old_crypto = sandbox.cryptico;
@@ -71,6 +71,7 @@ function expect_equal(label, expected, actual)
 
 // use a fixed seed so failures can be reproduced
 let lcg = 0x2f6e2b1;
+
 function next_byte()
 {
     lcg = (Math.imul(lcg, 1103515245) + 12345) & 0x7fffffff;
@@ -108,11 +109,11 @@ for (let round = 0; round < 150; round++)
 let vector_files = ["vectors-512.json", "vectors-1024.json", "vectors-2048.json"];
 let key_field_names = ["n", "e", "d", "p", "q", "dmp1", "dmq1", "coeff"];
 
-vector_files.forEach(function (file)
+vector_files.forEach(function(file)
 {
     let vectors = JSON.parse(fs.readFileSync(__dirname + "/" + file, "utf8"));
 
-    vectors.forEach(function (v, vi)
+    vectors.forEach(function(v, vi)
     {
         let tag = file + " v" + (vi + 1);
 
@@ -128,7 +129,7 @@ vector_files.forEach(function (file)
 
         // generate the same key through the current API
         let generated = new_crypto.generateRSAKey(v.passphrase, v.bits);
-        key_field_names.forEach(function (name)
+        key_field_names.forEach(function(name)
         {
             expect_equal(tag + " generateRSAKey " + name, v[name], generated[name].toString(16));
         });
@@ -166,7 +167,7 @@ vector_files.forEach(function (file)
                 "a".repeat(500)
             ];
 
-            payloads.forEach(function (payload, pi)
+            payloads.forEach(function(payload, pi)
             {
                 let old_envelope = old_crypto.encrypt(payload, v.public_key_string);
                 expect_equal(tag + " p" + pi + " old envelope status", "success", old_envelope.status);

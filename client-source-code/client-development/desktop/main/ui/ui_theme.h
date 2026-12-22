@@ -1,8 +1,9 @@
+// this file declares the desktop theme and chat scaling settings
+
 #ifndef LEMON_DESKTOP_UI_THEME_H
 #define LEMON_DESKTOP_UI_THEME_H
 
 #include "../definitions.h"
-
 #include "settings/settings.h"
 
 void desktop_ui_theme__fonts(void);

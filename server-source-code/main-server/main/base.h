@@ -1,3 +1,5 @@
+// this file declares shared server state and client request helpers
+
 #ifndef BASE_H
 #define BASE_H
 
@@ -42,9 +44,11 @@ extern icon_t *g_icons_array;
 extern group_t *g_groups_array;
 extern ban_entry_t *g_ban_array;
 extern server_settings_t g_server_settings;
+
+// acquire locks in this order
 extern custom_rwlock_t g_clients_global_rwlock_guard;
-extern custom_rwlock_t g_webrtc_peers_rwlock_guard;
 extern custom_rwlock_t g_channels_global_rwlock_guard;
+extern custom_rwlock_t g_webrtc_peers_rwlock_guard;
 extern custom_rwlock_t g_icons_global_rwlock_guard;
 extern custom_rwlock_t g_groups_global_rwlock_guard;
 extern custom_rwlock_t g_bans_global_rwlock_guard;

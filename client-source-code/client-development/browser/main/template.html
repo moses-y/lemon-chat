@@ -59,8 +59,16 @@
     <style id="style-theme-ozone" class="style-theme-html-element" media="(max-width: 1px)">
 /* @@INCLUDE: styles/theme-default.style @@ */
 /* @@INCLUDE: styles/theme-ozone.style @@ */
+/* @@INCLUDE: styles/desktop-controls.style @@ */
     </style>
 
+
+    <style id="style-theme-fumble" class="style-theme-html-element" media="(max-width: 1px)">
+/* @@INCLUDE: styles/theme-hybrid.style @@ */
+/* @@INCLUDE: styles/fumble-icons.style @@ */
+/* @@INCLUDE: styles/theme-fumble.style @@ */
+/* @@INCLUDE: styles/fumble-controls.style @@ */
+    </style>
 
     <!-- termix theme style (dark theme; opts into the right-pane member list) -->
     <style id="style-theme-termix" class="style-theme-html-element" media="(max-width: 1px)">
@@ -88,22 +96,14 @@
     </style>
 
 
-    <!-- Mono phone theme: the existing theme picker also switches its light/dark palette. -->
-    <style id="style-theme-mono-light" class="style-theme-html-element" media="(max-width: 1px)">
-/* @@INCLUDE: styles/theme-default.style @@ */
-/* @@INCLUDE: styles/theme-mono.style @@ */
-/* @@INCLUDE: styles/theme-phone.style @@ */
-/* @@INCLUDE: styles/theme-phone-tabs.style @@ */
-/* @@INCLUDE: styles/theme-mono-glass.style @@ */
-    </style>
-
-    <style id="style-theme-mono-dark" class="style-theme-html-element" media="(max-width: 1px)">
+    <style id="style-theme-mono" class="style-theme-html-element" data-dark-variant="mono-dark" media="(max-width: 1px)">
 /* @@INCLUDE: styles/theme-default.style @@ */
 /* @@INCLUDE: styles/theme-mono.style @@ */
 /* @@INCLUDE: styles/theme-phone.style @@ */
 /* @@INCLUDE: styles/theme-phone-tabs.style @@ */
 /* @@INCLUDE: styles/theme-mono-glass.style @@ */
 /* @@INCLUDE: styles/theme-mono-dark.style @@ */
+/* @@INCLUDE: styles/conversation-inbox.style @@ */
     </style>
 
     <!-- Simple theme: Mono's phone layout with a list of all channels, button states in words and message bubbles. -->
@@ -130,6 +130,7 @@
 /* @@INCLUDE: styles/server-emojis.style @@ */
 /* @@INCLUDE: styles/server-administration.style @@ */
 /* @@INCLUDE: styles/android-connection.style @@ */
+/* @@INCLUDE: styles/mobile-controls.style @@ */
     </style>
 
     <script type="text/javascript">
@@ -194,22 +195,32 @@
      disconnect; a theme sheet uses it for the page behind the connect window (hybrid) -->
 <body class="is-connected-ui-hidden server-groups-disabled server-groups-admin-only">
 
-    <!-- the client log, opened with the log button: utils__custom_log adds one line element per entry.
-         the id says textarea because the element was one; the theme sheets place the box by this id -->
-    <div id="textarea-log" role="log" aria-label="Client log" style="display: none;"></div>
+    <!-- keep the title outside the scrolling log -->
+    <div id="client-log-window" data-window-panel data-recenter-on-open="false" style="display: none;">
+        <div id="client-log-titlebar">
+            <strong>Client log</strong>
+            <button type="button" class="close-button" id="client-log-close-button" aria-label="Close client log"></button>
+        </div>
+        <div id="textarea-log" role="log" aria-label="Client log" style="display: block;"></div>
+    </div>
 
     <!-- the start page (start-page.js): one large connect button, shown before anything connects when the page options
          ask for it. the press on the button is the user action a browser requires before a page may play sound -->
     <div id="start-page" style="display: none;">
         <div id="start-page-content">
+        <div id="start-page-welcome" hidden>
+            <h1>Welcome to Lemon Chat</h1>
+            <p id="start-page-server"></p>
+            <label for="start-page-name">Your name</label>
+            <input id="start-page-name" type="text" autocomplete="nickname" maxlength="50" enterkeyhint="go" placeholder="How people will see you">
+        </div>
             <input type="button" class="button-1" id="start-page-connect-button" value="Connect">
             <input type="button" class="button-1" id="start-page-import-identity-button" value="Import identity" style="display: none;">
-            <p id="start-page-hint">Press Connect to join. Your browser plays voices and sounds only after you have pressed a button on this page.</p>
         </div>
     </div>
 
 
-    <div id="server-settings-tab" class="server-administration">
+    <div id="server-settings-tab" data-window-panel class="server-administration">
         <div id="menu-bar-container">
             <p class="dialog-title">Server administration</p>
             <div class="close-button" id="close-button-server-settings"></div>
@@ -291,6 +302,23 @@
                     <fieldset id="server-settings-general-settings-container" aria-label="Server settings" disabled>
                         <section class="server-settings-page" id="server-settings-page-general" data-settings-page="general" aria-labelledby="server-settings-page-title-general">
                             <h2 class="server-settings-general-header" id="server-settings-page-title-general">General</h2>
+
+                            <section id="server-admin-access" hidden>
+                                <p class="server-settings-general-subheader">Administrator access</p>
+                                <label class="server-settings-general-row" id="server-admin-password-login-row" hidden>
+                                    <input type="checkbox" id="server-admin-password-login" checked>
+                                    <span>Allow admin password login</span>
+                                </label>
+
+                                <div id="server-admin-password-editor" hidden>
+                                    <label for="server-admin-new-password">New admin password</label>
+                                    <input type="password" id="server-admin-new-password" autocomplete="new-password" aria-describedby="server-admin-password-hint">
+                                    <label for="server-admin-confirm-password">Confirm password</label>
+                                    <input type="password" id="server-admin-confirm-password" autocomplete="new-password">
+                                    <p class="server-settings-help" id="server-admin-password-hint">Minimum 10 characters, maximum 50 UTF-8 bytes. Leave blank to keep your password.</p>
+                                </div>
+                                <p class="server-settings-help" id="server-admin-password-off" hidden>Admin password login is disabled.</p>
+                            </section>
 
                             <section id="server-settings-server-info" class="server-info-summary">
                                 <dl>
@@ -450,6 +478,7 @@
                             </label>
 
                             <div id="server-encryption-password-editor" hidden>
+                                <p class="server-settings-general-help">To encrypt the current playlists with the new passwords, choose Save settings and music under Voice and video. Save settings leaves saved music encrypted with its original keys.</p>
                                 <p class="server-settings-general-help">Enter the complete new list in its required order. Saving an empty list removes the password requirement. Connected users keep working; they need the new list when they reconnect. This does not change the administrator password.</p>
                                 <div id="server-encryption-password-rows"></div>
                                 <button type="button" id="server-encryption-add-password">Add connection password</button>
@@ -554,7 +583,16 @@
 
                             <label class="server-settings-general-row">
                                 <input type="checkbox" id="server-settings-general-allow-pictures-checkbox">
-                                <span>allow inline pictures in chat</span>
+                                <span>allow pictures</span>
+                            </label>
+
+                            <label class="server-settings-general-row" id="server-settings-picture-scope-row" style="display: none;">
+                                <span>allow pictures in</span>
+                                <select id="server-settings-picture-scope">
+                                    <option value="all">All chats</option>
+                                    <option value="channel">Channels only</option>
+                                    <option value="private">Private chats only</option>
+                                </select>
                             </label>
 
                             <label class="server-settings-general-row server-settings-general-row-number" id="server-settings-picture-max-size-row" style="display: none;">
@@ -624,12 +662,9 @@
 
                             <p class="server-settings-general-subheader">music bot snapshot</p>
 
-                            <label class="server-settings-general-row">
-                                <input type="checkbox" id="server-save-music-bots" checked>
-                                <span>include music bots and uploaded playlists in this save</span>
-                            </label>
+                            <button type="button" id="server-save-music-bots">Save settings and music</button>
 
-                            <p class="server-settings-general-help">Saving server settings also saves the songs and playlists by default. Connection keys encrypt this copy when configured. It stays on disk after restoration.</p>
+                            <p class="server-settings-general-help">This also saves the music bots and their playlists. Connection keys encrypt the saved music when configured.</p>
 
                             <p id="server-music-snapshot-status" role="status"></p>
 
@@ -639,6 +674,7 @@
                                     <div id="server-music-snapshot-key-rows"></div>
                                     <button type="button" id="server-music-snapshot-add-key">Add recovery key</button>
                                     <button type="button" id="server-music-snapshot-retry">Retry restoration</button>
+                                    <button type="button" id="server-music-snapshot-import" hidden>Import older playlist</button>
                                     <p>Recovery keys are used only for this attempt; they do not change the server connection passwords.</p>
                                 </div>
                                 <button type="button" id="server-music-snapshot-delete">Clear from disk</button>
@@ -700,7 +736,7 @@
                         </section>
                     </fieldset>
                     <div id="server-settings-footer">
-                        <input type="button" value="Save all settings" id="save-server-settings-button">
+                        <input type="button" value="Save settings" id="save-server-settings-button">
                         <p id="server-settings-save-status" role="status" aria-live="polite"></p>
                     </div>
                 </div>
@@ -762,6 +798,7 @@
                             <input type="button" value="save log settings" id="server-settings-log-save-button">
                             <input type="button" value="refresh" id="server-settings-log-refresh-button">
                             <input type="button" value="clear log" id="server-settings-log-clear-button">
+                            <span id="server-settings-log-save-status" role="status" aria-live="polite"></span>
                         </div>
                         <textarea id="server-settings-log-textarea" readonly spellcheck="false" placeholder="the log is empty"></textarea>
                     </div>
@@ -947,13 +984,34 @@
             <p>Choose <strong>Save changes</strong> to apply permission edits. Changing a value or pressing Enter in a permission field does not save it.</p>
         </section>
         <div class="groups-footer">
-            <span id="groups-save-note">Permission changes apply only when you choose Save changes.</span>
+            <span id="groups-save-note">Member changes apply immediately.</span>
             <button type="button" id="groups-save">Save changes</button>
-            <button type="button" id="groups-done">Close</button>
         </div>
     </dialog>
 
     <div id="body-container">
+        <button id="conversation-resume-voice" type="button" class="button-1" hidden>Join channel voice</button>
+        <div id="conversation-actions" hidden>
+            <div id="conversation-shortcuts">
+                <button type="button" id="conversation-groups">Browse channels</button>
+                <button type="button" id="conversation-compose" aria-label="New chat" title="New chat"></button>
+            </div>
+            <button type="button" id="conversation-server">Server settings</button>
+            <button type="button" id="conversation-voice" aria-haspopup="dialog" hidden>
+                <strong></strong>
+                <span></span>
+            </button>
+            <dialog id="conversation-voice-sheet" aria-labelledby="conversation-voice-heading">
+                <header>
+                    <h2 id="conversation-voice-heading"></h2>
+                    <button type="button" id="conversation-voice-close" aria-label="Close voice controls" autofocus>&times;</button>
+                </header>
+                <p id="conversation-voice-status" role="status"></p>
+                <div id="conversation-voice-members"></div>
+                <button type="button" id="conversation-talk"></button>
+                <button type="button" id="conversation-toggle-voice">Leave voice</button>
+            </dialog>
+        </div>
         <div id="communication-system-head-menu">
             <!-- the menus at the left end (head-menu.js): "connections" opens the connect window or ends the connection, "bookmarks" lists the saved servers -->
             <div id="head-menu-left-group">
@@ -974,17 +1032,19 @@
             </div>
             <input type="button" id="clear-chat-button">
             <input type="button" id="hide-chat-button">
-            <!-- shows and hides the list of people in a theme that draws this list as a panel over the page (Mobile 2); not shown in the other themes -->
-            <input type="button" id="show-hide-member-list-button" title="show or hide the list of people">
-            <input type="button" id="show-admin-password-entry">
+            <input type="button" id="show-hide-member-list-button" aria-expanded="false" aria-controls="member-list-container" title="show or hide the list of people">
+            <input type="button" id="show-admin-password-entry" title="Admin password" aria-label="Admin password">
             <!-- the identity button: a press opens the list #identity-menu-list under it, which asks whether this identity is exported or another one is imported (head-menu.js) -->
             <input type="button" id="show-secret-identity-string" title="identity: export this identity or import another one">
             <input type="button" id="microphone-always-broadcasting-audio-button">
             <input type="button" id="hide-show-flags-button">
             <input type="button" id="sound-effects-button">
             <input type="button" id="local-settings-button" value="local" title="settings stored only on this device, no admin involved">
-            <div id="local-settings-container" style="display: none;">
-                <div id="menu-bar-container"><p id="local-settings-title">local settings</p><div class="close-button" id="local-settings-x-button"></div></div>
+            <div id="local-settings-container" style="display: none;" tabindex="-1" role="dialog" aria-labelledby="local-settings-title">
+                <div id="menu-bar-container">
+                    <p id="local-settings-title">local settings</p>
+                    <button type="button" class="close-button" id="local-settings-x-button" aria-label="Close local settings"></button>
+                </div>
                 <div id="local-settings-body">
                     <!-- the sections as a list: a theme for phones shows it in place of the row of tabs; the value of an entry is the id of its tab -->
                     <select id="local-settings-section-select" aria-label="local settings section">
@@ -1187,7 +1247,7 @@
                             <div class="local-settings-row local-settings-row-select">
                                 <span class="local-settings-text">
                                     <span class="local-settings-label">microphone</span>
-                                    <span class="local-settings-hint">whether you hold the mic to speak or leave it running</span>
+                                    <span class="local-settings-hint" id="local-settings-mic-hint">whether you hold the mic to speak or leave it running</span>
                                 </span>
                                 <select id="local-settings-mic-mode">
                                     <option value="push-to-talk">push to talk</option>
@@ -1195,9 +1255,9 @@
                                 </select>
                                 <!-- touch themes use these instead of the select: an android webview cancels a
                                      native dropdown as soon as an ancestor animates, so the list never opened -->
-                                <div id="local-settings-mic-mode-segmented">
-                                    <input type="button" class="local-settings-segment" data-mic-mode="push-to-talk" value="hold">
-                                    <input type="button" class="local-settings-segment" data-mic-mode="continuous" value="hands free">
+                                <div id="local-settings-mic-mode-segmented" role="group" aria-label="Microphone mode">
+                                    <input type="button" class="local-settings-segment" data-mic-mode="push-to-talk" value="Hold to talk">
+                                    <input type="button" class="local-settings-segment" data-mic-mode="continuous" value="Hands-free">
                                 </div>
                             </div>
                             <div class="local-settings-row local-settings-row-select" id="local-settings-ptt-key-row">
@@ -1224,14 +1284,13 @@
                             <label class="local-settings-row">
                                 <span class="local-settings-text">
                                     <span class="local-settings-label">hide touch microphone button in all themes</span>
-                                    <span class="local-settings-hint">hides the on-screen touch control; does not mute an active microphone</span>
+                                    <span class="local-settings-hint">Hiding the button keeps the microphone active if it is on.</span>
                                 </span>
                                 <input type="checkbox" id="local-settings-hide-mic">
                             </label>
                             <label class="local-settings-row">
                                 <span class="local-settings-text">
                                     <span class="local-settings-label">hide microphone button in Mobile theme</span>
-                                    <span class="local-settings-hint">applies only to the theme named Mobile; does not mute an active microphone or affect Pocket, Mono or Simple</span>
                                 </span>
                                 <input type="checkbox" id="local-settings-hide-mobile-mic">
                             </label>
@@ -1332,6 +1391,7 @@
                         </section>
                         <section class="local-settings-page" id="local-settings-page-advanced" role="tabpanel" aria-labelledby="local-settings-tab-advanced" tabindex="0" hidden>
                             <h2 class="local-settings-section-title">Advanced</h2>
+                            <button type="button" class="button-1" id="local-settings-server" hidden>Server settings</button>
                             <label class="local-settings-row">
                                 <span class="local-settings-text">
                                     <span class="local-settings-label">app log button</span>
@@ -1349,26 +1409,31 @@
                         </section>
                     </div>
                 </div>
-                <input type="button" id="local-settings-close-button" value="save">
+                <input type="button" id="local-settings-close-button" value="Close">
             </div>
             <input type="button" id="choose-theme-button" value="theme">
             <div id="choose-theme-button-list">
+                <button type="button" id="theme-dark-mode" role="switch" aria-checked="false" hidden>
+                    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20.5 14.8A9 9 0 0 1 9.2 3.5a9 9 0 1 0 11.3 11.3Z"/></svg>
+                    Dark mode
+                    <span aria-hidden="true"></span>
+                </button>
                 <button type="button" class="choose-theme-item" data-name="default" data-mobile="false">Default</button>
                 <button type="button" class="choose-theme-item" data-name="hybrid" data-mobile="false">Hybrid-v1</button>
                 <button type="button" class="choose-theme-item" data-name="hybrid-v2" data-mobile="false">Hybrid V2</button>
                 <button type="button" class="choose-theme-item" data-name="aero" data-mobile="false">Aero</button>
                 <button type="button" class="choose-theme-item" data-name="ozone" data-mobile="false">Ozone</button>
+                <button type="button" class="choose-theme-item" data-name="fumble" data-mobile="false" data-previous-names="pith simpleton">Fumble</button>
                 <button type="button" class="choose-theme-item" data-name="termix" data-mobile="false">Termix</button>
                 <button type="button" class="choose-theme-item" data-name="default-mobile" data-mobile="true" title="Designed for mobile">Mobile</button>
                 <button type="button" class="choose-theme-item" data-name="mobile-2" data-mobile="true" title="Designed for mobile">Mobile 2</button>
                 <button type="button" class="choose-theme-item" data-name="pocket" data-mobile="true" title="Designed for mobile">Pocket</button>
                 <button type="button" class="choose-theme-item" data-name="simple" data-mobile="true" title="Designed for mobile">Simple</button>
                 <button type="button" class="choose-theme-item" data-name="bluebell" data-mobile="true" title="Designed for mobile">Bluebell</button>
-                <button type="button" class="choose-theme-item" data-name="mono-light" data-mobile="true" title="Designed for mobile">Mono Light</button>
-                <button type="button" class="choose-theme-item" data-name="mono-dark" data-mobile="true" title="Designed for mobile">Mono Dark</button>
+                <button type="button" class="choose-theme-item" data-name="mono" data-mobile="true" data-previous-names="mono-light mono-dark" title="Designed for mobile">Mono</button>
             </div>
             <input type="button" id="layout-edit-button" value="layout" title="re-arrange the panels; click again to lock them in place">
-            <input type="button" id="enter-server-settings">
+            <input type="button" id="enter-server-settings" title="Server settings" aria-label="Server settings">
         </div>
         <!-- the list of the identity button of the top bar. It stands outside the top bar and is placed under the button with fixed
              coordinates (head-menu.js), because the themes put the button at different places and some top bars cut off their content -->
@@ -1399,7 +1464,7 @@
         <div id="connect-holdback-loader">
             <div id="connect-holdback-spinner"></div>
         </div>
-        <div id="verification-system" style="visibility: hidden;">
+        <div id="verification-system" data-window-layer style="visibility: hidden;">
             <div style="height: 25vmin;"></div>
             <div id="container-2" style="min-width: 520px;">
                 <!-- the title bar that makes the form a window: dragging by it comes from main.js, the close button from head-menu.js;
@@ -1429,13 +1494,13 @@
                     <legend>server</legend>
                     <div id="connect-form-grid">
                         <label class="connect-window-label" for="input-ip-address">address</label>
-                        <div class="connect-window-field"><input type="text" id="input-ip-address" class="text-input-pretty" value="127.0.0.1"></div>
+                        <div class="connect-window-field"><input type="text" id="input-ip-address" autocapitalize="off" autocorrect="off" spellcheck="false" class="text-input-pretty" value="127.0.0.1"></div>
                         <label class="connect-window-label" for="input-port-number">port</label>
-                        <div class="connect-window-field"><input type="text" id="input-port-number" class="text-input-pretty" value="1111"></div>
+                        <div class="connect-window-field"><input type="text" id="input-port-number" inputmode="numeric" class="text-input-pretty" value="1111"></div>
                     </div>
                 </fieldset>
                 <div class="connect-section" id="connect-advanced-toggle">
-                    <label><input type="checkbox" id="connect-show-advanced" aria-controls="connect-keys-section" aria-expanded="false"> Show advanced</label>
+                    <label><input type="checkbox" id="connect-show-advanced" aria-controls="connect-keys-section" aria-expanded="false"> <span class="connect-advanced-label">Show advanced</span><span class="connect-keys-label">Login keys</span></label>
                 </div>
                 <fieldset class="connect-section" id="connect-keys-section" hidden title="a server can require one or more keys, which its admin hands out. each key has a type; without the right keys the login is refused. a key works as a password and also as one more encryption layer on top of the existing encryption. keys are optional, but they add security">
                     <legend>login keys</legend>
@@ -1457,7 +1522,7 @@
                             <div id="another-buttons-loading-container" style="width: 64px; height: 40px; display: inline-block; background-repeat: no-repeat; display: inline-block;">
                             </div>
                             <div style="height: 32px; top: 5px; color: inherit; font-family: sans-serif; display: inline-block; vertical-align: top;">
-                                <p id="another-buttons-loading-container-p">waiting for chat app .....</p>
+                                <p id="another-buttons-loading-container-p">Connecting…</p>
                             </div>
                         </div>
                         <!-- live connection detail; hidden by default, the mobile themes reveal it -->
@@ -1546,6 +1611,7 @@
                 <div id="member-list-container">
                     <div id="member-list-header"></div>
                     <div id="member-list-body"></div>
+                    <button id="conversation-start" type="button" hidden>Start a new chat</button>
                 </div>
             </div>
             <div>
@@ -1573,6 +1639,11 @@
                     <div id="image-upload-preview" style="display: none;"><button type="button" id="image-upload-preview-remove" aria-label="Remove attached image" title="Remove attached image">&#10005;</button></div>
                 </div>
                 <div class="chat-controls-container">
+                    <button type="button" id="conversation-attach" popovertarget="conversation-files" aria-label="Attach a picture or file" hidden>+</button>
+                    <div id="conversation-files" popover hidden>
+                        <button type="button" data-input="choose_image_input">Picture</button>
+                        <button type="button" data-input="choose-file-input">File</button>
+                    </div>
                     <div id="play-pause-song-container">
                         <div>
                             <label class="custom-file-upload-button" id="custom-file-upload-button-song">
@@ -1614,22 +1685,22 @@
         <div id="video-stream-choice-container" style="display: none;">
             <div id="video-stream-choice">
                 <p id="video-stream-choice-title">what do you want to stream to this channel?</p>
-                <input type="button" id="video-stream-choice-screen" value="share my screen">
-                <input type="button" id="video-stream-choice-file" value="share a video file">
-                <input type="button" id="video-stream-choice-cancel" value="cancel">
+                <input type="button" class="button-1" id="video-stream-choice-screen" value="share my screen">
+                <input type="button" class="button-1" id="video-stream-choice-file" value="share a video file">
+                <input type="button" class="button-1" id="video-stream-choice-cancel" value="cancel">
             </div>
         </div>
         <!-- video streaming (video.js): the second question of a start, "stream the sound too?", asked before the browser's picker opens -->
         <div id="video-stream-sound-choice-container" style="display: none;">
             <div id="video-stream-sound-choice">
                 <p id="video-stream-sound-choice-title">stream the sound too?</p>
-                <input type="button" id="video-stream-sound-choice-with" value="with sound">
-                <input type="button" id="video-stream-sound-choice-without" value="without sound">
-                <input type="button" id="video-stream-sound-choice-cancel" value="cancel">
+                <input type="button" class="button-1" id="video-stream-sound-choice-with" value="with sound">
+                <input type="button" class="button-1" id="video-stream-sound-choice-without" value="without sound">
+                <input type="button" class="button-1" id="video-stream-sound-choice-cancel" value="cancel">
             </div>
         </div>
         <!-- video streaming (video.js): the movable, resizable window; the streamer's preview or a viewer's picture -->
-        <div id="video-stream-popup" style="display: none;">
+        <div id="video-stream-popup" data-window-panel style="display: none;">
             <div id="video-stream-popup-header">
                 <strong id="video-stream-popup-title">stream</strong>
                 <button type="button" id="video-stream-popup-close" class="close-button" aria-label="Close stream window" title="close (a viewer disconnects)"></button>
@@ -1639,27 +1710,41 @@
                 <canvas id="video-stream-canvas" style="display: none;"></canvas>
                 <p id="video-stream-popup-status" style="display: none;"></p>
             </div>
+            <output id="video-stream-throughput" aria-live="off" hidden></output>
+            <div id="video-stream-warning" role="status" hidden></div>
+            <div id="video-stream-watchers" hidden></div>
             <div id="video-stream-popup-requests" style="display: none;"></div>
             <details id="video-stream-settings" hidden>
                 <summary>Stream settings</summary>
                 <div class="video-stream-settings-controls">
                     <label>Frame rate <select id="video-stream-fps"><option value="24">24 FPS</option><option value="25">25 FPS</option><option value="30" selected>30 FPS</option><option value="60">60 FPS</option></select></label>
-                    <label>Resolution limit <select id="video-stream-resolution"><option value="640">360p</option><option value="854">480p</option><option value="1280" selected>720p</option><option value="1920">1080p</option></select></label>
+                    <label>Longest edge <select id="video-stream-resolution"><option value="640">640 px</option><option value="854">854 px</option><option value="1280" selected>1280 px</option><option value="1920">1920 px</option></select></label>
                     <label>Video bitrate <input id="video-stream-bitrate" type="number" min="0.2" max="20" step="0.1" value="2.5"> Mbps</label>
                     <label><input id="video-stream-adaptive" type="checkbox" checked> Adjust quality automatically</label>
                     <button type="button" id="video-stream-apply-settings" class="button-1">Apply</button>
                 </div>
                 <p>Automatic adjustment lowers quality when sending falls behind. Frame rate is a target; a movie keeps its original frame rate if it is lower.</p>
-                <output id="video-stream-throughput" aria-live="off"></output>
             </details>
             <div id="video-stream-popup-footer">
-                <input type="button" id="video-stream-connect-button" value="connect" style="display: none;">
-                <input type="button" id="video-stream-disconnect-button" value="disconnect" style="display: none;">
-                <input type="button" id="video-stream-stop-button" value="stop streaming" style="display: none;">
-                <input type="button" id="video-stream-fullscreen-button" value="fullscreen">
-                <label id="video-stream-sound-volume-label" title="the volume of the stream's sound" style="display: none;">sound <input type="range" id="video-stream-sound-volume" min="0" max="100" value="100"></label>
-                <label id="video-stream-monitor-label" title="play the sound of the file here as well" style="display: none;"><input type="checkbox" id="video-stream-monitor-checkbox"> hear my stream</label>
-                <span id="video-stream-viewer-count"></span>
+                <button type="button" class="button-1 stream-action" id="video-stream-connect-button" style="display: none;">
+                    <svg aria-hidden="true" viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M4 2.5 13 8l-9 5.5z"/></svg>
+                    Connect
+                </button>
+                <button type="button" class="button-1 stream-action" id="video-stream-disconnect-button" style="display: none;">
+                    <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M7 2H2.5v12H7M6 8h8m-3-3 3 3-3 3"/></svg>
+                    Disconnect
+                </button>
+                <button type="button" class="button-1 stream-action" id="video-stream-stop-button" style="display: none;">
+                    <svg aria-hidden="true" viewBox="0 0 16 16"><rect fill="currentColor" stroke="none" x="3" y="3" width="10" height="10" rx="1.5"/></svg>
+                    Stop streaming
+                </button>
+                <button type="button" class="button-1 stream-action" id="video-stream-fullscreen-button">
+                    <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/><path d="M2 6h4V2m4 0v4h4m0 4h-4v4m-4 0v-4H2"/></svg>
+                    <span>Fullscreen</span><span>Exit fullscreen</span>
+                </button>
+                <label id="video-stream-sound-volume-label" title="the volume of the stream's sound" style="display: none;">Volume <input type="range" id="video-stream-sound-volume" min="0" max="100" value="100"></label>
+                <label id="video-stream-monitor-label" title="play the sound of the file here as well" style="display: none;"><input type="checkbox" id="video-stream-monitor-checkbox"> Hear my stream</label>
+                <button type="button" class="button-1" id="video-stream-viewer-count" aria-expanded="false" aria-controls="video-stream-watchers" hidden></button>
             </div>
         </div>
         <div id="contextmenus-container">
@@ -1670,7 +1755,7 @@
              inside the server-settings tab, and a display:none ancestor never renders its
              children, so opening it from the channel-properties dialog showed nothing -->
         <div id="group-icon-picker-popup" style="display: none;"></div>
-        <div id="channel-properties-edit-container">
+        <div id="channel-properties-edit-container" data-window-layer>
             <div id="channel-properties-edit" role="dialog" aria-labelledby="channel-properties-title">
                 <div id="menu-bar-container">
                     <p class="dialog-title" id="channel-properties-title">Channel Properties</p>
@@ -1781,7 +1866,7 @@
                 </div>
             </div>
         </div>
-        <div id="channel-password-enter-container">
+        <div id="channel-password-enter-container" data-window-layer>
             <div id="channel-password-enter">
                 <div id="menu-bar-container">
                     <p class="dialog-title">Channel Password</p>
@@ -1807,7 +1892,7 @@
                 </div>
             </div>
         </div>
-        <div id="admin-password-enter-container">
+        <div id="admin-password-enter-container" data-window-layer>
             <div id="admin-password-enter">
                 <div id="menu-bar-container">
                     <p class="dialog-title">Admin Password</p>
@@ -1828,7 +1913,7 @@
             </div>
         </div>
 
-        <div id="poke-client-enter-container">
+        <div id="poke-client-enter-container" data-window-layer>
             <div id="poke-client-enter">
                 <div id="menu-bar-container">
                     <p class="dialog-title">Poke Client</p>
@@ -1851,7 +1936,7 @@
         </div>
 
 
-        <div id="android-settings-warning-container">
+        <div id="android-settings-warning-container" data-window-layer>
             <div id="android-settings-warning">
                 <div id="menu-bar-container">
                     <p class="dialog-title">Server Settings</p>
@@ -1866,7 +1951,7 @@
             </div>
         </div>
 
-        <div id="adjust-volume-container" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.45); z-index:100000;">
+        <div id="adjust-volume-container" data-window-layer style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.45); z-index:100000;">
             <div id="adjust-volume-card" style="position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); min-width:300px;">
                 <div id="menu-bar-container">
                     <p class="dialog-title">Adjust Volume</p>
@@ -1881,7 +1966,7 @@
             </div>
         </div>
 
-        <div id="set-new-username-enter-container">
+        <div id="set-new-username-enter-container" data-window-layer>
             <div id="set-new-username-enter">
                 <div id="menu-bar-container">
                     <p class="dialog-title">Set Username</p>
@@ -1920,7 +2005,7 @@
             </div>
         </dialog>
 
-        <div id="client-info-container">
+        <div id="client-info-container" data-window-layer>
             <div id="client-info-enter">
                 <div id="menu-bar-container">
                     <p class="dialog-title">Client Info</p>
@@ -1938,7 +2023,7 @@
             </div>
         </div>
 
-        <div id="identity-string-use-container">
+        <div id="identity-string-use-container" data-window-layer>
             <div id="identity-string-use-container-enter" class="identity-dialog" role="dialog" aria-labelledby="identity-import-title">
                 <div id="menu-bar-container">
                     <p class="dialog-title" id="identity-import-title">Import Identity</p>
@@ -1991,7 +2076,7 @@
 
         <!-- shown when the server rejected our key and told us which size it wants. only
              appears when that server has the announcement turned on -->
-        <div id="rsa-key-too-weak-container" style="display: none;">
+        <div id="rsa-key-too-weak-container" data-window-layer style="display: none;">
             <div id="rsa-key-too-weak-container-enter">
                 <div id="menu-bar-container">
                     <p class="dialog-title">Stronger Key Required</p>
@@ -2005,7 +2090,7 @@
             </div>
         </div>
 
-        <div id="secret-identity-string-container">
+        <div id="secret-identity-string-container" data-window-layer>
             <div id="secret-identity-string-container-enter" class="identity-dialog" role="dialog" aria-labelledby="identity-export-title">
                 <div id="menu-bar-container">
                     <p class="dialog-title" id="identity-export-title">Export Identity</p>
@@ -2034,7 +2119,7 @@
              button), so the shared rules in layout.style and the theme files paint it like the other dialogs,
              and main.js centers it on open and lets it be dragged by its title bar. the ids of the elements
              that scripts use are unchanged -->
-        <div id="musicbot-management-background-container">
+        <div id="musicbot-management-background-container" data-window-layer>
             <div id="musicbot-management-dialog">
                 <div id="menu-bar-container">
                     <p class="dialog-title">Music Player</p>
@@ -2062,7 +2147,7 @@
         <!-- upload progress panel: chat.js shows it while a chat attachment is sent and the music bot dialog
              while a song is sent. it stays outside the dialog, because the chat attachments are sent while the
              dialog is hidden and an element inside a hidden container is never visible -->
-        <div id="upload-progress-overlay">
+        <div id="upload-progress-overlay" data-window-panel>
             <p id="upload-progress-label">sending ...</p>
             <div id="upload-progress-track">
                 <div id="upload-progress-bar"></div>

@@ -1,12 +1,16 @@
-#include "../clib/clib.h"
 // this file stores the server emojis that users can choose as chat reactions
+
+#include "../../third-party/rxi-log/log.h"
+#include "../clib/clib.h"
 #include "emojis.h"
 #include "../util.h"
 #include <mbedtls/base64.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+// local structs
 typedef struct
 {
     char id[33];
@@ -15,6 +19,20 @@ typedef struct
     char *base64;
 } server_emoji_t;
 
+// static function declarations
+static boole _emojis_internal__name_valid(cstring name);
+static uint64 _emojis_internal__read_be32(const uint8 *bytes);
+static boole _emojis_internal__png_valid(const uint8 *bytes, uint64 length);
+static boole _emojis_internal__jpeg_valid(const uint8 *bytes, uint64 length);
+static boole _emojis_internal__gif_blocks_valid(const uint8 *bytes, uint64 length, uint64 *offset);
+static boole _emojis_internal__gif_valid(const uint8 *bytes, uint64 length);
+static boole _emojis_internal__image_valid(cstring base64);
+static boole _emojis_internal__unicode_valid(cstring unicode);
+static boole _emojis_internal__new_id(char *id);
+static cstring _emojis_internal__store(cstring name, cstring base64, cstring unicode, cstring id, boole enforce_budget);
+static cJSON *_emojis_internal__array(boole include_images);
+
+// file globals
 static const struct
 {
     cstring name;
@@ -22,55 +40,14 @@ static const struct
 } default_emojis[] = { { "like", "\xf0\x9f\x91\x8d" }, { "love", "\xe2\x9d\xa4\xef\xb8\x8f" }, { "laugh", "\xf0\x9f\x98\x82" }, { "surprise", "\xf0\x9f\x98\xae" }, { "sad", "\xf0\x9f\x98\xa2" }, { "celebrate", "\xf0\x9f\x8e\x89" }, { "grin", "\xf0\x9f\x98\x80" }, { "smile", "\xf0\x9f\x98\x84" }, { "affection", "\xf0\x9f\xa5\xb0" }, { "heart_eyes", "\xf0\x9f\x98\x8d" }, { "cool", "\xf0\x9f\x98\x8e" }, { "thinking", "\xf0\x9f\xa4\x94" }, { "mind_blown", "\xf0\x9f\xa4\xaf" }, { "sleep", "\xf0\x9f\x98\xb4" }, { "cry", "\xf0\x9f\x98\xad" }, { "angry", "\xf0\x9f\x98\xa1" }, { "eyes", "\xf0\x9f\x91\x80" }, { "raised_hands", "\xf0\x9f\x99\x8c" }, { "applause", "\xf0\x9f\x91\x8f" }, { "thanks", "\xf0\x9f\x99\x8f" }, { "strong", "\xf0\x9f\x92\xaa" }, { "fire", "\xf0\x9f\x94\xa5" }, { "hundred", "\xf0\x9f\x92\xaf" }, { "yes", "\xe2\x9c\x85" }, { "no", "\xe2\x9d\x8c" }, { "rocket", "\xf0\x9f\x9a\x80" }, { "music", "\xf0\x9f\x8e\xb5" }, { "lemon", "\xf0\x9f\x8d\x8b" }, { "dislike", "\xf0\x9f\x91\x8e" }, { "handshake", "\xf0\x9f\xa4\x9d" } };
 
 static server_emoji_t server_emojis[MAX_SERVER_EMOJIS];
+static boole g_emoji_restore_complete = FALSE; // written only during startup
 static pthread_mutex_t server_emojis_mutex = PTHREAD_MUTEX_INITIALIZER;
 static uint64 server_emoji_image_bytes = 0; // protected by server_emojis_mutex
-
-static boole _emojis_internal__name_valid(cstring name);
-static uint64 _emojis_internal__read_be32(const ubyte *bytes);
-static boole _emojis_internal__png_valid(const ubyte *bytes, uint64 length);
-static boole _emojis_internal__jpeg_valid(const ubyte *bytes, uint64 length);
-static boole _emojis_internal__gif_blocks_valid(const ubyte *bytes, uint64 length, uint64 *offset);
-static boole _emojis_internal__gif_valid(const ubyte *bytes, uint64 length);
-static boole _emojis_internal__image_valid(cstring base64);
-static boole _emojis_internal__unicode_valid(cstring unicode);
-static boole _emojis_internal__new_id(char *id);
-static cstring _emojis_internal__store(cstring name, cstring base64, cstring unicode, cstring id, boole enforce_budget);
-static cJSON *_emojis_internal__array(boole include_images);
-
-/**
- * @brief checks the lowercase name used to find an emoji
- *
- * @param name Name containing one to 32 letters, digits or underscores
- *
- * @return boole -> TRUE if the name meets the character and length limits, otherwise FALSE
- */
-static boole _emojis_internal__name_valid(cstring name)
-{
-    uint64 i = 0;
-
-    // refuse an empty name
-    if (name == NULL_POINTER || name[0] == 0)
-    {
-        return FALSE;
-    }
-
-    // check every character
-    for (i = 0; i <= 32 && name[i] != 0; i++)
-    {
-        if (!((name[i] >= 'a' && name[i] <= 'z') || (name[i] >= '0' && name[i] <= '9') || name[i] == '_'))
-        {
-            return FALSE;
-        }
-    }
-
-    // check the name length
-    return i <= 32;
-}
 
 /**
  * @brief checks an emoji identifier before looking it up
  *
- * @param id Identifier containing exactly 32 lowercase hexadecimal characters
+ * @param cstring id -> identifier containing exactly 32 lowercase hexadecimal characters
  *
  * @return boole -> TRUE for exactly 32 lowercase hexadecimal characters, otherwise FALSE
  */
@@ -98,13 +75,256 @@ boole emojis__is_id_valid(cstring id)
 }
 
 /**
+ * @brief creates a stable random identifier and adds an uploaded emoji
+ *
+ * @param cstring name -> unique lowercase emoji name
+ * @param cstring base64 -> PNG, JPEG or GIF data URL
+ * @param char* id -> output buffer with room for 33 characters
+ *
+ * @return cstring -> error description or NULL on success
+ */
+cstring emojis__add(cstring name, cstring base64, char *id)
+{
+    // create the identifier
+    if (_emojis_internal__new_id(id) == FALSE)
+    {
+        return "Could not create an emoji identifier.";
+    }
+
+    DBG_CLIENT_MESSAGE log_info("%s", "processing an emoji upload");
+
+    // store the emoji
+    return _emojis_internal__store(name, base64, NULL_POINTER, id, TRUE);
+}
+
+/**
+ * @brief deletes one emoji without changing other emoji identifiers
+ *
+ * @param cstring id -> identifier supplied by the administrator
+ *
+ * @return boole -> TRUE if a matching emoji was removed, otherwise FALSE
+ */
+boole emojis__remove(cstring id)
+{
+    uint64 i = 0;
+    boole removed = FALSE;
+
+    // check the id
+    if (!emojis__is_id_valid(id))
+    {
+        return FALSE;
+    }
+
+    // remove the matching emoji
+    pthread_mutex_lock(&server_emojis_mutex);
+    for (i = 0; i < MAX_SERVER_EMOJIS; i++)
+    {
+        if (server_emojis[i].id[0] != 0 && clib__strcmp(server_emojis[i].id, id) == 0)
+        {
+            if (server_emojis[i].base64 != NULL_POINTER)
+            {
+                server_emoji_image_bytes -= (uint64)clib__strlen(server_emojis[i].base64);
+            }
+            free(server_emojis[i].base64);
+            clib__memset(&server_emojis[i], 0, sizeof(server_emojis[i]));
+            DBG_CLIENT_MESSAGE log_info("%s", "removed a server emoji");
+
+            removed = TRUE;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&server_emojis_mutex);
+    return removed;
+}
+
+/**
+ * @brief copies the names and text emojis without sending uploaded images at login
+ *
+ * @return cJSON* -> new catalog array for the caller to free, or NULL on allocation failure
+ */
+cJSON *emojis__catalogue(void)
+{
+    return _emojis_internal__array(FALSE);
+}
+
+/**
+ * @brief checks whether startup restored every saved emoji
+ *
+ * @return boole -> TRUE when edits and settings saves may replace the stored list
+ */
+boole emojis__is_restore_complete(void)
+{
+    return g_emoji_restore_complete;
+}
+
+/**
+ * @brief copies complete emoji records for server_settings.json
+ *
+ * @return cJSON* -> new array for the caller to free, or NULL on allocation failure
+ */
+cJSON *emojis__write(void)
+{
+    return _emojis_internal__array(TRUE);
+}
+
+/**
+ * @brief copies a requested image so sending it does not hold the emoji mutex
+ *
+ * @param cstring id -> identifier requested by a connected client
+ *
+ * @return cJSON* -> copied image record for the caller to free, or NULL if unavailable
+ */
+cJSON *emojis__image(cstring id)
+{
+    cJSON *image = NULL_POINTER;
+    uint64 i = 0;
+
+    // check the id
+    if (!emojis__is_id_valid(id))
+    {
+        return NULL_POINTER;
+    }
+
+    // copy the matching image
+    pthread_mutex_lock(&server_emojis_mutex);
+    for (i = 0; i < MAX_SERVER_EMOJIS; i++)
+    {
+        if (server_emojis[i].base64 != NULL_POINTER && clib__strcmp(server_emojis[i].id, id) == 0)
+        {
+            image = cJSON_CreateObject();
+            if (image == NULL_POINTER || cJSON_AddStringToObject(image, "emoji_id", id) == NULL_POINTER || cJSON_AddStringToObject(image, "name", server_emojis[i].name) == NULL_POINTER || cJSON_AddStringToObject(image, "base64", server_emojis[i].base64) == NULL_POINTER)
+            {
+                cJSON_Delete(image);
+                image = NULL_POINTER;
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&server_emojis_mutex);
+    return image;
+}
+
+/**
+ * @brief restores saved emojis or adds the defaults when no list has been saved
+ *
+ * @param cJSON* array -> borrowed list or NULL_POINTER to load the defaults
+ *
+ * @attention run before accepting clients. Incomplete lists remain read only until the next successful restore
+ *
+ * @return void
+ */
+void emojis__load(cJSON *array)
+{
+    cJSON *entry = NULL_POINTER;
+    cJSON *id = NULL_POINTER;
+    cJSON *name = NULL_POINTER;
+    cJSON *base64 = NULL_POINTER;
+    cJSON *unicode = NULL_POINTER;
+    static const char hex[] = "0123456789abcdef";
+    char new_id[33] = "1e000000000000000000000000000000";
+    uint64 i = 0;
+    int64 rejected = 0;
+
+    g_emoji_restore_complete = FALSE;
+    DBG_SETTINGS log_info("%s", "reloading the emoji list");
+
+    // free all emojis
+    pthread_mutex_lock(&server_emojis_mutex);
+    server_emoji_image_bytes = 0;
+    for (i = 0; i < MAX_SERVER_EMOJIS; i++)
+    {
+        free(server_emojis[i].base64);
+        clib__memset(&server_emojis[i], 0, sizeof(server_emojis[i]));
+    }
+    pthread_mutex_unlock(&server_emojis_mutex);
+
+    // add the default emojis
+    if (array == NULL_POINTER)
+    {
+        for (i = 0; i < sizeof(default_emojis) / sizeof(default_emojis[0]); i++)
+        {
+            new_id[30] = hex[(i + 1) >> 4];
+            new_id[31] = hex[(i + 1) & 15];
+            if (_emojis_internal__store(default_emojis[i].name, NULL_POINTER, default_emojis[i].unicode, new_id, FALSE) != NULL_POINTER)
+            {
+                rejected++;
+            }
+        }
+    }
+    else if (!cJSON_IsArray(array))
+    {
+        fprintf(stderr, "Expected an array of emojis. The saved list will be preserved and edits disabled.\n");
+        return;
+    }
+    else
+    {
+        // restore each saved emoji
+        cJSON_ArrayForEach(entry, array)
+        {
+            id = cJSON_GetObjectItemCaseSensitive(entry, "id");
+            name = cJSON_GetObjectItemCaseSensitive(entry, "name");
+            base64 = cJSON_GetObjectItemCaseSensitive(entry, "base64");
+            unicode = cJSON_GetObjectItemCaseSensitive(entry, "unicode");
+            if (!cJSON_IsString(id) || !cJSON_IsString(name) || (base64 != NULL_POINTER && !cJSON_IsString(base64)) || (unicode != NULL_POINTER && !cJSON_IsString(unicode)))
+            {
+                rejected++;
+                continue;
+            }
+
+            // retain failed records
+            if (_emojis_internal__store(name->valuestring, cJSON_GetStringValue(base64), cJSON_GetStringValue(unicode), id->valuestring, FALSE) != NULL_POINTER)
+            {
+                rejected++;
+            }
+        }
+    }
+
+    // protect the saved list
+    g_emoji_restore_complete = rejected == 0;
+    if (!g_emoji_restore_complete)
+    {
+        fprintf(stderr, "Could not restore %lld emoji entries. The saved list will be preserved and edits disabled.\n", rejected);
+    }
+}
+
+/**
+ * @brief checks the lowercase name used to find an emoji
+ *
+ * @param cstring name -> name containing one to 32 letters, digits or underscores
+ *
+ * @return boole -> TRUE if the name meets the character and length limits, otherwise FALSE
+ */
+static boole _emojis_internal__name_valid(cstring name)
+{
+    uint64 i = 0;
+
+    // refuse an empty name
+    if (name == NULL_POINTER || name[0] == 0)
+    {
+        return FALSE;
+    }
+
+    // check every character
+    for (i = 0; i <= 32 && name[i] != 0; i++)
+    {
+        if (!((name[i] >= 'a' && name[i] <= 'z') || (name[i] >= '0' && name[i] <= '9') || name[i] == '_'))
+        {
+            return FALSE;
+        }
+    }
+
+    // check the name length
+    return i <= 32;
+}
+
+/**
  * @brief reads four image header bytes as an unsigned number
  *
- * @param bytes Four bytes stored with the largest part first
+ * @param const uint8* bytes -> four bytes stored with the largest part first
  *
  * @return uint64 -> unsigned value represented by the four bytes
  */
-static uint64 _emojis_internal__read_be32(const ubyte *bytes)
+static uint64 _emojis_internal__read_be32(const uint8 *bytes)
 {
     return ((uint64)bytes[0] << 24) | ((uint64)bytes[1] << 16) | ((uint64)bytes[2] << 8) | bytes[3];
 }
@@ -112,14 +332,14 @@ static uint64 _emojis_internal__read_be32(const ubyte *bytes)
 /**
  * @brief checks PNG dimensions, chunk lengths and checksums and rejects animation
  *
- * @param bytes Decoded PNG file
- * @param length Number of bytes available
+ * @param const uint8* bytes -> decoded PNG file
+ * @param uint64 length -> number of bytes available
  *
  * @return boole -> TRUE if the static PNG passes these structural checks, otherwise FALSE
  */
-static boole _emojis_internal__png_valid(const ubyte *bytes, uint64 length)
+static boole _emojis_internal__png_valid(const uint8 *bytes, uint64 length)
 {
-    static const ubyte signature[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
+    static const uint8 signature[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
     uint64 offset = 8;
     uint64 i = 0;
     uint64 chunk = 0;
@@ -222,12 +442,12 @@ static boole _emojis_internal__png_valid(const ubyte *bytes, uint64 length)
 /**
  * @brief checks JPEG frame dimensions and complete segment boundaries before image data
  *
- * @param bytes Decoded JPEG file
- * @param length Number of bytes available
+ * @param const uint8* bytes -> decoded JPEG file
+ * @param uint64 length -> number of bytes available
  *
  * @return boole -> TRUE if the JPEG headers and dimensions pass these checks, otherwise FALSE
  */
-static boole _emojis_internal__jpeg_valid(const ubyte *bytes, uint64 length)
+static boole _emojis_internal__jpeg_valid(const uint8 *bytes, uint64 length)
 {
     uint64 offset = 2;
     uint64 marker = 0;
@@ -306,13 +526,13 @@ static boole _emojis_internal__jpeg_valid(const ubyte *bytes, uint64 length)
 /**
  * @brief checks that every GIF data block fits inside the file
  *
- * @param bytes Decoded GIF file
- * @param length Number of bytes available
- * @param offset First block size on entry and position after the last block on return
+ * @param const uint8* bytes -> decoded GIF file
+ * @param uint64 length -> number of bytes available
+ * @param uint64* offset -> first block size on entry and position after the last block on return
  *
  * @return boole -> TRUE after a complete block terminator, otherwise FALSE
  */
-static boole _emojis_internal__gif_blocks_valid(const ubyte *bytes, uint64 length, uint64 *offset)
+static boole _emojis_internal__gif_blocks_valid(const uint8 *bytes, uint64 length, uint64 *offset)
 {
     uint64 block = 0;
 
@@ -336,12 +556,12 @@ static boole _emojis_internal__gif_blocks_valid(const ubyte *bytes, uint64 lengt
 /**
  * @brief checks GIF dimensions, frame count and block lengths without changing its animation
  *
- * @param bytes Decoded GIF file
- * @param length Number of bytes available
+ * @param const uint8* bytes -> decoded GIF file
+ * @param uint64 length -> number of bytes available
  *
  * @return boole -> TRUE if the GIF structure and frame limits pass these checks, otherwise FALSE
  */
-static boole _emojis_internal__gif_valid(const ubyte *bytes, uint64 length)
+static boole _emojis_internal__gif_valid(const uint8 *bytes, uint64 length)
 {
     uint64 offset = 13;
     uint64 width = 0;
@@ -487,7 +707,7 @@ static boole _emojis_internal__gif_valid(const ubyte *bytes, uint64 length)
 /**
  * @brief checks the image data URL, decoded size and file structure before storing it
  *
- * @param base64 Image data URL supplied by an administrator or saved settings
+ * @param cstring base64 -> image data URL supplied by an administrator or saved settings
  *
  * @return boole -> TRUE if the supported image passes validation, otherwise FALSE
  */
@@ -496,7 +716,7 @@ static boole _emojis_internal__image_valid(cstring base64)
     cstring alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     cstring payload = NULL_POINTER;
     cstring symbol = NULL_POINTER;
-    ubyte *bytes = NULL_POINTER;
+    uint8 *bytes = NULL_POINTER;
     uint64 length = 0;
     uint64 maximum_bytes = SERVER_EMOJI_MAX_BYTES;
     uint64 decoded = 0;
@@ -580,14 +800,14 @@ static boole _emojis_internal__image_valid(cstring base64)
     }
 
     // allocate the image buffer
-    bytes = (ubyte *)malloc(decoded);
+    bytes = (uint8 *)malloc(decoded);
     if (bytes == NULL_POINTER)
     {
         return FALSE;
     }
 
     // decode and check image
-    if (mbedtls_base64_decode(bytes, decoded, &written, (const ubyte *)payload, (uint64)length) == 0 && written == decoded)
+    if (mbedtls_base64_decode(bytes, decoded, &written, (const uint8 *)payload, (uint64)length) == 0 && written == decoded)
     {
         if (gif)
         {
@@ -607,7 +827,7 @@ static boole _emojis_internal__image_valid(cstring base64)
 /**
  * @brief checks whether saved text is one of the supplied default emojis
  *
- * @param unicode Emoji text read from saved settings
+ * @param cstring unicode -> emoji text read from saved settings
  *
  * @return boole -> TRUE if the text matches a supplied default emoji, otherwise FALSE
  */
@@ -635,14 +855,14 @@ static boole _emojis_internal__unicode_valid(cstring unicode)
 /**
  * @brief creates an identifier that stays with the emoji when settings are saved
  *
- * @param id Output buffer with room for 33 characters
+ * @param char* id -> output buffer with room for 33 characters
  *
  * @return boole -> TRUE after writing the identifier, otherwise FALSE if random generation fails
  */
 static boole _emojis_internal__new_id(char *id)
 {
     static const char hex[] = "0123456789abcdef";
-    ubyte random[16] = { 0 };
+    uint8 random[16] = { 0 };
     uint64 i = 0;
 
     // create random bytes
@@ -664,13 +884,13 @@ static boole _emojis_internal__new_id(char *id)
 /**
  * @brief stores an emoji under a unique name and identifier
  *
- * @param name Emoji name
- * @param base64 Image data URL or NULL for a text emoji
- * @param unicode Default emoji text or NULL for an image
- * @param id Stable identifier that will be saved with the emoji
- * @param enforce_budget New uploads obey the aggregate budget; existing saved images still restore
+ * @param cstring name -> emoji name
+ * @param cstring base64 -> image data URL or NULL for a text emoji
+ * @param cstring unicode -> default emoji text or NULL for an image
+ * @param cstring id -> stable identifier that will be saved with the emoji
+ * @param boole enforce_budget -> new uploads obey the aggregate budget, existing saved images still restore
  *
- * @return Error description or NULL on success
+ * @return cstring -> error description or NULL on success
  */
 static cstring _emojis_internal__store(cstring name, cstring base64, cstring unicode, cstring id, boole enforce_budget)
 {
@@ -772,76 +992,19 @@ static cstring _emojis_internal__store(cstring name, cstring base64, cstring uni
 }
 
 /**
- * @brief creates a stable random identifier and adds an uploaded emoji
- *
- * @param name Unique lowercase emoji name
- * @param base64 PNG, JPEG or GIF data URL
- * @param id Output buffer with room for 33 characters
- *
- * @return Error description or NULL on success
- */
-cstring emojis__add(cstring name, cstring base64, char *id)
-{
-    // create the identifier
-    if (_emojis_internal__new_id(id) == FALSE)
-    {
-        return "Could not create an emoji identifier.";
-    }
-
-    // store the emoji
-    return _emojis_internal__store(name, base64, NULL_POINTER, id, TRUE);
-}
-
-/**
- * @brief deletes one emoji without changing other emoji identifiers
- *
- * @param id Identifier supplied by the administrator
- *
- * @return boole -> TRUE if a matching emoji was removed, otherwise FALSE
- */
-boole emojis__remove(cstring id)
-{
-    uint64 i = 0;
-    boole removed = FALSE;
-
-    // check the id
-    if (!emojis__is_id_valid(id))
-    {
-        return FALSE;
-    }
-
-    // remove the matching emoji
-    pthread_mutex_lock(&server_emojis_mutex);
-    for (i = 0; i < MAX_SERVER_EMOJIS; i++)
-    {
-        if (server_emojis[i].id[0] != 0 && clib__strcmp(server_emojis[i].id, id) == 0)
-        {
-            if (server_emojis[i].base64 != NULL_POINTER)
-            {
-                server_emoji_image_bytes -= (uint64)clib__strlen(server_emojis[i].base64);
-            }
-            free(server_emojis[i].base64);
-            clib__memset(&server_emojis[i], 0, sizeof(server_emojis[i]));
-            removed = TRUE;
-            break;
-        }
-    }
-    pthread_mutex_unlock(&server_emojis_mutex);
-    return removed;
-}
-
-/**
  * @brief copies the emoji list for a message or saved settings
  *
- * @param include_images TRUE includes image data for saving
+ * @param boole include_images -> TRUE includes image data for saving
  *
  * @return cJSON* -> new array for the caller to free, or NULL if the array cannot be allocated
  */
 static cJSON *_emojis_internal__array(boole include_images)
 {
-    cJSON *array = cJSON_CreateArray();
+    cJSON *array = NULL_POINTER;
     cJSON *entry = NULL_POINTER;
     uint64 i = 0;
+
+    array = cJSON_CreateArray();
 
     // check the new array
     if (array == NULL_POINTER)
@@ -871,119 +1034,4 @@ static cJSON *_emojis_internal__array(boole include_images)
     }
     pthread_mutex_unlock(&server_emojis_mutex);
     return array;
-}
-
-/**
- * @brief copies the names and text emojis without sending uploaded images at login
- *
- * @return cJSON* -> new catalog array for the caller to free, or NULL on allocation failure
- */
-cJSON *emojis__catalogue(void)
-{
-    return _emojis_internal__array(FALSE);
-}
-
-/**
- * @brief copies complete emoji records for server_settings.json
- *
- * @return cJSON* -> new array for the caller to free, or NULL on allocation failure
- */
-cJSON *emojis__write(void)
-{
-    return _emojis_internal__array(TRUE);
-}
-
-/**
- * @brief copies a requested image so sending it does not hold the emoji mutex
- *
- * @param id Identifier requested by a connected client
- *
- * @return cJSON* -> copied image record for the caller to free, or NULL if unavailable
- */
-cJSON *emojis__image(cstring id)
-{
-    cJSON *image = NULL_POINTER;
-    uint64 i = 0;
-
-    // check the id
-    if (!emojis__is_id_valid(id))
-    {
-        return NULL_POINTER;
-    }
-
-    // copy the matching image
-    pthread_mutex_lock(&server_emojis_mutex);
-    for (i = 0; i < MAX_SERVER_EMOJIS; i++)
-    {
-        if (server_emojis[i].base64 != NULL_POINTER && clib__strcmp(server_emojis[i].id, id) == 0)
-        {
-            image = cJSON_CreateObject();
-            if (image == NULL_POINTER || cJSON_AddStringToObject(image, "emoji_id", id) == NULL_POINTER || cJSON_AddStringToObject(image, "name", server_emojis[i].name) == NULL_POINTER || cJSON_AddStringToObject(image, "base64", server_emojis[i].base64) == NULL_POINTER)
-            {
-                cJSON_Delete(image);
-                image = NULL_POINTER;
-            }
-            break;
-        }
-    }
-    pthread_mutex_unlock(&server_emojis_mutex);
-    return image;
-}
-
-/**
- * @brief restores saved emojis or adds the defaults when no list has been saved
- *
- * @param array Saved emoji list or NULL when the settings have no emojis member
- */
-void emojis__load(cJSON *array)
-{
-    cJSON *entry = NULL_POINTER;
-    cJSON *id = NULL_POINTER;
-    cJSON *name = NULL_POINTER;
-    cJSON *base64 = NULL_POINTER;
-    cJSON *unicode = NULL_POINTER;
-    static const char hex[] = "0123456789abcdef";
-    char new_id[33] = "1e000000000000000000000000000000";
-    uint64 i = 0;
-
-    // free all emojis
-    pthread_mutex_lock(&server_emojis_mutex);
-    server_emoji_image_bytes = 0;
-    for (i = 0; i < MAX_SERVER_EMOJIS; i++)
-    {
-        free(server_emojis[i].base64);
-        clib__memset(&server_emojis[i], 0, sizeof(server_emojis[i]));
-    }
-    pthread_mutex_unlock(&server_emojis_mutex);
-
-    // add the default emojis
-    if (array == NULL_POINTER)
-    {
-        for (i = 0; i < sizeof(default_emojis) / sizeof(default_emojis[0]); i++)
-        {
-            new_id[30] = hex[(i + 1) >> 4];
-            new_id[31] = hex[(i + 1) & 15];
-            _emojis_internal__store(default_emojis[i].name, NULL_POINTER, default_emojis[i].unicode, new_id, FALSE);
-        }
-        return;
-    }
-
-    // check the saved list
-    if (!cJSON_IsArray(array))
-    {
-        return;
-    }
-
-    // load every saved emoji
-    cJSON_ArrayForEach(entry, array)
-    {
-        id = cJSON_GetObjectItemCaseSensitive(entry, "id");
-        name = cJSON_GetObjectItemCaseSensitive(entry, "name");
-        base64 = cJSON_GetObjectItemCaseSensitive(entry, "base64");
-        unicode = cJSON_GetObjectItemCaseSensitive(entry, "unicode");
-        if (cJSON_IsString(id) && cJSON_IsString(name) && ((cJSON_IsString(base64) && unicode == NULL_POINTER) || (cJSON_IsString(unicode) && base64 == NULL_POINTER)))
-        {
-            _emojis_internal__store(name->valuestring, cJSON_IsString(base64) ? base64->valuestring : NULL_POINTER, cJSON_IsString(unicode) ? unicode->valuestring : NULL_POINTER, id->valuestring, FALSE);
-        }
-    }
 }

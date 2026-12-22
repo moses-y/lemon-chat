@@ -1,6 +1,5 @@
 // channel groups apply only in the channel where the identity was assigned
-var channel_groups =
-{
+var channel_groups = {
     catalog: [],
     selected: null,
     creating: false,
@@ -28,8 +27,7 @@ var channel_groups =
     member_timer: null
 };
 
-var channel_groups_action_fields =
-[
+var channel_groups_action_fields = [
     ["bypass_channel_password", "Bypass this channel’s password", "Re-enter this assigned channel without its password, including after reconnecting. Other channel rights still require being inside the channel."],
     ["edit_channel_name", "Edit channel name", "Change the name of the assigned channel."],
     ["edit_channel_description", "Edit channel description", "Change the description of the assigned channel."],
@@ -43,8 +41,7 @@ var channel_groups_action_fields =
     ["stop_client_streams", "Stop streams in this channel", "Stop another user's screen or video stream in this channel."]
 ];
 
-var channel_groups_power_fields =
-[
+var channel_groups_power_fields = [
     ["channel_group_assignment_power", "Channel group assignment power", "Must reach the other user's group protection. You cannot assign rights or powers you do not hold."],
     ["channel_group_protection", "Channel group assignment protection", "Power required to change this user's channel group assignment."],
     ["talk_power", "Talk power", "Compared with this channel's talk requirement for microphone and MP3 audio."],
@@ -285,11 +282,7 @@ function channel_groups__setup()
         }
     });
     save.id = "channel-groups-save";
-    let close = moderation__button("Close", function()
-    {
-        dialog.close();
-    });
-    footer.append(status, discard, save, close);
+    footer.append(status, discard, save);
     dialog.append(footer);
     channel_groups.footer = footer;
     for (let [label, page] of [["Server groups", "server"], ["Channel groups", "channel"], ["Permission help", "help"]])
@@ -313,6 +306,7 @@ function channel_groups__setup()
             }
             channel_groups__render();
         });
+        button.id = "groups-tab-" + page;
         button.setAttribute("aria-pressed", String(page === "server"));
         tabs.append(button);
     }
@@ -329,6 +323,8 @@ function channel_groups__setup()
             channel_groups.group_search = "";
             channel_groups.signature = "";
             channel_groups.dirty = false;
+            groups__mark_tab("channel", false);
+            groups__mark_tab("server", false);
             channel_groups.notice = "";
             channel_groups.form = null;
             channel_groups.save = null;
@@ -414,7 +410,31 @@ function channel_groups__update_actions()
         channel_groups.form.inert = pending;
         channel_groups.form.setAttribute("aria-busy", String(pending));
     }
-    status.textContent = pending ? "Saving changes…" : !selected && !channel_groups.creating ? "Select a group." : !allowed ? "You cannot edit this group." : conflict ? "This group changed on the server. Discard changes to reload it before editing." : channel_groups.dirty ? "Unsaved changes" : channel_groups.notice || "Changes apply only when you save.";
+    groups__mark_tab("channel", channel_groups.dirty);
+    if (pending)
+    {
+        status.textContent = "Saving changes\u2026";
+    }
+    else if (!selected && !channel_groups.creating)
+    {
+        status.textContent = "Select a group.";
+    }
+    else if (!allowed)
+    {
+        status.textContent = "You cannot edit this group.";
+    }
+    else if (conflict)
+    {
+        status.textContent = "This group changed on the server. Discard changes to reload it before editing.";
+    }
+    else if (channel_groups.dirty)
+    {
+        status.textContent = "Unsaved changes";
+    }
+    else
+    {
+        status.textContent = channel_groups.notice || document.getElementById("groups-save-note").textContent;
+    }
 }
 
 /**
@@ -441,6 +461,7 @@ function channel_groups__finish_save()
     channel_groups.timer = null;
     channel_groups.pending = null;
     channel_groups.dirty = false;
+    groups__mark_tab("channel", false);
     channel_groups.selected = saved.group_id;
     channel_groups.creating = false;
     channel_groups.notice = "Changes saved.";
@@ -461,9 +482,9 @@ function channel_groups__render()
     }
     channel_groups__finish_save();
     if (!channel_groups.creating && !channel_groups.catalog.some(function(group)
-    {
-        return group.group_id === channel_groups.selected;
-    }))
+        {
+            return group.group_id === channel_groups.selected;
+        }))
     {
         channel_groups.selected = channel_groups.catalog[0]?.group_id ?? null;
     }
@@ -615,9 +636,6 @@ function channel_groups__render()
     let name = document.createElement("input");
     let icon_id = selected ? selected.icon_id : -1;
     title.textContent = selected ? selected.name : "Initial permissions";
-    let scope = document.createElement("p");
-    scope.className = "groups-description";
-    scope.textContent = "These permissions apply only while the user is in the channel where this group is assigned.";
     name.type = "text";
     name.maxLength = 31;
     name.required = true;
@@ -687,7 +705,7 @@ function channel_groups__render()
         creation.append(name, buttons);
         sidebar.append(creation);
     }
-    form.append(tools, scope);
+    form.append(tools);
     let table = document.createElement("table");
     table.className = "groups-permission-table";
     table.dataset.advanced = String(channel_groups.advanced);
@@ -858,11 +876,16 @@ function channel_groups__render()
         {
             for (let [key] of controls)
             {
-                let setting =
-                {
+                let setting = {
                     [key]: permissions[key],
-                    grants: { [key]: permissions.grants[key] },
-                    flags: { [key]: permissions.flags && permissions.flags[key] || {} }
+                    grants:
+                    {
+                        [key]: permissions.grants[key]
+                    },
+                    flags:
+                    {
+                        [key]: permissions.flags && permissions.flags[key] || {}
+                    }
                 };
                 if (!groups__permissions_equal(setting, current.permissions) && (!groups__can_edit_setting(current.permissions, key) || !g_is_local_client_admin && groups__required_edit_power(permissions, key) > groups__editing_power()))
                 {
@@ -871,8 +894,7 @@ function channel_groups__render()
                 }
             }
         }
-        let update =
-        {
+        let update = {
             action: selected ? "update" : "create",
             group_id: selected ? selected.group_id : 0,
             name: trimmed_name,
@@ -899,9 +921,7 @@ function channel_groups__render()
             }
         }, 10000);
     };
-    let note = document.createElement("p");
-    note.textContent = "Assignments apply in one channel. They return when the same identity joins that channel again. Saved changes also survive server restarts for permanent channels.";
-    details.append(title, note, form);
+    details.append(title, form);
     panel.replaceChildren(sidebar, details, channel_groups__member_panel());
     channel_groups__update_actions();
     channel_groups__render_members();
@@ -1134,6 +1154,27 @@ function channel_groups__render_member_controls()
 }
 
 /**
+ * @brief checks whether a role change removes the local user's channel group
+ *
+ * @param object client -> member whose channel group would change
+ * @param number role -> replacement group ID or zero to remove the group
+ * @return boolean -> false if the local user cancels
+ */
+function channel_groups__confirm_role_change(client, role)
+{
+    let previous = Number(client.channel_group_id || 0);
+    if (!previous || previous === role)
+    {
+        return true;
+    }
+    let group = channel_groups.catalog.find(function(entry)
+    {
+        return Number(entry.group_id) === previous;
+    });
+    return groups__confirm_self_removal(client, group ? group.name : "your current channel group");
+}
+
+/**
  * @brief rechecks the selected identity and authority before changing its channel membership
  *
  * @param boolean add -> true to assign the selected group, false to remove it
@@ -1159,15 +1200,24 @@ function channel_groups__change_membership(add)
         channel_groups__render_member_controls();
         return;
     }
-    channel_groups.member_pending =
+    if (!channel_groups__confirm_role_change(client, role))
     {
-        client_id: client.client_id, identity: client.public_key,
-        channel_id: Number(client.channel_id), role: role, group_id: group_id
+        return;
+    }
+    channel_groups.member_pending = {
+        client_id: client.client_id,
+        identity: client.public_key,
+        channel_id: Number(client.channel_id),
+        role: role,
+        group_id: group_id
     };
     moderation__send("moderate_client",
     {
-        client_id: client.client_id, identity: client.public_key,
-        channel_id: Number(client.channel_id), action: "channel_group", role: role
+        client_id: client.client_id,
+        identity: client.public_key,
+        channel_id: Number(client.channel_id),
+        action: "channel_group",
+        role: role
     });
     clearTimeout(channel_groups.member_timer);
     channel_groups.member_timer = setTimeout(function()

@@ -1,3 +1,5 @@
+// this file declares commands the desktop client sends to the server
+
 #ifndef LEMON_DESKTOP_CLIENT_MSG_H
 #define LEMON_DESKTOP_CLIENT_MSG_H
 

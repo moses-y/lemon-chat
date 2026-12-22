@@ -10,7 +10,7 @@ the server. Those projects own their separate implementations.
 - `main/crypto/ciphers.c/.h`: cipher selection, hashing and HMAC helpers.
 - `main/crypto/keys_session.c/.h`: connection key derivation.
 - `main/config.h` and `main/runtime.c`: the WebAssembly library configuration and runtime support.
-- `third-party/mbedtls-3.6.6`: the required source files, headers and license.
+- `third-party/mbedtls-3.6.8`: the required source files, headers and license.
 - `third-party/libtomcrypt`: Twofish/Serpent sources, headers, configuration and license.
 
 ## Build

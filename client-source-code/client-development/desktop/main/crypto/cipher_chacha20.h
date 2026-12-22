@@ -1,3 +1,5 @@
+// this file encrypts and decrypts buffers with ChaCha20
+
 #ifndef LEMON_CIPHER_CHACHA20_H
 #define LEMON_CIPHER_CHACHA20_H
 

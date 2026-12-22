@@ -1,4 +1,5 @@
-// this file manages bans, groups and icons, checks banner images and limits attempts to guess the admin password
+// this file manages bans, groups, icons, banner validation and admin login limits
+
 #include "identity_store.h"
 #include "administration.h"
 #include "../definitions.h"
@@ -6,7 +7,6 @@
 #include "../../third-party/rxi-log/log.h"
 #include "../../third-party/eteran-cvector/cvector.h"
 #include "../base.h"
-
 #include "../memory_manager.h"
 #include "../clib/clib.h"
 #include "../util.h"
@@ -18,12 +18,14 @@
 #include "server_settings.h"
 #include "login_admission.h"
 #include "../../third-party/zhicheng/base64.h"
-#include "../../third-party/mbedtls-3.6.6/include/mbedtls/base64.h"
+#include <mbedtls/base64.h>
 
-#define ADMIN_PASSWORD_RATE_BUCKETS 1024
-#define ADMIN_PASSWORD_ATTEMPTS_PER_MINUTE 5
-#define ADMIN_PASSWORD_ATTEMPT_WINDOW_MS 60000
+// local defines
+#define LOCAL_DEFINE__ADMIN_PASSWORD_RATE_BUCKETS 1024
+#define LOCAL_DEFINE__ADMIN_PASSWORD_ATTEMPTS_PER_MINUTE 5
+#define LOCAL_DEFINE__ADMIN_PASSWORD_ATTEMPT_WINDOW_MS 60000
 
+// local structs
 typedef struct admin_password_attempts_t
 {
     char ip_address[INET6_ADDRSTRLEN];
@@ -31,19 +33,20 @@ typedef struct admin_password_attempts_t
     uint64 attempts;
 } admin_password_attempts_t;
 
-static admin_password_attempts_t *g_admin_password_attempts = NULL_POINTER;
+// static function declarations
+static boole _server_admin_internal__is_png_banner_header_valid(const uint8 *image, uint64 length);
+static boole _server_admin_internal__is_jpeg_banner_header_valid(const uint8 *image, uint64 length);
+static boole _server_admin_internal__is_webp_banner_header_valid(const uint8 *image, uint64 length);
 
-// declarations
-static boole _server_admin_internal__is_png_banner_header_valid(const ubyte *image, uint64 length);
-static boole _server_admin_internal__is_jpeg_banner_header_valid(const ubyte *image, uint64 length);
-static boole _server_admin_internal__is_webp_banner_header_valid(const ubyte *image, uint64 length);
+// file globals
+static admin_password_attempts_t *g_admin_password_attempts = NULL_POINTER;
 
 /**
  * @brief checks whether an ip address is currently banned
  *
  * @param char* ip_address -> the ip to check
  *
- * @return boole TRUE if the ip is in the ban list
+ * @return boole -> TRUE if the ip is in the ban list
  */
 boole server_admin__is_ip_banned(char *ip_address)
 {
@@ -76,13 +79,11 @@ boole server_admin__is_ip_banned(char *ip_address)
 }
 
 /**
- * @brief whether a public key is on the ban list. a ban records the target's identity at ban time,
- *        so the same identity is refused even when it returns from a different ip address. entries
- *        without a recorded identity never match
+ * @brief checks whether a ban matches the identity even after an address change
  *
  * @param char* public_key -> the connecting client's public key
  *
- * @return boole TRUE if the identity is in the ban list
+ * @return boole -> TRUE if the identity is in the ban list
  */
 boole server_admin__is_identity_banned(char *public_key)
 {
@@ -115,12 +116,11 @@ boole server_admin__is_identity_banned(char *public_key)
 }
 
 /**
- * @brief whether a resolved country code is on the join block list. an empty or unresolved country
- *        (local addresses, lookup failures) is never blocked
+ * @brief checks the join block list for a resolved country code
  *
- * @param char* country_iso_code -> uppercase 2-letter code as the geoip db emits it
+ * @param char* country_iso_code -> uppercase two letter code as the geoip db emits it
  *
- * @return boole TRUE when country blocking is on and the code is listed
+ * @return boole -> TRUE when country blocking is on and the code is listed
  */
 boole server_admin__is_country_blocked(char *country_iso_code)
 {
@@ -149,13 +149,13 @@ boole server_admin__is_country_blocked(char *country_iso_code)
  *
  * @param char* ip_address -> the banned ip (matched at socket open)
  * @param char* country_iso_code -> the client's country at ban time (may be empty)
- * @param char* identity -> the client's identity / public key at ban time (matched at join; may be empty)
- * @param char* extra_data -> free-form extra data, e.g. a future fingerprint (may be empty)
- * @param int64* added_index -> new slot for rollback, or -1 if this exact pair already exists; may be NULL
+ * @param char* identity -> the client's identity / public key at ban time (matched at join, may be empty)
+ * @param char* extra_data -> free form extra data, e.g. a future fingerprint (may be empty)
+ * @param int64* added_index -> new slot for rollback, or -1 if this exact pair already exists, may be NULL
  *
  * @attention caller must hold the bans write lock
  *
- * @return boole TRUE if the pair is recorded; FALSE when no slot is available
+ * @return boole -> TRUE if the pair is recorded, FALSE when no slot is available
  */
 boole server_admin__add_ban(char *ip_address, char *country_iso_code, char *identity, char *extra_data, int64 *added_index)
 {
@@ -215,6 +215,8 @@ boole server_admin__add_ban(char *ip_address, char *country_iso_code, char *iden
         clib__string_copy(g_ban_array[free_index].extra_data, sizeof(g_ban_array[free_index].extra_data), extra_data);
     }
 
+    DBG_CLIENT_MESSAGE log_info("%s", "added a ban");
+
     // store the new index
     if (added_index != NULL_POINTER)
     {
@@ -231,7 +233,7 @@ boole server_admin__add_ban(char *ip_address, char *country_iso_code, char *iden
  *
  * @attention caller must hold the bans write lock
  *
- * @return boole TRUE if an entry was removed
+ * @return boole -> TRUE if an entry was removed
  */
 boole server_admin__remove_ban_by_ip(char *ip_address)
 {
@@ -250,6 +252,8 @@ boole server_admin__remove_ban_by_ip(char *ip_address)
         if (g_ban_array[i].is_existing == TRUE && clib__is_string_equal(&g_ban_array[i].ip_address[0], ip_address) == TRUE)
         {
             clib__null_memory(&g_ban_array[i], sizeof(ban_entry_t));
+            DBG_CLIENT_MESSAGE log_info("%s", "removed a ban");
+
             removed = TRUE;
         }
     }
@@ -262,7 +266,7 @@ boole server_admin__remove_ban_by_ip(char *ip_address)
  *
  * @param uint64 group_id -> group ID to find
  *
- * @return boole TRUE if an existing group has this ID, otherwise FALSE
+ * @return boole -> TRUE if an existing group has this ID, otherwise FALSE
  */
 boole server_admin__is_group_id_real(uint64 group_id)
 {
@@ -296,7 +300,7 @@ boole server_admin__is_group_id_real(uint64 group_id)
  * @param uint64 client_id -> valid client slot
  * @param uint64 this_group_id -> valid group ID to find
  *
- * @return boole TRUE if the client has this group, otherwise FALSE
+ * @return boole -> TRUE if the client has this group, otherwise FALSE
  */
 boole server_admin__is_client_already_assigned_this_group_id(uint64 client_id, uint64 this_group_id)
 {
@@ -324,15 +328,14 @@ boole server_admin__is_client_already_assigned_this_group_id(uint64 client_id, u
 }
 
 /**
- * @brief returns the index of the given group id within the client's group vector, or -1 if not
- *        found
+ * @brief finds a group in the client's group list
  *
  * @param uint64 client_id -> id of the client
  * @param uint64 this_group_id -> id of the group
  *
- * @return int64 index of the group id, or -1 if the client does not have it
- *
  * @attention this function assumes that client_id is correct and that this_group_id is also correct
+ *
+ * @return int64 -> index of the group id, or -1 if the client does not have it
  */
 int64 server_admin__get_index_of_group_id_of_client(uint64 client_id, uint64 this_group_id)
 {
@@ -360,183 +363,9 @@ int64 server_admin__get_index_of_group_id_of_client(uint64 client_id, uint64 thi
 }
 
 /**
- * @brief checks the PNG signature, first image header and banner dimensions
- *
- * @param const ubyte* image -> decoded image bytes
- * @param uint64 length -> available image bytes
- *
- * @return boole -> TRUE when the header describes an allowed banner size
- */
-static boole _server_admin_internal__is_png_banner_header_valid(const ubyte *image, uint64 length)
-{
-    static const ubyte signature[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
-    uint64 width = 0;
-    uint64 height = 0;
-
-    // check the PNG header
-    if (length < 33 || clib__memcmp(image, signature, sizeof(signature)) != 0 || image[8] != 0 || image[9] != 0 || image[10] != 0 || image[11] != 13 || clib__memcmp(image + 12, "IHDR", 4) != 0)
-    {
-        return FALSE;
-    }
-
-    // check the image size
-    width = ((uint64)image[16] << 24) | ((uint64)image[17] << 16) | ((uint64)image[18] << 8) | image[19];
-    height = ((uint64)image[20] << 24) | ((uint64)image[21] << 16) | ((uint64)image[22] << 8) | image[23];
-    return width >= 1 && width <= 2048 && height >= 1 && height <= 512;
-}
-
-/**
- * @brief finds JPEG image dimensions without reading beyond any marker segment
- *
- * @param const ubyte* image -> decoded image bytes
- * @param uint64 length -> available image bytes
- *
- * @return boole -> TRUE when a complete frame header gives an allowed banner size
- */
-static boole _server_admin_internal__is_jpeg_banner_header_valid(const ubyte *image, uint64 length)
-{
-    uint64 offset = 2;
-    uint64 marker = 0;
-    uint64 segment_length = 0;
-    uint64 width = 0;
-    uint64 height = 0;
-
-    // check start and end
-    if (length < 4 || image[0] != 0xff || image[1] != 0xd8 || image[length - 2] != 0xff || image[length - 1] != 0xd9)
-    {
-        return FALSE;
-    }
-
-    // read every segment
-    while (offset < length)
-    {
-        // check the marker byte
-        if (image[offset] != 0xff)
-        {
-            return FALSE;
-        }
-
-        // read the marker code
-        while (offset < length && image[offset] == 0xff)
-        {
-            offset++;
-        }
-        if (offset >= length)
-        {
-            return FALSE;
-        }
-        marker = image[offset++];
-
-        // skip marker without segment
-        if (marker == 0x01)
-        {
-            continue;
-        }
-
-        // refuse wrong markers
-        if (marker == 0x00 || (marker >= 0xd0 && marker <= 0xda) || length - offset < 2)
-        {
-            return FALSE;
-        }
-
-        // read the segment length
-        segment_length = ((uint64)image[offset] << 8) | image[offset + 1];
-        if (segment_length < 2 || segment_length > length - offset)
-        {
-            return FALSE;
-        }
-
-        // check the frame size
-        if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf))
-        {
-            if (segment_length < 8 || image[offset + 7] == 0 || segment_length != 8 + 3 * (uint64)image[offset + 7])
-            {
-                return FALSE;
-            }
-            height = ((uint64)image[offset + 3] << 8) | image[offset + 4];
-            width = ((uint64)image[offset + 5] << 8) | image[offset + 6];
-            return width >= 1 && width <= 2048 && height >= 1 && height <= 512;
-        }
-
-        // move to next segment
-        offset += segment_length;
-    }
-    return FALSE;
-}
-
-/**
- * @brief checks the WebP container and reads its image or canvas dimensions
- *
- * @param const ubyte* image -> decoded image bytes
- * @param uint64 length -> available image bytes
- *
- * @return boole -> TRUE when the header describes an allowed banner size
- */
-static boole _server_admin_internal__is_webp_banner_header_valid(const ubyte *image, uint64 length)
-{
-    uint64 container_length = 0;
-    uint64 chunk_length = 0;
-    uint64 width = 0;
-    uint64 height = 0;
-
-    // check the WebP header
-    if (length < 20 || clib__memcmp(image, "RIFF", 4) != 0 || clib__memcmp(image + 8, "WEBP", 4) != 0)
-    {
-        return FALSE;
-    }
-
-    // check the two lengths
-    container_length = (uint64)image[4] | ((uint64)image[5] << 8) | ((uint64)image[6] << 16) | ((uint64)image[7] << 24);
-    chunk_length = (uint64)image[16] | ((uint64)image[17] << 8) | ((uint64)image[18] << 16) | ((uint64)image[19] << 24);
-    if (container_length != length - 8 || chunk_length > length - 20 || (chunk_length & 1) > length - 20 - chunk_length)
-    {
-        return FALSE;
-    }
-
-    // read width and height
-    if (clib__memcmp(image + 12, "VP8 ", 4) == 0)
-    {
-        // check the VP8 chunk
-        if (chunk_length < 10 || (image[20] & 1) != 0 || image[23] != 0x9d || image[24] != 0x01 || image[25] != 0x2a)
-        {
-            return FALSE;
-        }
-        width = ((uint64)image[26] | ((uint64)image[27] << 8)) & 0x3fff;
-        height = ((uint64)image[28] | ((uint64)image[29] << 8)) & 0x3fff;
-    }
-    else if (clib__memcmp(image + 12, "VP8L", 4) == 0)
-    {
-        // check the VP8L chunk
-        if (chunk_length < 5 || image[20] != 0x2f || (image[24] >> 5) != 0)
-        {
-            return FALSE;
-        }
-        width = 1 + (((uint64)image[21] | ((uint64)image[22] << 8)) & 0x3fff);
-        height = 1 + ((uint64)(image[22] >> 6) | ((uint64)image[23] << 2) | ((uint64)(image[24] & 0x0f) << 10));
-    }
-    else if (clib__memcmp(image + 12, "VP8X", 4) == 0)
-    {
-        // check the VP8X chunk
-        if (chunk_length != 10 || (image[20] & 0xc1) != 0 || image[21] != 0 || image[22] != 0 || image[23] != 0)
-        {
-            return FALSE;
-        }
-        width = 1 + ((uint64)image[24] | ((uint64)image[25] << 8) | ((uint64)image[26] << 16));
-        height = 1 + ((uint64)image[27] | ((uint64)image[28] << 8) | ((uint64)image[29] << 16));
-    }
-    else
-    {
-        return FALSE;
-    }
-
-    // check the image size
-    return width >= 1 && width <= 2048 && height >= 1 && height <= 512;
-}
-
-/**
  * @brief checks an uploaded banner's data URL, size, image header and dimensions
  *
- * @param cstring banner -> PNG, JPEG or WebP data URL; an empty string removes it
+ * @param cstring banner -> PNG, JPEG or WebP data URL, an empty string removes it
  *
  * @return boole -> TRUE for an empty string or a supported image header within the limits
  */
@@ -545,7 +374,7 @@ boole server_admin__is_server_banner_valid(cstring banner)
     cstring alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     cstring payload = NULL_POINTER;
     cstring symbol = NULL_POINTER;
-    ubyte *image = NULL_POINTER;
+    uint8 *image = NULL_POINTER;
     int64 banner_length = 0;
     uint64 prefix_length = 0;
     uint64 payload_length = 0;
@@ -640,14 +469,14 @@ boole server_admin__is_server_banner_valid(cstring banner)
     }
 
     // allocate the image buffer
-    image = (ubyte *)malloc(decoded_length);
+    image = (uint8 *)malloc(decoded_length);
     if (image == NULL_POINTER)
     {
         return FALSE;
     }
 
     // decode and check image
-    if (mbedtls_base64_decode(image, decoded_length, &bytes_written, (const ubyte *)payload, payload_length) == 0 && bytes_written == decoded_length)
+    if (mbedtls_base64_decode(image, decoded_length, &bytes_written, (const uint8 *)payload, payload_length) == 0 && bytes_written == decoded_length)
     {
         if (image_type == 1)
         {
@@ -672,7 +501,7 @@ boole server_admin__is_server_banner_valid(cstring banner)
  * @brief gives an icon slot its own heap copy of a base64 data url, replacing whatever it held
  *
  * @param icon_t* icon -> the slot
- * @param cstring base64 -> the data url, cut at ICON_MAX_LENGTH - 1 characters
+ * @param cstring base64 -> the data url, cut at ICON_MAX_LENGTH less one character
  *
  * @return boole -> FALSE when the allocation failed (the slot is then empty)
  */
@@ -721,24 +550,25 @@ void server_admin__free_icon_base64(icon_t *icon)
 }
 
 /**
- * @brief records an admin-password attempt when the address has not used its five-per-minute limit
+ * @brief records an admin password attempt when the address has not used its five attempts per minute limit
  *
  * @param char* ip_address -> address making the attempt
- * @param uint64 now -> current server timestamp in milliseconds
+ * @param uint64 now_ms -> current server timestamp in milliseconds
  *
- * @return boole -> TRUE when allowed; FALSE when limited or tracking storage is unavailable
  * @attention the caller holds the clients write lock
+ *
+ * @return boole -> TRUE when allowed, FALSE when limited or tracking storage is unavailable
  */
-boole server_admin__allow_admin_password_attempt(char *ip_address, uint64 now)
+boole server_admin__allow_admin_password_attempt(char *ip_address, uint64 now_ms)
 {
     admin_password_attempts_t *entry = NULL_POINTER;
     admin_password_attempts_t *available = NULL_POINTER;
-    uint64 i;
+    uint64 i = 0;
 
     // create the attempts table
     if (g_admin_password_attempts == NULL_POINTER)
     {
-        g_admin_password_attempts = calloc(ADMIN_PASSWORD_RATE_BUCKETS, sizeof(*g_admin_password_attempts));
+        g_admin_password_attempts = calloc(LOCAL_DEFINE__ADMIN_PASSWORD_RATE_BUCKETS, sizeof(*g_admin_password_attempts));
         if (g_admin_password_attempts == NULL_POINTER)
         {
             return FALSE;
@@ -746,11 +576,11 @@ boole server_admin__allow_admin_password_attempt(char *ip_address, uint64 now)
     }
 
     // find the address entry
-    for (i = 0; i < ADMIN_PASSWORD_RATE_BUCKETS; i++)
+    for (i = 0; i < LOCAL_DEFINE__ADMIN_PASSWORD_RATE_BUCKETS; i++)
     {
         // store first unused entry
         entry = &g_admin_password_attempts[i];
-        if (entry->attempts == 0 || now < entry->window_started_ms || now - entry->window_started_ms >= ADMIN_PASSWORD_ATTEMPT_WINDOW_MS)
+        if (entry->attempts == 0 || now_ms < entry->window_started_ms || now_ms - entry->window_started_ms >= LOCAL_DEFINE__ADMIN_PASSWORD_ATTEMPT_WINDOW_MS)
         {
             if (available == NULL_POINTER)
             {
@@ -762,7 +592,7 @@ boole server_admin__allow_admin_password_attempt(char *ip_address, uint64 now)
         // check the attempt limit
         if (clib__strcmp(entry->ip_address, ip_address) == 0)
         {
-            if (entry->attempts >= ADMIN_PASSWORD_ATTEMPTS_PER_MINUTE)
+            if (entry->attempts >= LOCAL_DEFINE__ADMIN_PASSWORD_ATTEMPTS_PER_MINUTE)
             {
                 return FALSE;
             }
@@ -779,7 +609,181 @@ boole server_admin__allow_admin_password_attempt(char *ip_address, uint64 now)
 
     // store the first attempt
     clib__string_format(available->ip_address, sizeof(available->ip_address), "%s", ip_address);
-    available->window_started_ms = now;
+    available->window_started_ms = now_ms;
     available->attempts = 1;
     return TRUE;
+}
+
+/**
+ * @brief checks the PNG signature, first image header and banner dimensions
+ *
+ * @param const uint8* image -> decoded image bytes
+ * @param uint64 length -> available image bytes
+ *
+ * @return boole -> TRUE when the header describes an allowed banner size
+ */
+static boole _server_admin_internal__is_png_banner_header_valid(const uint8 *image, uint64 length)
+{
+    static const uint8 signature[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
+    uint64 width = 0;
+    uint64 height = 0;
+
+    // check the PNG header
+    if (length < 33 || clib__memcmp(image, signature, sizeof(signature)) != 0 || image[8] != 0 || image[9] != 0 || image[10] != 0 || image[11] != 13 || clib__memcmp(image + 12, "IHDR", 4) != 0)
+    {
+        return FALSE;
+    }
+
+    // check the image size
+    width = ((uint64)image[16] << 24) | ((uint64)image[17] << 16) | ((uint64)image[18] << 8) | image[19];
+    height = ((uint64)image[20] << 24) | ((uint64)image[21] << 16) | ((uint64)image[22] << 8) | image[23];
+    return width >= 1 && width <= 2048 && height >= 1 && height <= 512;
+}
+
+/**
+ * @brief finds JPEG image dimensions without reading beyond any marker segment
+ *
+ * @param const uint8* image -> decoded image bytes
+ * @param uint64 length -> available image bytes
+ *
+ * @return boole -> TRUE when a complete frame header gives an allowed banner size
+ */
+static boole _server_admin_internal__is_jpeg_banner_header_valid(const uint8 *image, uint64 length)
+{
+    uint64 offset = 2;
+    uint64 marker = 0;
+    uint64 segment_length = 0;
+    uint64 width = 0;
+    uint64 height = 0;
+
+    // check start and end
+    if (length < 4 || image[0] != 0xff || image[1] != 0xd8 || image[length - 2] != 0xff || image[length - 1] != 0xd9)
+    {
+        return FALSE;
+    }
+
+    // read every segment
+    while (offset < length)
+    {
+        // check the marker byte
+        if (image[offset] != 0xff)
+        {
+            return FALSE;
+        }
+
+        // read the marker code
+        while (offset < length && image[offset] == 0xff)
+        {
+            offset++;
+        }
+        if (offset >= length)
+        {
+            return FALSE;
+        }
+        marker = image[offset++];
+
+        // skip marker without segment
+        if (marker == 0x01)
+        {
+            continue;
+        }
+
+        // refuse wrong markers
+        if (marker == 0x00 || (marker >= 0xd0 && marker <= 0xda) || length - offset < 2)
+        {
+            return FALSE;
+        }
+
+        // read the segment length
+        segment_length = ((uint64)image[offset] << 8) | image[offset + 1];
+        if (segment_length < 2 || segment_length > length - offset)
+        {
+            return FALSE;
+        }
+
+        // check the frame size
+        if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf))
+        {
+            if (segment_length < 8 || image[offset + 7] == 0 || segment_length != 8 + 3 * (uint64)image[offset + 7])
+            {
+                return FALSE;
+            }
+            height = ((uint64)image[offset + 3] << 8) | image[offset + 4];
+            width = ((uint64)image[offset + 5] << 8) | image[offset + 6];
+            return width >= 1 && width <= 2048 && height >= 1 && height <= 512;
+        }
+
+        // move to next segment
+        offset += segment_length;
+    }
+    return FALSE;
+}
+
+/**
+ * @brief checks the WebP container and reads its image or canvas dimensions
+ *
+ * @param const uint8* image -> decoded image bytes
+ * @param uint64 length -> available image bytes
+ *
+ * @return boole -> TRUE when the header describes an allowed banner size
+ */
+static boole _server_admin_internal__is_webp_banner_header_valid(const uint8 *image, uint64 length)
+{
+    uint64 container_length = 0;
+    uint64 chunk_length = 0;
+    uint64 width = 0;
+    uint64 height = 0;
+
+    // check the WebP header
+    if (length < 20 || clib__memcmp(image, "RIFF", 4) != 0 || clib__memcmp(image + 8, "WEBP", 4) != 0)
+    {
+        return FALSE;
+    }
+
+    // check the two lengths
+    container_length = (uint64)image[4] | ((uint64)image[5] << 8) | ((uint64)image[6] << 16) | ((uint64)image[7] << 24);
+    chunk_length = (uint64)image[16] | ((uint64)image[17] << 8) | ((uint64)image[18] << 16) | ((uint64)image[19] << 24);
+    if (container_length != length - 8 || chunk_length > length - 20 || (chunk_length & 1) > length - 20 - chunk_length)
+    {
+        return FALSE;
+    }
+
+    // read width and height
+    if (clib__memcmp(image + 12, "VP8 ", 4) == 0)
+    {
+        // check the VP8 chunk
+        if (chunk_length < 10 || (image[20] & 1) != 0 || image[23] != 0x9d || image[24] != 0x01 || image[25] != 0x2a)
+        {
+            return FALSE;
+        }
+        width = ((uint64)image[26] | ((uint64)image[27] << 8)) & 0x3fff;
+        height = ((uint64)image[28] | ((uint64)image[29] << 8)) & 0x3fff;
+    }
+    else if (clib__memcmp(image + 12, "VP8L", 4) == 0)
+    {
+        // check the VP8L chunk
+        if (chunk_length < 5 || image[20] != 0x2f || (image[24] >> 5) != 0)
+        {
+            return FALSE;
+        }
+        width = 1 + (((uint64)image[21] | ((uint64)image[22] << 8)) & 0x3fff);
+        height = 1 + ((uint64)(image[22] >> 6) | ((uint64)image[23] << 2) | ((uint64)(image[24] & 0x0f) << 10));
+    }
+    else if (clib__memcmp(image + 12, "VP8X", 4) == 0)
+    {
+        // check the VP8X chunk
+        if (chunk_length != 10 || (image[20] & 0xc1) != 0 || image[21] != 0 || image[22] != 0 || image[23] != 0)
+        {
+            return FALSE;
+        }
+        width = 1 + ((uint64)image[24] | ((uint64)image[25] << 8) | ((uint64)image[26] << 16));
+        height = 1 + ((uint64)image[27] | ((uint64)image[28] << 8) | ((uint64)image[29] << 16));
+    }
+    else
+    {
+        return FALSE;
+    }
+
+    // check the image size
+    return width >= 1 && width <= 2048 && height >= 1 && height <= 512;
 }

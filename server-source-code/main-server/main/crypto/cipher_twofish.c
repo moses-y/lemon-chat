@@ -1,3 +1,5 @@
+// this file implements the TWOFISH cipher
+
 #include "cipher_twofish.h"
 #include "../clib/clib.h"
 #include "ciphers.h"
@@ -8,36 +10,36 @@
 /**
  * @brief encrypts or decrypts data in place with Twofish CTR
  *
- * @param const ubyte[32] key -> 256 bit key. Must not be NULL
- * @param const ubyte[16] iv -> initial counter. Must not be NULL
- * @param ubyte* data -> buffer to update. Must not be NULL
+ * @param const uint8[32] key -> 256 bit key. Must not be NULL
+ * @param const uint8[16] iv -> initial counter. Must not be NULL
+ * @param uint8* data -> buffer to update. Must not be NULL
  * @param uint64 size -> number of bytes in data
  *
  * @return boole -> 1 on success. 0 on failure
  */
-boole cipher_twofish__crypt(const ubyte key[32], const ubyte iv[16], ubyte *data, uint64 size)
+boole cipher_twofish__crypt(const uint8 key[32], const uint8 iv[16], uint8 *data, uint64 size)
 {
     int64 position = 0;
     symmetric_key scheduled = { 0 };
-    ubyte counter[16] = { 0 };
-    ubyte stream[16] = { 0 };
+    uint8 counter[16] = { 0 };
+    uint8 stream[16] = { 0 };
     uint64 offset = 0;
     uint64 index = 0;
-    boole status = FALSE;
+    boole succeeded = FALSE;
 
     // prepare counter and key
     clib__copy_memory(iv, counter, sizeof(counter), sizeof(counter));
-    status = twofish_setup(key, 32, 0, &scheduled) == CRYPT_OK;
+    succeeded = twofish_setup(key, 32, 0, &scheduled) == CRYPT_OK;
 
     // apply the cipher
-    for (index = 0; status && index < size; index++)
+    for (index = 0; succeeded && index < size; index++)
     {
         // create next keystream block
         if (offset == 0)
         {
             position = 15;
-            status = twofish_ecb_encrypt(counter, stream, &scheduled) == CRYPT_OK;
-            if (!status)
+            succeeded = twofish_ecb_encrypt(counter, stream, &scheduled) == CRYPT_OK;
+            if (!succeeded)
             {
                 break;
             }
@@ -63,5 +65,5 @@ boole cipher_twofish__crypt(const ubyte key[32], const ubyte iv[16], ubyte *data
     ciphers__clear(&scheduled, sizeof(scheduled));
     ciphers__clear(counter, sizeof(counter));
     ciphers__clear(stream, sizeof(stream));
-    return status;
+    return succeeded;
 }

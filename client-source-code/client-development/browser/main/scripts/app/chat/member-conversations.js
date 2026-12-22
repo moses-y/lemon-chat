@@ -1,11 +1,14 @@
 // builds conversation previews from messages already retained in this client
 // reuses existing member lists and chat contexts without extra network requests
-var member_conversations =
-{
+var member_conversations = {
     active: false,
     auto_open: false,
     is_room_list_shown: false,
     is_tab_bar_shown: false,
+    inbox: false,
+    show_home: false,
+    activity: new WeakMap(),
+    sequence: 0,
     observer: null,
     pending: false,
     participant_events_bound: false,
@@ -25,6 +28,14 @@ function member_conversations__apply_theme()
     member_conversations.auto_open = style.getPropertyValue("--member-conversations-auto-open").trim() === "1";
     member_conversations.is_room_list_shown = member_conversations.active && style.getPropertyValue("--member-conversations-rooms").trim() === "1";
     member_conversations.is_tab_bar_shown = member_conversations.active && style.getPropertyValue("--member-conversations-tabs").trim() === "1";
+    const was_inbox = member_conversations.inbox;
+    member_conversations.inbox = member_conversations.is_tab_bar_shown && style.getPropertyValue("--conversation-inbox").trim() === "1";
+    if (was_inbox !== member_conversations.inbox)
+    {
+        member_conversations.show_home = member_conversations.inbox;
+        member_conversations__configure_inbox();
+        delete document.body.dataset.conversationTab;
+    }
     document.body.classList.toggle("member-conversations-active", member_conversations.active);
     member_conversations__apply_tab_bar();
     member_conversations__place_connection_menu();
@@ -72,6 +83,7 @@ function member_conversations__apply_theme()
         profile.setAttribute("aria-hidden", "true");
         document.getElementById("communication-system-head-menu").appendChild(profile);
     }
+    member_conversations__update_search();
     if (member_conversations.observer == null)
     {
         member_conversations.observer = new MutationObserver(member_conversations__schedule_refresh);
@@ -178,7 +190,12 @@ function member_conversations__refresh_people()
     });
 
     // the screen chosen in the bar decides whether the chat is shown
-    if (member_conversations.is_tab_bar_shown && ((document.body.dataset.conversationTab == "chat") == g_is_chat_hidden) && document.body.dataset.conversationTab != "people")
+    if (member_conversations.show_home && g_is_authenticated)
+    {
+        member_conversations.show_home = false;
+        member_conversations__show_tab("chat");
+    }
+    if (!member_conversations.inbox && member_conversations.is_tab_bar_shown && ((document.body.dataset.conversationTab == "chat") == g_is_chat_hidden) && document.body.dataset.conversationTab != "people")
     {
         UI.hide_chat_container();
     }
@@ -191,6 +208,10 @@ function member_conversations__refresh_people()
 
     // a channel without audio gets no talk bar
     document.body.classList.toggle("current-channel-audio-disabled", current_channel != null && current_channel.is_audio_enabled == false);
+    if (member_conversations.inbox)
+    {
+        member_conversations__refresh_voice(current_channel);
+    }
     if (profile != null)
     {
         profile.replaceChildren();
@@ -284,6 +305,10 @@ function member_conversations__refresh_people()
             let channel = row.querySelector(".member-list-client-channel");
             let presence = row.querySelector(".member-list-presence");
             status = !row.classList.contains("in-current-channel") && channel != null && channel.textContent.trim() != "" ? "In " + channel.textContent : presence != null ? presence.textContent : "";
+            if (member_conversations.inbox && row.classList.contains("in-current-channel") && current_channel)
+            {
+                status = "In " + current_channel.name;
+            }
         }
 
         // mark the title
@@ -298,6 +323,24 @@ function member_conversations__refresh_people()
             if (avatar != null && !avatar.style.backgroundImage && !avatar.style.getPropertyValue("--client-avatar"))
             {
                 avatar.dataset.initials = "♫";
+            }
+        }
+        if (member_conversations.inbox)
+        {
+            const draft = member_conversations__draft(context);
+            const group = row.classList.contains("member-list-channel");
+            const unread = row.querySelector(".connected-client-p-received-messages-number:not([hidden])");
+            row.classList.toggle("has-conversation", group || last != null || !!draft || unread != null);
+            row.classList.toggle("has-draft", !!draft);
+            row.style.setProperty("--conversation-order", String(-(member_conversations.activity.get(last) || 0)));
+            if (document.body.dataset.conversationTab === "people")
+            {
+                text = status;
+                time = "";
+            }
+            else if (draft)
+            {
+                text = "Draft: " + draft;
             }
         }
         preview.textContent = (text || empty_preview).slice(0, 200);
@@ -319,6 +362,305 @@ function member_conversations__refresh_people()
     member_conversations__update_participant_triggers();
     member_conversations__refresh_participant_dialog();
     member_conversations__filter_people();
+}
+
+function member_conversations__bind_voice()
+{
+    const sheet = document.getElementById("conversation-voice-sheet");
+    const talk = document.getElementById("conversation-talk");
+    const toggle = document.getElementById("conversation-toggle-voice");
+    const strip = document.getElementById("conversation-voice");
+    let held = false;
+    let requesting = false;
+
+    function refresh()
+    {
+        member_conversations__refresh_voice(g_channel_list.find(channel => Number(channel.channel_id) === Number(g_current_channel_id)));
+    }
+
+    function release()
+    {
+        if (held)
+        {
+            held = false;
+            voice__process_stop_sending_audio();
+            refresh();
+        }
+    }
+
+    function press()
+    {
+        if (held || talk.disabled || !g_is_microphone_enabled || g_is_continuous_mic_mode || voice_channel_paused)
+        {
+            return;
+        }
+        held = true;
+        voice__process_start_sending_audio();
+        refresh();
+    }
+
+    strip.onclick = function()
+    {
+        sheet.showModal();
+        refresh();
+    };
+    document.getElementById("conversation-voice-close").onclick = function()
+    {
+        sheet.close();
+    };
+    sheet.addEventListener("close", release);
+    window.addEventListener("blur", release);
+    toggle.onclick = function()
+    {
+        release();
+        voice__set_channel_paused(!voice_channel_paused);
+        refresh();
+        if (voice_channel_paused)
+        {
+            sheet.close();
+        }
+    };
+    talk.onpointerdown = function(event)
+    {
+        if (event.isPrimary && event.button === 0)
+        {
+            talk.setPointerCapture(event.pointerId);
+            press();
+        }
+    };
+    talk.onpointerup = talk.onpointercancel = talk.onlostpointercapture = release;
+    talk.onblur = release;
+    talk.onkeydown = function(event)
+    {
+        if (!event.repeat && (event.key === " " || event.key === "Enter"))
+        {
+            press();
+        }
+    };
+    talk.onkeyup = function(event)
+    {
+        if (event.key === " " || event.key === "Enter")
+        {
+            release();
+        }
+    };
+    talk.oncontextmenu = function(event)
+    {
+        event.preventDefault();
+    };
+    talk.onclick = async function()
+    {
+        if (talk.disabled || requesting || voice_channel_paused)
+        {
+            return;
+        }
+        if (!g_is_microphone_enabled)
+        {
+            requesting = true;
+            try
+            {
+                await voice__activate_microphone();
+            }
+            finally
+            {
+                requesting = false;
+                refresh();
+                if (!g_is_microphone_enabled)
+                {
+                    document.getElementById("conversation-voice-status").textContent = "Check your microphone permission and try again.";
+                }
+            }
+            return;
+        }
+        if (g_is_continuous_mic_mode)
+        {
+            if (g_is_continuous_transmission_active)
+            {
+                voice__stop_channel_microphone();
+            }
+            else
+            {
+                voice__process_start_sending_audio();
+                g_is_continuous_transmission_active = g_is_microphone_active;
+            }
+            refresh();
+        }
+    };
+}
+
+function member_conversations__refresh_voice(channel)
+{
+    const sheet = document.getElementById("conversation-voice-sheet");
+    const strip = document.getElementById("conversation-voice");
+    const available = member_conversations.inbox && g_is_authenticated && channel != null &&
+        channel.is_audio_enabled !== false && g_server_policy.is_voice_chat_active && !g_is_deep_idle;
+    strip.hidden = !available;
+    if (!available)
+    {
+        sheet.close();
+        return;
+    }
+
+    const participants = member_conversations__channel_participants(channel.channel_id);
+    const people = participants.filter(client => !client.is_music_bot);
+    const speaking = people.find(client => client.audio_state === G_AUDIO_STATE.PUSH_TO_TALK_ACTIVE && !client.is_muted_by_local_client && !client.is_ignored_by_local_client);
+    const title = channel.name + " voice";
+    const count = people.length === 1 ? "1 person" : people.length + " people";
+    const connected = audio_transport__ready();
+    const live = connected && !voice_channel_paused && g_last_sent_value_microphone_usage === 1;
+    strip.classList.toggle("voice-live", live);
+    strip.querySelector("strong").textContent = title;
+    strip.querySelector("span").textContent = voice_channel_paused ? "Join voice" : live ? "Mic on" :
+        speaking ? speaking.username + " speaking" : count;
+    if (!sheet.open)
+    {
+        return;
+    }
+
+    const talk = document.getElementById("conversation-talk");
+    const status = document.getElementById("conversation-voice-status");
+    const list = document.getElementById("conversation-voice-members");
+    const allowed = g_is_client_microphone_allowed_by_server && groups__can_send_to_channel("talk", g_current_channel_id);
+    document.getElementById("conversation-voice-heading").textContent = title;
+    document.getElementById("conversation-toggle-voice").textContent = voice_channel_paused ? "Join voice" : "Leave voice";
+    if (voice_channel_paused)
+    {
+        status.textContent = "Voice is off. You can still send messages.";
+    }
+    else if (!connected)
+    {
+        status.textContent = g_audio_transport.mode === "none" ? "Voice is unavailable." : "Connecting to channel voice…";
+    }
+    else if (!allowed)
+    {
+        status.textContent = "You can listen in this channel.";
+    }
+    else
+    {
+        status.textContent = live ? "Your microphone is on." : "Connected. Your microphone is off.";
+    }
+    talk.hidden = voice_channel_paused || !allowed;
+    talk.disabled = voice_channel_paused || !connected || !allowed;
+    talk.classList.toggle("voice-live", live);
+    if (!g_is_microphone_enabled)
+    {
+        talk.textContent = "Enable microphone";
+    }
+    else if (g_is_continuous_mic_mode)
+    {
+        talk.textContent = live ? "Mute microphone" : "Unmute microphone";
+    }
+    else
+    {
+        talk.textContent = live ? "Release to mute" : "Hold to talk";
+    }
+
+    const rows = document.createDocumentFragment();
+    for (const client of participants)
+    {
+        const row = document.createElement("div");
+        const local = Number(client.client_id) === Number(g_local_client_id);
+        const muted = voice_channel_paused || client.is_muted_by_local_client || client.is_ignored_by_local_client;
+        row.classList.toggle("voice-speaking", !muted && (local ? live : client.audio_state === G_AUDIO_STATE.PUSH_TO_TALK_ACTIVE));
+        row.append(member_conversations__participant_avatar(client), document.createTextNode(client.username + (local ? " (you)" : "")));
+        rows.appendChild(row);
+    }
+    list.replaceChildren(rows);
+}
+
+function member_conversations__configure_inbox()
+{
+    const panel = document.getElementById("conversation-actions");
+    panel.hidden = !member_conversations.inbox;
+    document.getElementById("conversation-start").hidden = true;
+    const files = document.getElementById("conversation-files");
+    if (typeof files.showPopover === "function")
+    {
+        if (files.matches(":popover-open"))
+        {
+            files.hidePopover();
+        }
+        files.hidden = !member_conversations.inbox;
+        document.getElementById("conversation-attach").hidden = files.hidden;
+    }
+    const resume = document.getElementById("conversation-resume-voice");
+    resume.hidden = member_conversations.inbox || !voice_channel_paused;
+    resume.onclick = function()
+    {
+        voice__set_channel_paused(false);
+        resume.hidden = true;
+    };
+    if (!member_conversations.inbox)
+    {
+        document.getElementById("conversation-voice-sheet").close();
+        if (g_is_chat_hidden && g_is_authenticated && !member_conversations.active)
+        {
+            UI.hide_chat_container();
+        }
+        for (const row of document.querySelectorAll("#member-list-body .member-conversation-filtered"))
+        {
+            row.classList.remove("member-conversation-filtered");
+        }
+        return;
+    }
+    if (panel.dataset.ready)
+    {
+        return;
+    }
+    panel.dataset.ready = "1";
+    document.getElementById("conversation-compose").onclick = function()
+    {
+        member_conversations__show_tab("people");
+        document.getElementById("member-conversations-search-input").focus();
+    };
+    document.getElementById("conversation-start").onclick = document.getElementById("conversation-compose").onclick;
+    files.onclick = function(event)
+    {
+        const button = event.target.closest("button[data-input]");
+        if (button && member_conversations.inbox)
+        {
+            const input = document.getElementById(button.dataset.input);
+            files.hidePopover();
+            if (input && !input.closest('.chat-file-uploads-off, [aria-disabled="true"]'))
+            {
+                input.click();
+            }
+        }
+    };
+    document.getElementById("conversation-groups").onclick = function()
+    {
+        member_conversations__show_tab("channels");
+    };
+    document.getElementById("conversation-server").onclick = UI.enter_server_settings_onclick;
+    member_conversations__bind_voice();
+}
+
+function member_conversations__update_search(reset = false)
+{
+    const input = document.getElementById("member-conversations-search-input");
+    if (reset)
+    {
+        input.value = "";
+        document.getElementById("member-list-container").scrollTop = 0;
+    }
+    input.placeholder = member_conversations.inbox ?
+        (document.body.dataset.conversationTab === "people" ? "Search contacts" : "Search chats") : "Search people and channels";
+    input.setAttribute("aria-label", input.placeholder);
+}
+
+function member_conversations__draft(context)
+{
+    if (context == null)
+    {
+        return "";
+    }
+    if (context.id === g_current_chat_context_id)
+    {
+        const input = document.getElementById("chat-input-container-text-input");
+        return input.value.trim() || (g_base64_picture_string_to_send ? "Picture" : g_pending_chat_file || chat_files_pending_reader ? "File" : "");
+    }
+    const draft = chat_drafts.get(context);
+    return draft?.text?.trim() || (draft?.picture ? "Picture" : draft?.file || draft?.reading ? "File" : "");
 }
 
 /**
@@ -343,19 +685,25 @@ function member_conversations__apply_tab_bar()
         bar = document.createElement("nav");
         bar.id = "member-conversations-tabs";
         bar.setAttribute("aria-label", "Screens");
-        for (let [name, label] of screens)
-        {
-            let button = document.createElement("button");
-            button.type = "button";
-            button.dataset.tab = name;
-            button.textContent = label;
-            bar.appendChild(button);
-        }
         bar.addEventListener("click", member_conversations__tab_onclick);
         document.getElementById("body-container").appendChild(bar);
         document.getElementById("channel-list-container").addEventListener("click", member_conversations__tree_onclick, true);
     }
 
+    const labels = member_conversations.inbox ? [["chat", "Chats"], ["people", "Contacts"], ["me", "Settings"]] : screens;
+    if (bar.dataset.layout !== (member_conversations.inbox ? "inbox" : "tabs"))
+    {
+        bar.dataset.layout = member_conversations.inbox ? "inbox" : "tabs";
+        bar.replaceChildren();
+        for (const [name, label] of labels)
+        {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.dataset.tab = name;
+            button.textContent = label;
+            bar.appendChild(button);
+        }
+    }
     // show or hide
     bar.hidden = !member_conversations.is_tab_bar_shown;
     if (member_conversations.is_tab_bar_shown == false)
@@ -401,7 +749,8 @@ function member_conversations__mark_tab(name)
  */
 function member_conversations__set_action_labels(profile_is_shown)
 {
-    for (let [id, label] of [["choose-theme-button", "Appearance"], ["local-settings-button", "Settings"]])
+    const settings = member_conversations.inbox ? "Device settings" : "Settings";
+    for (let [id, label] of [["choose-theme-button", "Appearance"], ["local-settings-button", settings]])
     {
         let button = document.getElementById(id);
         if (button != null)
@@ -430,6 +779,16 @@ function member_conversations__show_tab(name)
     member_conversations__ask_join(null);
 
     // open the channel chat
+    if (member_conversations.inbox)
+    {
+        if (!g_is_chat_hidden)
+        {
+            UI.hide_chat_container();
+        }
+        member_conversations__update_search(true);
+        member_conversations__schedule_refresh();
+        return;
+    }
     if (name == "chat")
     {
         member_conversations__open_channel_chat(g_current_channel_id);
@@ -494,6 +853,11 @@ function member_conversations__tree_onclick(event)
     {
         if (event.target.closest(".single-channel-collapse-button") == null)
         {
+            if (member_conversations.inbox && Number(channel.dataset.channelId) === Number(g_current_channel_id))
+            {
+                member_conversations__open_channel_chat(g_current_channel_id);
+                return;
+            }
             member_conversations__ask_join(channel);
         }
         return;
@@ -546,7 +910,7 @@ function member_conversations__ask_join(channel)
     button = document.createElement("button");
     button.type = "button";
     button.className = "single-channel-join";
-    button.textContent = "Join";
+    button.textContent = member_conversations.inbox ? "Join channel" : "Join";
     channel.appendChild(button);
 }
 
@@ -632,7 +996,8 @@ function member_conversations__channel_people_text(channel_id, participants)
 function member_conversations__render_participants(container, channel_id, before)
 {
     let summary = container.querySelector(":scope > .member-conversation-participants");
-    if (!member_conversations.is_room_list_shown && !member_conversations.is_tab_bar_shown)
+    if ((member_conversations.inbox && container.classList.contains("member-list-channel")) ||
+        (!member_conversations.is_room_list_shown && !member_conversations.is_tab_bar_shown))
     {
         if (summary != null)
         {
@@ -975,6 +1340,7 @@ function member_conversations__mark_messages()
 {
     for (let message of document.querySelectorAll("#chat-context-container .single-chat-message:not([data-sender-key])"))
     {
+        member_conversations.activity.set(message, ++member_conversations.sequence);
         let time = message.querySelector(".single-chat-message-sender-time > p");
         let sender = message.querySelector(".single-chat-message-sender-username-container, .single-chat-message-sender-local-username-container");
         let previous = message.previousElementSibling;
@@ -1032,9 +1398,11 @@ function member_conversations__join_channel(channel_id)
     let name_element = document.querySelector('#channel-list-container .single-channel[data-channel-id="' + channel_id + '"] [data-channel-name-id]');
     if (name_element != null)
     {
-        UI.single_channel_doubleclick_join({ stopPropagation: function()
+        UI.single_channel_doubleclick_join(
         {
-        }, target: name_element });
+            stopPropagation: function() {},
+            target: name_element
+        });
     }
 }
 
@@ -1052,19 +1420,40 @@ function member_conversations__filter_people()
     let search = document.getElementById("member-conversations-search-input");
     let query = search.value.trim().toLocaleLowerCase();
     let matches = 0;
+    let has_private_chat = false;
+    let has_contacts = false;
     for (let row of document.querySelectorAll("#member-list-body > .member-list-client, #member-list-body > .member-list-channel"))
     {
         let name = row.querySelector(".connected-client-p, .connected-client-p-music-bot, .member-list-channel-name");
         let channel = row.querySelector(".member-list-client-channel");
         let searchable = (name != null ? name.textContent : "") + " " + (channel != null ? channel.textContent : "");
         let visible = searchable.toLocaleLowerCase().includes(query);
+        if (member_conversations.inbox)
+        {
+            const contacts = document.body.dataset.conversationTab === "people";
+            const group = row.classList.contains("member-list-channel");
+            const person = !group && !row.classList.contains("music-bot-client") && !row.classList.contains("connected-local-client");
+            const has_chat = row.classList.contains("has-conversation");
+            has_contacts ||= person;
+            has_private_chat ||= person && has_chat;
+            visible = visible && (contacts ? person : group || (person && has_chat));
+        }
         row.classList.toggle("member-conversation-filtered", !visible);
         if (visible && !row.classList.contains("connected-local-client"))
         {
             matches++;
         }
     }
-    document.getElementById("member-conversations-search-empty").hidden = matches !== 0 || query === "";
+    if (member_conversations.inbox)
+    {
+        document.getElementById("conversation-start").hidden = document.body.dataset.conversationTab !== "chat" ||
+            !!query || !has_contacts || has_private_chat || !g_server_policy.is_private_messaging_allowed;
+    }
+    const empty = document.getElementById("member-conversations-search-empty");
+    const contacts = member_conversations.inbox && document.body.dataset.conversationTab === "people";
+    empty.hidden = matches !== 0 || (query === "" && !contacts);
+    empty.textContent = contacts ? (query ? "No matching contacts" : "No other contacts yet") :
+        member_conversations.inbox ? "No matching chats" : "No matching people or channels";
 }
 
 /**
@@ -1079,9 +1468,19 @@ function member_conversations__show_selected_chat()
     {
         return;
     }
+    if (member_conversations.inbox)
+    {
+        member_conversations.show_home = false;
+        member_conversations__mark_tab("chat");
+        member_conversations__update_search(true);
+    }
     if (g_is_chat_hidden)
     {
         UI.hide_chat_container();
+    }
+    if (member_conversations.inbox && g_current_chat_context_id.startsWith("chat-context-pm-"))
+    {
+        chat__send_pending_seen_receipts(Number(g_current_chat_context_id.slice("chat-context-pm-".length)));
     }
     document.getElementById("member-conversations-search-input").blur();
     // focus the conversation without raising the phone keyboard until the user types

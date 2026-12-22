@@ -1,3 +1,5 @@
+// this file shares the HTTP parser and transport declarations between platforms
+
 #ifndef HTTPCLIENT_INTERNAL_H
 #define HTTPCLIENT_INTERNAL_H
 
@@ -24,7 +26,7 @@
 
 typedef struct http_buffer_t
 {
-    ubyte *data;
+    uint8 *data;
     uint64 size;
     uint64 capacity;
 } http_buffer_t;

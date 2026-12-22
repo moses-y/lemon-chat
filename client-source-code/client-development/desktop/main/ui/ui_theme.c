@@ -1,3 +1,5 @@
+// this file loads desktop themes and scales chat controls
+
 #include "ui/ui_theme.h"
 #include "ui/ui_fonts.h"
 #include "ui/ui_layout.h"
@@ -8,12 +10,11 @@
 #include "settings/settings.h"
 #include <stdlib.h>
 
-#define DESKTOP_THEME_BYTES 65536
+// local defines
+#define LOCAL_DEFINE__THEME_BYTES 65536
 
-static char g_theme_bytes[DESKTOP_THEME_BYTES];
-static int64 g_theme_length;
-static int64 g_theme_scale = 100;
-static const struct
+// local structs
+typedef struct desktop_theme_scale_rule_t
 {
     const char *selector;
     float font;
@@ -21,12 +22,19 @@ static const struct
     float height;
     float padding;
     float gap;
-} g_theme_scale_rules[] = { { "#conversation .chat-text", 13, 0, 0, 0, 0 }, { "#conversation .chat-sender", 12, 0, 0, 0, 0 }, { "#conversation button", 12, 0, 0, 0, 0 }, { "#conversation input", 13, 0, 0, 0, 0 }, { "#view-caption", 11, 0, 22, 3, 0 }, { ".chat-message", 0, 0, 0, 0, 3 }, { "#chat-history", 0, 0, 0, 0, 8 }, { "#composer", 0, 0, 80, 4, 4 }, { "#composer-actions", 0, 0, 24, 0, 0 }, { "#message-input", 0, 0, 32, 4, 0 }, { "#send-button", 0, 64, 24, 2, 0 }, { "#picture-button", 0, 64, 24, 2, 0 }, { "#file-button", 0, 64, 24, 2, 0 }, { ".conversation-tab", 0, 0, 24, 0, 0 }, { "#conversation-tabs", 0, 0, 24, 0, 0 }, { ".tab-label", 0, 0, 18, 1, 0 }, { ".tab-close", 10, 0, 18, 0, 0 }, { ".tab-scroll", 0, 0, 24, 0, 0 }, { "#chat-tabs", 0, 0, 30, 0, 0 }, { ".attachment-actions button", 0, 0, 24, 2, 0 } };
-static uint64 g_theme_scale_handles[sizeof(g_theme_scale_rules) / sizeof(g_theme_scale_rules[0])];
+} desktop_theme_scale_rule_t;
 
-// declarations
-static boole _ui_theme_internal__load(const char *name, const desktop_settings_t *settings);
+// static function declarations
 static void _ui_theme_internal__clear_node_styles(gui_node_t *node);
+static boole _ui_theme_internal__load(const char *name, const desktop_settings_t *settings);
+
+// file globals
+static char g_theme_bytes[LOCAL_DEFINE__THEME_BYTES];
+static int64 g_theme_length;
+static int64 g_theme_scale = 100;
+
+static const desktop_theme_scale_rule_t g_theme_scale_rules[] = { { "#conversation .chat-text", 13, 0, 0, 0, 0 }, { "#conversation .chat-sender", 12, 0, 0, 0, 0 }, { "#conversation button", 12, 0, 0, 0, 0 }, { "#conversation input", 13, 0, 0, 0, 0 }, { "#view-caption", 11, 0, 22, 3, 0 }, { ".chat-message", 0, 0, 0, 0, 3 }, { "#chat-history", 0, 0, 0, 0, 8 }, { "#composer", 0, 0, 80, 4, 4 }, { "#composer-actions", 0, 0, 24, 0, 0 }, { "#message-input", 0, 0, 32, 4, 0 }, { "#send-button", 0, 64, 24, 2, 0 }, { "#picture-button", 0, 64, 24, 2, 0 }, { "#file-button", 0, 64, 24, 2, 0 }, { ".conversation-tab", 0, 0, 24, 0, 0 }, { "#conversation-tabs", 0, 0, 24, 0, 0 }, { ".tab-label", 0, 0, 18, 1, 0 }, { ".tab-close", 10, 0, 18, 0, 0 }, { ".tab-scroll", 0, 0, 24, 0, 0 }, { "#chat-tabs", 0, 0, 30, 0, 0 }, { ".attachment-actions button", 0, 0, 24, 2, 0 } };
+static uint64 g_theme_scale_handles[sizeof(g_theme_scale_rules) / sizeof(g_theme_scale_rules[0])];
 
 /**
  * @brief updates the existing conversation rules in place, recreating handles only after a stylesheet reset
@@ -39,7 +47,9 @@ boole desktop_ui_theme__scale(int64 percent)
 {
     gui_style_t style = { 0 };
     int64 index = 0;
-    float scale = (float)percent / 100;
+    float scale = 0;
+
+    scale = (float)percent / 100;
 
     // refuse a wrong percent
     if (percent < 75 || percent > 150)
@@ -85,6 +95,93 @@ boole desktop_ui_theme__scale(int64 percent)
 }
 
 /**
+ * @brief registers native UI font aliases, falling back to bundled fonts on unavailable systems
+ *
+ * @return void
+ */
+void desktop_ui_theme__fonts(void)
+{
+    char path[1024] = { 0 };
+
+    // register the regular font
+    if (!desktop_system__font_path(path, sizeof(path), FALSE) || !font__register_from_file("Desktop", path))
+    {
+        font__register_from_file("Desktop", "fonts/SpaceGrotesk-Regular.ttf");
+    }
+
+    // register the bold font
+    clib__null_memory(path, sizeof(path));
+    if (!desktop_system__font_path(path, sizeof(path), TRUE) || !font__register_from_file("Desktop-Bold", path))
+    {
+        font__register_from_file("Desktop-Bold", "fonts/SpaceGrotesk-Bold.ttf");
+    }
+
+    // erase the path buffer
+    desktop_memory__erase(path, sizeof(path));
+
+    // register the neutral UI fallback first, so removing a theme font never selects a decorative face
+    desktop_ui_fonts__scan(TRUE);
+}
+
+/**
+ * @brief replaces stylesheet rules from the last valid theme without rereading files on each frame
+ *
+ * @return void
+ */
+void desktop_ui_theme__apply(void)
+{
+    // remove the old styles
+    scene__clear_styles();
+    _ui_theme_internal__clear_node_styles(scene__root());
+
+    // load the stored theme
+    if (g_theme_length)
+    {
+        parser_style__load_styles_from_memory(g_theme_bytes, g_theme_length, "desktop theme");
+        desktop_ui_theme__scale(g_theme_scale);
+    }
+}
+
+/**
+ * @brief selects a stylesheet without changing saved preferences
+ *
+ * @param const char* name -> bounded local CSS filename
+ *
+ * @return boole -> TRUE after a successful load
+ */
+boole desktop_ui_theme__load(const char *name)
+{
+    return _ui_theme_internal__load(name, NULL_POINTER);
+}
+
+/**
+ * @brief commits a validated theme only after the corresponding settings were saved
+ *
+ * @param const desktop_settings_t* settings -> candidate preferences
+ *
+ * @return boole -> TRUE when both theme parsing and the settings write succeeded
+ */
+boole desktop_ui_theme__save(const desktop_settings_t *settings)
+{
+    return settings && _ui_theme_internal__load(settings->theme, settings);
+}
+
+/**
+ * @brief clears application owned theme storage after the GUI has stopped using the rules
+ *
+ * @return void
+ */
+void desktop_ui_theme__shutdown(void)
+{
+    // reset the theme state
+    desktop_memory__erase(g_theme_bytes, sizeof(g_theme_bytes));
+    g_theme_length = 0;
+    g_theme_scale = 100;
+    desktop_ui_layout__theme(NULL_POINTER);
+    clib__null_memory(g_theme_scale_handles, sizeof(g_theme_scale_handles));
+}
+
+/**
  * @brief removes the old theme's cached colours, gradients and geometry while retaining widget contents and state
  *
  * @param gui_node_t* node -> style
@@ -110,53 +207,6 @@ static void _ui_theme_internal__clear_node_styles(gui_node_t *node)
 }
 
 /**
- * @brief registers native UI font aliases, falling back to bundled fonts on unavailable systems
- *
- * @return void
- */
-void desktop_ui_theme__fonts(void)
-{
-    char path[1024] = { 0 };
-
-    // register the regular font
-    if (!desktop_system__font_path(path, sizeof(path), FALSE) || !font__register_from_file("Desktop", path))
-    {
-        font__register_from_file("Desktop", "fonts/SpaceGrotesk-Regular.ttf");
-    }
-
-    // register the bold font
-    clib__null_memory(path, sizeof(path));
-    if (!desktop_system__font_path(path, sizeof(path), TRUE) || !font__register_from_file("Desktop-Bold", path))
-    {
-        font__register_from_file("Desktop-Bold", "fonts/SpaceGrotesk-Bold.ttf");
-    }
-
-    // erase the path buffer
-    desktop_memory__erase(path, sizeof(path));
-    // register the neutral UI fallback first, so removing a theme font never selects a decorative face
-    desktop_ui_fonts__scan(TRUE);
-}
-
-/**
- * @brief replaces stylesheet rules from the last valid theme without rereading files on each frame
- *
- * @return void
- */
-void desktop_ui_theme__apply(void)
-{
-    // remove the old styles
-    scene__clear_styles();
-    _ui_theme_internal__clear_node_styles(scene__root());
-
-    // load the stored theme
-    if (g_theme_length)
-    {
-        parser_style__load_styles_from_memory(g_theme_bytes, g_theme_length, "desktop theme");
-        desktop_ui_theme__scale(g_theme_scale);
-    }
-}
-
-/**
  * @brief loads a bounded local stylesheet, retaining the previous theme when reading or parsing fails
  *
  * @param const char* name -> CSS filename under assets/themes. Empty chooses classic.css
@@ -178,7 +228,7 @@ static boole _ui_theme_internal__load(const char *name, const desktop_settings_t
     }
 
     // read the theme file
-    bytes = desktop_attachment_file__read(path, DESKTOP_THEME_BYTES - 1, &length);
+    bytes = desktop_attachment_file__read(path, LOCAL_DEFINE__THEME_BYTES - 1, &length);
 
     // check the file bytes
     if (bytes && !clib__memchr(bytes, 0, length))
@@ -208,6 +258,7 @@ static boole _ui_theme_internal__load(const char *name, const desktop_settings_t
             clib__memcpy(g_theme_bytes, bytes, length);
             g_theme_length = (int64)length;
             desktop_ui_layout__theme(name);
+            DBG_DESKTOP_LOG("Desktop theme loaded.");
         }
         else
         {
@@ -225,43 +276,4 @@ static boole _ui_theme_internal__load(const char *name, const desktop_settings_t
     // erase the path buffer
     desktop_memory__erase(path, sizeof(path));
     return loaded;
-}
-
-/**
- * @brief selects a stylesheet without changing saved preferences
- *
- * @param const char* name -> bounded local CSS filename
- *
- * @return boole -> TRUE after a successful load
- */
-boole desktop_ui_theme__load(const char *name)
-{
-    return _ui_theme_internal__load(name, NULL);
-}
-
-/**
- * @brief commits a validated theme only after the corresponding settings were saved
- *
- * @param const desktop_settings_t* settings -> candidate preferences
- *
- * @return boole -> TRUE when both theme parsing and the settings write succeeded
- */
-boole desktop_ui_theme__save(const desktop_settings_t *settings)
-{
-    return settings && _ui_theme_internal__load(settings->theme, settings);
-}
-
-/**
- * @brief clears application owned theme storage after the GUI has stopped using the rules
- *
- * @return void
- */
-void desktop_ui_theme__shutdown(void)
-{
-    // reset the theme state
-    desktop_memory__erase(g_theme_bytes, sizeof(g_theme_bytes));
-    g_theme_length = 0;
-    g_theme_scale = 100;
-    desktop_ui_layout__theme(NULL);
-    clib__null_memory(g_theme_scale_handles, sizeof(g_theme_scale_handles));
 }

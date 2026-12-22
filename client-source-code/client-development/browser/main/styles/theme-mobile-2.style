@@ -181,7 +181,7 @@
 }
 
 /* A wide touch screen: two columns. With the chat switched off the tree takes the whole width. */
-@media (min-width: 768px)
+@media (min-width: 768px) and (min-height: 501px), (min-width: 933px)
 {
     :root:has(#layout-edit-button[style*="display: none"]) #communication-system-container[style*="display: block"]
     {
@@ -221,8 +221,8 @@
     }
 }
 
-/* A narrow touch screen: one column, and one of the two screens at a time. */
-@media (max-width: 767px)
+/* Share the bottom row between the microphone and the attachment controls. */
+@media (max-width: 767px), (max-width: 932px) and (max-height: 500px)
 {
     :root:has(#layout-edit-button[style*="display: none"]) #communication-system-container[style*="display: block"]
     {
@@ -244,7 +244,7 @@
     /* Place the chat and composer beside a narrow column of current channel members. */
     :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden))
     {
-        --mobile2-people-width: clamp(76px, calc(25vw / var(--ui-display-scale, 1)), 110px);
+        --mobile2-people-width: clamp(108px, calc(28vw / var(--ui-display-scale, 1)), 156px);
     }
 
     :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #communication-system-container[style*="display: block"]
@@ -281,12 +281,13 @@
         grid-area: 2 / 1 / 3 / 3;
     }
 
-    /* the list is as high as its rows; the place under it is kept for the hold-to-talk button */
     :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #channel-list-container
     {
-        max-height: calc(100% - 84px);
-        /* the rows start at the left edge of the column */
-        padding-left: 0;
+        box-sizing: border-box;
+        height: 100%;
+        max-height: 100%;
+        padding: 6px;
+        --tree-row-inset: 0px;
         overflow-x: hidden;
         overflow-y: auto;
         /* the list is moved with a finger; a scroll bar would take a part of the names */
@@ -303,14 +304,42 @@
     {
         display: flex !important;
         min-width: 0;
-        margin: 0;
-        padding: 3px 3px 3px 2px;
-        border-radius: 0;
+        align-items: center;
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 48px;
+        max-height: none !important;
+        column-gap: 0;
+        margin: 0 0 5px;
+        padding: 6px;
+        border-radius: 7px;
+        background-image: linear-gradient(180deg, #93baff20, #4260990e);
+        box-shadow: inset 0 1px #b7d4ff14, inset 0 -1px #08142780;
+    }
+
+    :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #channel-list-container > .connected-client:has(> .client-audio-state-microphone-active)
+    {
+        background-image: linear-gradient(180deg, #47d9b737, #266e7a24);
     }
 
     :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #channel-list-container > .connected-client > .client-audio-state
     {
-        margin-right: 4px;
+        margin: 0 6px 0 0;
+        align-self: center;
+    }
+
+    /* Leave the full name width in the narrow people list. */
+    :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #channel-list-container > .connected-client:has(> .connected-client-p-received-messages-number:not([hidden]))
+    {
+        max-height: none !important;
+        padding-bottom: 22px;
+    }
+
+    :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #channel-list-container > .connected-client > .connected-client-p-received-messages-number
+    {
+        position: absolute;
+        inset: auto auto 3px 32px;
+        margin: 0;
     }
 
     /* The channel tree is flat. Hide channel rows and users separated from the local user by a channel row. */
@@ -327,9 +356,7 @@
         display: none !important;
     }
 
-    /* the name of the song a person plays: a second line under the person's name, starting where the name
-       starts (22px: the 18px circle and its 4px distance). layout.style shortens it to the note picture
-       when the line is 60px wide or less */
+    /* Align song titles with names. */
     :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #channel-list-container > .connected-client:has(> .marquee-music-playing-container[style*="inline-block"])
     {
         flex-wrap: wrap;
@@ -337,26 +364,33 @@
 
     :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #channel-list-container > .connected-client > .marquee-music-playing-container[style*="inline-block"]
     {
-        flex: 0 0 calc(100% - 22px);
-        max-width: calc(100% - 22px);
-        margin-left: 22px;
+        flex: 0 0 calc(100% - 26px);
+        max-width: calc(100% - 26px);
+        margin-left: 26px;
         font-size: 11px;
     }
 
-    /* A name takes up to two lines; a longer name ends with three dots. The user's own name is a text
-       field, which has one line. */
+    /* Wrap names without moving the audio indicator. */
     :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #channel-list-container > .connected-client > :is(.connected-client-p, #connected-local-client-input)
     {
         flex: 1 1 0;
         width: 0;
         min-width: 0;
         overflow: hidden;
-        font-size: 13px;
-        line-height: 17px;
+        padding: 0;
+        margin: 0;
+        font: 600 16px/20px var(--set-font);
+        color: var(--tmx-text) !important;
+        text-align: left;
         text-overflow: ellipsis;
     }
 
     :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #channel-list-container > .connected-client > .connected-client-p
+    {
+        display: block;
+    }
+
+    :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #channel-list-container > .connected-client .client-name-text
     {
         display: -webkit-box;
         -webkit-box-orient: vertical;
@@ -384,12 +418,29 @@
         flex: 0 0 auto;
     }
 
-    /* the hold-to-talk button stands under the people of the channel, in the middle of their column and above the message box; the log button would lie on the box */
+    /* Keep the microphone inside the composer. */
     :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #microphone-push-to-talk-button-touch-device
     {
         right: auto;
-        bottom: 128px;
-        left: calc((var(--mobile2-people-width) - 58px) / 2);
+        bottom: 16px;
+        left: 18px;
+        width: 44px;
+        height: 44px;
+        border-radius: 12px;
+        background-size: 23px;
+        box-shadow: inset 0 1px #ffffff18;
+    }
+
+    :root:has(#layout-edit-button[style*="display: none"]) #space-devider4 #chat-input-file-input-container
+    {
+        height: 100px;
+        padding-bottom: 50px;
+    }
+
+    :root:has(#layout-edit-button[style*="display: none"]) #space-devider4 .chat-controls-container
+    {
+        bottom: 23px;
+        right: 22px;
     }
 
     :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #show-hide-log-button
@@ -435,7 +486,8 @@
 .single-channel
 {
     min-height: 32px;
-    margin: 1px 8px;
+    margin: 1px 8px 1px 2px;
+    padding-left: 6px;
     padding-top: 2px;
     padding-bottom: 2px;
     border-radius: 8px;
@@ -529,11 +581,9 @@
     line-height: 30px;
 }
 
-/* The rows of people stand 10px further to the left than in Termix (16px there): the picture of a person
-   starts close to the first letter of the name of its channel. */
 :is(#channel-list-container, #idle-clients-container) > .connected-client
 {
-    margin-left: 6px;
+    margin-left: 16px;
 }
 
 /* Match the channel collapse button to the name size and enlarge its touch target. */

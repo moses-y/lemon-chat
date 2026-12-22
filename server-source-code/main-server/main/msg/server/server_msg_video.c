@@ -1,6 +1,7 @@
-#include "../../util.h"
-// this file tells clients about video streams, viewing requests and requests for a complete video frame
+// this file sends stream offers, viewer updates, playback reports and keyframe requests
 
+#include "../../util.h"
+#include "../../clib/clib.h"
 #include "server_msg.h"
 #include "../../base.h"
 #include "../../../third-party/rxi-log/log.h"
@@ -11,7 +12,7 @@
  * @param uint64 channel_id -> the channel
  * @param boole is_active -> TRUE for a start, FALSE for an end
  * @param uint64 streamer_client_id -> the streamer (still valid on an end, its fields are already cleared then)
- * @param cstring reason -> "started", "stopped", "streamer_left", "channel_disabled", "disabled", ...
+ * @param cstring reason -> reason code for starting or ending the stream
  *
  * @return void
  */
@@ -53,11 +54,10 @@ void server_msg__video__send_state_to_clients_in_same_channel(uint64 channel_id,
 }
 
 /**
- * @brief hands one member the stream's offer: it may now press connect. sent to everybody present
- *        at the start and to a later joiner the streamer allowed
+ * @brief sends stream details to a member who may start watching
  *
  * @param client_t* receiver -> the member
- * @param client_t* streamer -> the streamer, whose announced source / codec / size are sent with it so the receiver can probe its decoder first, with whether sound is included and the ids of the members watching right now
+ * @param client_t* streamer -> streamer whose source, codec, frame size, audio flag and viewer list are sent
  *
  * @return void
  */
@@ -77,6 +77,7 @@ void server_msg__video__send_offer_to_single_client(client_t *receiver, client_t
 
     // add the stream details
     cJSON_AddNumberToObject(message, "streamer_client_id", (double)streamer->client_id);
+    cJSON_AddNumberToObject(message, "viewer_id", (double)receiver->video_viewer_id);
     cJSON_AddStringToObject(message, "source", streamer->video_stream_source);
     cJSON_AddStringToObject(message, "codec", streamer->video_stream_codec);
     cJSON_AddNumberToObject(message, "width", (double)streamer->video_stream_width);
@@ -84,8 +85,7 @@ void server_msg__video__send_offer_to_single_client(client_t *receiver, client_t
     cJSON_AddNumberToObject(message, "fps", (double)streamer->video_stream_fps);
     cJSON_AddBoolToObject(message, "is_sound_included", streamer->is_video_stream_sound_included);
 
-    // who watches right now, so the receiver can mark those rows at once; every later change reaches
-    // it as a video_stream_viewer_state message, which an allowed member receives from here on
+    // send the current viewer list before reporting individual changes
     watching_client_ids = cJSON_AddArrayToObject(message, "watching_client_ids");
     for (i = 0; i < g_server_settings.max_client_count; i++)
     {
@@ -122,6 +122,7 @@ void server_msg__video__send_viewer_request_to_single_client(client_t *receiver,
 
     // add id and username
     cJSON_AddNumberToObject(message, "client_id", (double)newcomer->client_id);
+    cJSON_AddNumberToObject(message, "viewer_id", (double)newcomer->video_viewer_id);
     cJSON_AddStringToObject(message, "username", newcomer->username);
 
     // send to the streamer
@@ -131,15 +132,17 @@ void server_msg__video__send_viewer_request_to_single_client(client_t *receiver,
 
 /**
  * @brief reports a viewer joining or leaving to the streamer or an authorized member
- *        the caller limits recipients so other members cannot learn who is watching
  *
  * @param client_t* receiver -> the streamer, or a member the streamer allowed
- * @param uint64 viewer_client_id -> the viewer
+ * @param uint64 viewer_client_id -> client slot of the viewer
+ * @param uint64 viewer_id -> viewing permission associated with the change
  * @param boole is_watching -> TRUE when it connected, FALSE when it dropped out
+ *
+ * @attention the caller must check that the receiver may see the viewer list
  *
  * @return void
  */
-void server_msg__video__send_viewer_state_to_single_client(client_t *receiver, uint64 viewer_client_id, boole is_watching)
+void server_msg__video__send_viewer_state_to_single_client(client_t *receiver, uint64 viewer_client_id, uint64 viewer_id, boole is_watching)
 {
     cJSON *root = NULL_POINTER;
     cJSON *message = NULL_POINTER;
@@ -152,11 +155,59 @@ void server_msg__video__send_viewer_state_to_single_client(client_t *receiver, u
 
     // add viewer and state
     cJSON_AddNumberToObject(message, "client_id", (double)viewer_client_id);
+    cJSON_AddNumberToObject(message, "viewer_id", (double)viewer_id);
     cJSON_AddBoolToObject(message, "is_watching", is_watching);
 
     // send to the receiver
     server_msg__delivery__send_json_to_client(receiver, root);
     cJSON_Delete(root);
+}
+
+/**
+ * @brief queues one viewer's playback report without waiting for a busy streamer
+ *
+ * @param client_t* streamer -> current owner of the stream
+ * @param const client_t* viewer -> authenticated viewer who reported the measurements
+ * @param int64 fps -> frames displayed per second
+ * @param int64 rendered_frames -> displayed frames in this sample or a negative value if omitted
+ * @param int64 dropped_frames -> frames dropped during this sample
+ * @param int64 stall_ms -> milliseconds since the last frame was displayed
+ * @param int64 bytes_per_second -> received video bytes per second
+ *
+ * @attention the caller holds the clients and channels read locks
+ *
+ * @return void
+ */
+void server_msg__video__send_viewer_feedback_to_single_client(client_t *streamer, const client_t *viewer, int64 fps, int64 rendered_frames, int64 dropped_frames, int64 stall_ms, int64 bytes_per_second)
+{
+    char text[256] = { 0 };
+    char rendered_field[48] = { 0 };
+    int64 length = 0;
+
+    // omit unavailable frame counts
+    if (rendered_frames >= 0)
+    {
+        length = clib__string_format(rendered_field, sizeof(rendered_field), "\"rendered_frames\":%lld,", rendered_frames);
+        if (length <= 0 || length >= (int64)sizeof(rendered_field))
+        {
+            DBG_VIDEO_CHANNEL log_info("Could not format the displayed frame count");
+            return;
+        }
+    }
+
+    // include only the server IDs and validated measurements
+    length = clib__string_format(text, sizeof(text),
+                                 "{\"message\":{\"type\":\"video_stream_viewer_feedback\",\"client_id\":%llu,\"viewer_id\":%llu,"
+                                 "\"fps\":%lld,%s\"dropped_frames\":%lld,\"stall_ms\":%lld,\"bytes_per_second\":%lld}}",
+                                 viewer->client_id, viewer->video_viewer_id, fps, rendered_field, dropped_frames, stall_ms, bytes_per_second);
+    if (length <= 0 || length >= (int64)sizeof(text))
+    {
+        DBG_VIDEO_CHANNEL log_info("Could not format the playback report");
+        return;
+    }
+
+    // drop late samples instead of retrying them
+    server_msg__delivery__queue_text(streamer->p_ws_connection, &streamer->session_keys, streamer->password_keys, text, TRUE, FALSE);
 }
 
 /**
@@ -183,8 +234,7 @@ void server_msg__video__send_keyframe_request_to_single_client(client_t *receive
 }
 
 /**
- * @brief tells a client why its stream request was refused ("disabled", "channel_disabled", "busy",
- *        "not_allowed", "no_stream", "revoked")
+ * @brief tells the requesting client why the stream request was refused
  *
  * @param client_t* receiver -> the client that asked
  * @param cstring reason -> the short reason code sent to the clients

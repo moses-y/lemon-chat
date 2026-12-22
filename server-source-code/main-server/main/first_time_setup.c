@@ -1,11 +1,9 @@
+// this file asks the server owner for the initial settings
+
 #include "definitions.h"
 #include "crypto/ciphers.h"
 #include "util.h"
 #include "crypto/crypto_metadata.h"
-
-// this file asks the server owner how to host and configure Lemon Chat
-// it saves the answers when no valid server_settings.json exists yet
-
 #include "clib/clib.h"
 #include "../third-party/dave-g-json/cJSON.h"
 #include "base.h"
@@ -19,23 +17,23 @@
 
 #ifdef WIN32
 #define WIN32_LEAN_AND_MEAN
+#include <io.h>
 #include <windows.h> // GetFullPathNameA, CreateProcessA (starting the tunnel setup)
 #endif
 
 #ifndef WIN32
 #include <unistd.h> // fork, execlp, access, _exit, R_OK
 #include <dirent.h> // opendir / readdir (Let's Encrypt cert detection)
+#include <errno.h>
 #include <sys/wait.h> // waitpid (certbot, tunnel setup)
 #include <termios.h> // tcgetattr / tcsetattr (hiding the admin password while it is typed)
 #endif
 
-// the tunnel setup of tools/selfhosting-tools/wireguard, as a path from the working directory (the repository's buildresult)
-#ifdef WIN32
-static const char *g_tunnel_setup_script_path = "..\\tools\\selfhosting-tools\\wireguard\\run_setup.bat";
-#else
-static const char *g_tunnel_setup_script_path = "../tools/selfhosting-tools/wireguard/setup.sh";
+#ifndef LEMON_PACKAGE_TARGET
+#define LEMON_PACKAGE_TARGET "unpackaged"
 #endif
 
+// local structs
 typedef enum
 {
     HOSTING_DIRECT = 1,
@@ -46,29 +44,397 @@ typedef enum
     HOSTING_OTHER_PROXY
 } first_time_setup_hosting_t;
 
-static const char *g_hosting_names[] = { "Direct hosting", "Tailscale Funnel", "Cloudflare Tunnel", "ngrok", "WireGuard through a VPS", "Another HTTPS/WSS proxy" };
-
-// declarations
-static cstring _first_time_setup_internal__get_hosting_requirement(first_time_setup_hosting_t hosting);
-#ifdef WIN32
-static boole _first_time_setup_internal__has_wireguard(void);
-#endif
-static first_time_setup_hosting_t _first_time_setup_internal__ask_hosting(void);
-static int64 _first_time_setup_internal__ask_port(const char *question, int64 default_port);
-static void _first_time_setup_internal__prompt_network_settings(first_time_setup_hosting_t hosting);
-static boole _first_time_setup_internal__prompt_media_settings(first_time_setup_hosting_t hosting);
+// static function declarations
 static boole _first_time_setup_internal__ask_yes_no(const char *question, boole default_answer);
 static boole _first_time_setup_internal__ask_yes_no_with_note(const char *question, const char *note, boole default_answer);
+static boole _first_time_setup_internal__read_password(const char *prompt, char *out, uint64 capacity_bytes);
 static boole _first_time_setup_internal__ask_admin_password(char *out_plaintext, uint64 out_capacity);
-static boole _first_time_setup_internal__theme_attribute(const char *tag, const char *end, const char *name, char *out, uint64 capacity);
+static int64 _first_time_setup_internal__file_size(FILE *file);
+static boole _first_time_setup_internal__theme_attribute(char *tag, char *end, const char *name, char *out, uint64 capacity);
 static uint64 _first_time_setup_internal__scan_client_themes(const char *client_html_path, char out_themes[][32], uint64 max_themes, boole mobile_only);
 static void _first_time_setup_internal__ask_theme(const char *path, boole mobile, char out_theme[32]);
 static void _first_time_setup_internal__ask_certificate_paths(void);
 static void _first_time_setup_internal__prompt_stunnel_setup(first_time_setup_hosting_t hosting);
+#ifdef WIN32
+static boole _first_time_setup_internal__has_wireguard(void);
+#endif
+static cstring _first_time_setup_internal__get_hosting_requirement(first_time_setup_hosting_t hosting);
+static first_time_setup_hosting_t _first_time_setup_internal__ask_hosting(void);
+static int64 _first_time_setup_internal__ask_port(const char *question, int64 default_port);
+static void _first_time_setup_internal__prompt_network_settings(first_time_setup_hosting_t hosting);
+static boole _first_time_setup_internal__prompt_media_settings(first_time_setup_hosting_t hosting);
+static crypto_key_type_t _first_time_setup_internal__cipher(void);
 static boole _first_time_setup_internal__is_tunnel_setup_available(void);
 static void _first_time_setup_internal__run_tunnel_setup(void);
 static void _first_time_setup_internal__reload_tunnel_settings(void);
 static void _first_time_setup_internal__ask_wireguard_details(char *input, uint64 input_size);
+
+// file globals
+#ifdef WIN32
+static const char *g_tunnel_setup_script_path = "..\\..\\..\\tools\\selfhosting-tools\\wireguard\\run_setup.bat";
+#else
+static const char *g_tunnel_setup_script_path = "../../../tools/selfhosting-tools/wireguard/setup.sh";
+#endif
+
+static const char *g_hosting_names[] = { "Direct hosting", "Tailscale Funnel", "Cloudflare Tunnel", "ngrok", "WireGuard through a VPS", "Another HTTPS/WSS proxy" };
+
+/**
+ * @brief asks for hosting, access and chat settings, then saves the answers
+ *
+ * @param char[][256] plaintext_keys -> storage for up to 100 connection passwords
+ *
+ * @return void
+ */
+void first_time_setup__run(char plaintext_keys[][256])
+{
+    crypto_key_type_t cipher = 0;
+    char input[256] = { 0 };
+    char *end = NULL_POINTER;
+    uint64 i = 0;
+    int64 slots = 0;
+    int64 requested_key_count = 0;
+    char password_prompt[64] = { 0 };
+    boole is_tunnel_setup_requested = FALSE;
+    first_time_setup_hosting_t hosting = HOSTING_DIRECT;
+    boole answered_yes = FALSE;
+
+    // print the introduction
+    printf("\n%s %s\n", g_mark_info, "First-time setup. Answers will be saved to server_settings.json.");
+    printf("%s %s\n", "   ", "Press Enter to use the default: (Y/n) means yes; (y/N) means no.");
+
+    // ask about permission system
+    g_server_settings.is_permission_system_enabled = _first_time_setup_internal__ask_yes_no_with_note("Enable server groups, icons and group permissions?",
+                                                                                                      "    Choose no for a simple chat. The admin password still works.\n"
+                                                                                                      "    To change this later, edit server_settings.json and restart the server.\n",
+                                                                                                      TRUE);
+
+    // ask hosting and network
+    printf("\n%s %s\n\n", g_mark_info, "1/4  Hosting and network connections.");
+    hosting = _first_time_setup_internal__ask_hosting();
+    _first_time_setup_internal__prompt_network_settings(hosting);
+
+    // print the part title
+    printf("\n%s %s\n\n", g_mark_info, "2/4  Passwords and server limits.");
+
+    // ask about connection passwords
+    answered_yes = _first_time_setup_internal__ask_yes_no_with_note("Require connection passwords to join this server?", "    Clients need all configured passwords, entered in the same order.\n", FALSE);
+    if (answered_yes == TRUE)
+    {
+        // read the password count
+        clib__null_memory(input, sizeof(input));
+        printf("%s %s", g_mark_ask, "Number of connection passwords required (1-100): ");
+        if (fgets(input, sizeof(input), stdin) == NULL_POINTER)
+        {
+            fprintf(stderr, "Setup stopped before the connection password count was entered.\n");
+            exit(EXIT_FAILURE);
+        }
+        clib__string_trim_newline(input, sizeof(input));
+
+        // clamp the key count
+        requested_key_count = clib__atoi(input);
+        if (requested_key_count < 1)
+        {
+            requested_key_count = 1;
+        }
+        if (requested_key_count > 100)
+        {
+            requested_key_count = 100;
+        }
+        g_server_settings.keys_count = requested_key_count;
+
+        // read every password
+        for (i = 0; i < g_server_settings.keys_count; i++)
+        {
+            // read one password
+            snprintf(password_prompt, sizeof(password_prompt), "Connection password %llu: ", (unsigned long long)(i + 1));
+            if (!_first_time_setup_internal__read_password(password_prompt, plaintext_keys[i], sizeof(plaintext_keys[i])))
+            {
+                clib__null_memory(plaintext_keys, (i + 1) * sizeof(plaintext_keys[0]));
+                fprintf(stderr, "Setup stopped before all connection passwords were entered.\n");
+                exit(EXIT_FAILURE);
+            }
+
+            // derive the connection key
+            cipher = _first_time_setup_internal__cipher();
+            if (!crypto_metadata__key_from_password(&g_server_settings.keys[i], cipher, plaintext_keys[i]))
+            {
+                clib__null_memory(plaintext_keys, (i + 1) * sizeof(plaintext_keys[0]));
+                fprintf(stderr, "Failed to derive a configured encryption key.\n");
+                exit(EXIT_FAILURE);
+            }
+        }
+
+        // print the confirmation
+        if (g_server_settings.keys_count == 1)
+        {
+            printf("%s %s\n", g_mark_ok, "Connection password: set.");
+        }
+        else
+        {
+            printf("%s %llu %s\n", g_mark_ok, g_server_settings.keys_count, "connection passwords set; clients need all of them.");
+        }
+    }
+    else
+    {
+        g_server_settings.keys_count = 0;
+        printf("%s %s\n", g_mark_info, "No connection password is required. Connections still use encryption.");
+    }
+
+    // clear the input buffer
+    clib__null_memory(input, sizeof(input));
+
+    // ask about cipher layer
+    printf("%s Session encryption applies even when no connection passwords are configured.\n", g_mark_info);
+    g_server_settings.is_random_cipher_layer_enabled = _first_time_setup_internal__ask_yes_no_with_note("Add one random cipher layer (the troll key option)?",
+                                                                                                        "    Each connection tries the supported ciphers against a cryptographic proof.\n"
+                                                                                                        "    Extra exchanges and layers cost CPU; they do not multiply the security rating.\n",
+                                                                                                        FALSE);
+
+    /* This setting is read only at startup, before any client storage exists. */
+    g_server_settings.max_client_count = DEFAULT_SERVER_SLOTS;
+    g_server_settings.max_channel_count = DEFAULT_CHANNEL_COUNT;
+    g_server_settings.channel_count_limit = DEFAULT_CHANNEL_COUNT;
+
+    // read the client limit
+    for (;;)
+    {
+        // read the answer
+        printf("%s Maximum connected clients (1-%d) [%d]: ", g_mark_ask, MAX_SERVER_SLOTS, DEFAULT_SERVER_SLOTS);
+        clib__null_memory(input, sizeof(input));
+        if (fgets(input, sizeof(input), stdin) == NULL_POINTER)
+        {
+            break;
+        }
+        clib__string_trim_newline(input, sizeof(input));
+
+        // keep default when empty
+        if (input[0] == 0)
+        {
+            break;
+        }
+
+        // check the number
+        slots = clib__strtoll(input, &end, 10);
+        if (end != input && *end == 0 && slots >= 1 && slots <= MAX_SERVER_SLOTS)
+        {
+            g_server_settings.max_client_count = (uint64)slots;
+            break;
+        }
+
+        // report wrong answer
+        printf("%s Enter a whole number from 1 to %d.\n", g_mark_warn, MAX_SERVER_SLOTS);
+    }
+
+    // read the channel limit
+    printf("%s %s\n", g_mark_info, "The channel limit includes root, permanent channels and temporary channels.");
+    for (;;)
+    {
+        // read the answer
+        printf("%s Maximum channels [%d]: ", g_mark_ask, DEFAULT_CHANNEL_COUNT);
+        clib__null_memory(input, sizeof(input));
+        if (fgets(input, sizeof(input), stdin) == NULL_POINTER)
+        {
+            break;
+        }
+        clib__string_trim_newline(input, sizeof(input));
+
+        // keep default when empty
+        if (input[0] == 0)
+        {
+            break;
+        }
+
+        // check the number
+        slots = clib__strtoll(input, &end, 10);
+        if (end != input && *end == 0 && slots >= 1 && slots <= MAX_CHANNEL_COUNT)
+        {
+            g_server_settings.channel_count_limit = (uint64)slots;
+            g_server_settings.max_channel_count = (uint64)slots;
+            break;
+        }
+
+        // report wrong answer
+        printf("%s Enter a whole number from 1 to %d.\n", g_mark_warn, MAX_CHANNEL_COUNT);
+    }
+
+    // set the admin password
+    if (_first_time_setup_internal__ask_admin_password(input, sizeof(input)) == FALSE)
+    {
+        clib__null_memory(plaintext_keys, g_server_settings.keys_count * sizeof(plaintext_keys[0]));
+        fprintf(stderr, "Setup stopped before the admin password was confirmed.\n");
+        exit(EXIT_FAILURE);
+    }
+    util__hash_password_to_base64(input, &g_server_settings.admin_password[0], ADMIN_PASSWORD_MAX_LENGTH);
+    g_server_settings.is_admin_password_initial = TRUE;
+
+    // clear the password
+    clib__null_memory(input, sizeof(input));
+
+    // print the part title
+    printf("\n%s %s\n\n", g_mark_info, "3/4  Audio, video and server behaviour.");
+
+    // ask the media settings
+    is_tunnel_setup_requested = _first_time_setup_internal__prompt_media_settings(hosting);
+
+    // ask about crash restart
+    RUNTIME_NON_WINDOWS
+    {
+        answered_yes = _first_time_setup_internal__ask_yes_no_with_note("Let start_server.sh restart the server after a crash?", "    Applies the next time you launch through start_server.sh.\n", FALSE);
+        if (answered_yes == TRUE)
+        {
+            g_server_settings.is_restart_on_crash_enabled = TRUE;
+            printf("%s %s\n", g_mark_ok, "Automatic restart through start_server.sh: enabled.");
+        }
+    }
+
+    // print the part title
+    printf("\n%s %s\n\n", g_mark_info, "4/4  Client profiles and chat features.");
+
+    // ask about saved identities
+    g_server_settings.is_identity_storage_enabled = _first_time_setup_internal__ask_yes_no_with_note("Save client identities on the server?", g_server_settings.is_permission_system_enabled == TRUE ? "    Saves assigned groups and profiles for clients returning with the same identity.\n" : "    Saves profiles and enables an optional saved-user list for password admins.\n", TRUE);
+    g_server_settings.is_stored_client_list_allowed = FALSE;
+    g_server_settings.is_last_seen_enabled = FALSE;
+    g_server_settings.is_offline_messaging_allowed = FALSE;
+    if (g_server_settings.is_identity_storage_enabled == FALSE)
+    {
+        printf("%s %s\n", g_mark_off, "identities: off");
+        printf("%s %s\n", "   ", "The saved user list, last seen times and offline messages require saved identities. These options will be skipped.");
+    }
+
+    // ask about idle clients
+    answered_yes = _first_time_setup_internal__ask_yes_no_with_note("Allow idle clients?", "    Useful for the Android app to wait for incoming calls in the background.\n", TRUE);
+    if (answered_yes == FALSE)
+    {
+        g_server_settings.is_idle_mode_allowed = FALSE;
+        printf("%s %s\n", g_mark_off, "idle clients: off");
+    }
+
+    // ask about country flags
+    answered_yes = _first_time_setup_internal__ask_yes_no("Show country flags next to clients?", FALSE);
+    if (answered_yes == TRUE)
+    {
+        g_server_settings.is_display_country_flags_active = TRUE;
+        printf("%s %s\n", g_mark_ok, "country flags: on");
+    }
+
+    // ask about avatar uploads
+    answered_yes = _first_time_setup_internal__ask_yes_no("Allow users to upload avatar images?", FALSE);
+    if (answered_yes == TRUE)
+    {
+        g_server_settings.is_avatar_upload_allowed = TRUE;
+        printf("%s %s\n", g_mark_ok, "avatars: on");
+
+        printf("%s %s%lld%s\n", g_mark_ok, "max avatar size: ", (int64)(g_server_settings.avatar_max_size_bytes / 1024), " KB");
+        printf("%s %s\n", g_mark_info, "You can change this limit in the server settings tab.");
+    }
+    clib__null_memory(input, sizeof(input));
+
+    // ask about saved users
+    if (g_server_settings.is_identity_storage_enabled == TRUE)
+    {
+        g_server_settings.is_stored_client_list_allowed = _first_time_setup_internal__ask_yes_no(g_server_settings.is_permission_system_enabled == TRUE ? "Show saved users, including offline users, to clients with permission?" : "Show saved users, including offline users, to password admins?", FALSE);
+        if (g_server_settings.is_stored_client_list_allowed == TRUE)
+        {
+            // ask about last seen
+            g_server_settings.is_last_seen_enabled = _first_time_setup_internal__ask_yes_no("Show when saved users were last online?", FALSE);
+
+            // ask about offline messages
+            g_server_settings.is_offline_messaging_allowed = _first_time_setup_internal__ask_yes_no_with_note(g_server_settings.is_permission_system_enabled == TRUE ? "Allow offline messages for users whose groups have permission?" : "Allow offline messages between password admins?",
+                                                                                                              "    The server saves public keys so users can encrypt messages for offline recipients.\n"
+                                                                                                              "    Encrypted messages wait in RAM until the recipient reconnects.\n"
+                                                                                                              "    Pending messages are lost when the server stops.\n",
+                                                                                                              FALSE);
+        }
+        else
+        {
+            printf("%s %s\n", g_mark_info, "Last seen times and offline messages require the saved-user list. These options will be skipped.");
+        }
+    }
+
+    // ask about typing indicator
+    answered_yes = _first_time_setup_internal__ask_yes_no_with_note("Show when a user is typing a chat message?", "    Shows a typing indicator. The unfinished message is not sent.\n", FALSE);
+    if (answered_yes == TRUE)
+    {
+        g_server_settings.is_typing_indicator_allowed = TRUE;
+        printf("%s %s\n", g_mark_ok, "typing indicator: on");
+    }
+
+    // ask about file uploads
+    answered_yes = _first_time_setup_internal__ask_yes_no_with_note("Allow users to send files in chat?",
+                                                                    "    Controls file attachments, such as documents and archives. Pictures have a separate setting.\n"
+                                                                    "    Files are encrypted by the clients and relayed through server RAM, without being saved to disk.\n",
+                                                                    FALSE);
+    if (answered_yes == TRUE)
+    {
+        g_server_settings.is_file_upload_allowed = TRUE;
+        printf("%s %s\n", g_mark_ok, "file uploads: on");
+
+        printf("%s %s%lld%s\n", g_mark_ok, "max file size: ", (int64)(g_server_settings.file_upload_max_size_bytes / (1024 * 1024)), " MB");
+        printf("%s %s\n", g_mark_info, "You can change this limit in the server settings tab.");
+    }
+    clib__null_memory(input, sizeof(input));
+
+    // reload the setup answers
+    printf("\n%s %s\n", g_mark_info, "Setup summary:");
+    printf("      %s%s\n", "hosting .............. ", g_hosting_names[hosting - 1]);
+    printf("      %s%lld\n", "websocket port ....... ", g_server_settings.websocket_port);
+    if (g_server_settings.is_external_wss_enabled == TRUE)
+    {
+        printf("      %s%lld%s\n", "public wss port ...... ", g_server_settings.wss_port, " (provided by another program)");
+    }
+    printf("      %s%s\n", "connect password ..... ", (g_server_settings.keys_count > 0) ? "set" : "none");
+    printf("      %s%llu\n", "maximum channels ..... ", (uint64)g_server_settings.channel_count_limit);
+    printf("      %s%s\n", "music bot audio ...... ", (g_server_settings.is_music_bot_audio_active == TRUE) ? "on" : "off");
+    printf("      %s%s\n", "video streaming ...... ", (g_server_settings.is_video_streaming_active == TRUE) ? "on" : "off");
+    printf("      %s%s\n", "voice chat ........... ", (g_server_settings.is_voice_chat_active == TRUE) ? "on" : "off");
+    printf("      %s%s\n", "audio connections .... ", audio_channel__policy_value());
+    printf("      %s%s\n", "same-IP clients ...... ", (g_server_settings.is_same_ip_address_allowed == TRUE) ? "allowed" : "blocked");
+    printf("      %s%lld%s%s\n", "min rsa key size ..... ", g_server_settings.minimum_rsa_key_bits, " bits", (g_server_settings.is_minimum_rsa_key_bits_announced == TRUE) ? " (announced to clients)" : " (not announced)");
+    RUNTIME_NON_WINDOWS printf("      %s%s\n", "auto-restart ......... ", (g_server_settings.is_restart_on_crash_enabled == TRUE) ? "on" : "off");
+    printf("      %s%s\n", "identities ........... ", (g_server_settings.is_identity_storage_enabled == TRUE) ? "on" : "off");
+    printf("      %s%s\n", "idle clients ......... ", (g_server_settings.is_idle_mode_allowed == TRUE) ? "on" : "off");
+    printf("      %s%s\n", "country flags ........ ", (g_server_settings.is_display_country_flags_active == TRUE) ? "on" : "off");
+    printf("      %s%s\n", "avatars .............. ", (g_server_settings.is_avatar_upload_allowed == TRUE) ? "on" : "off");
+    printf("      %s%s\n", "people list .......... ", (g_server_settings.is_stored_client_list_allowed == TRUE) ? "on" : "off");
+    printf("      %s%s\n", "last seen ............ ", (g_server_settings.is_last_seen_enabled == TRUE) ? "on" : "off");
+    printf("      %s%s\n", "offline messages ..... ", (g_server_settings.is_offline_messaging_allowed == TRUE) ? "on" : "off");
+    printf("      %s%s\n", "typing indicator ..... ", (g_server_settings.is_typing_indicator_allowed == TRUE) ? "on" : "off");
+    printf("      %s%s\n", "client renames ....... ", (g_server_settings.is_client_rename_allowed == TRUE) ? "allowed" : "admin only");
+
+    // print the file uploads
+    if (g_server_settings.is_file_upload_allowed == TRUE)
+    {
+        printf("      %s%s%lld%s\n", "file uploads ......... ", "on (max ", (int64)(g_server_settings.file_upload_max_size_bytes / (1024 * 1024)), " MB)");
+    }
+    else
+    {
+        printf("      %s%s\n", "file uploads ......... ", "off");
+    }
+    printf("      %s%s\n", "browser access ....... ", (g_server_settings.is_client_http_enabled == TRUE) ? "on" : "off");
+
+    // print the wireguard mode
+    if (is_tunnel_setup_requested == TRUE)
+    {
+        printf("      %s%s\n\n", "wireguard mode ....... ", "set by the tunnel setup, which starts after the settings are saved");
+    }
+    else if (g_server_settings.is_wireguard_mode_active == TRUE)
+    {
+        printf("      %s%s%s%lld%s%lld\n\n", "wireguard mode ....... on, public address ", g_server_settings.webrtc_public_address, ", udp ", (int64)g_server_settings.webrtc_port_range_begin, "-", (int64)g_server_settings.webrtc_port_range_end);
+    }
+    else
+    {
+        printf("      %s%s\n\n", "wireguard mode ....... ", "off");
+    }
+
+    // save the settings
+    settings__save_initial(plaintext_keys, g_server_settings.keys_count);
+
+    // after the save: the tunnel setup reads the ports from server_settings.json and writes its values into it
+    if (is_tunnel_setup_requested == TRUE)
+    {
+        _first_time_setup_internal__run_tunnel_setup();
+    }
+}
 
 /**
  * @brief asks a yes or no question and repeats invalid answers
@@ -86,13 +452,9 @@ static boole _first_time_setup_internal__ask_yes_no(const char *question, boole 
 /**
  * @brief asks one yes/no question with a note printed under it, and returns the answer
  *
- *        layout: the question on its own line, the note under it, then the (Y/n) or (y/N) hint
- *        where the answer is typed. the note is printed on the first round only. without a note
- *        the question and the hint share one line
- *
  * @param const char* question -> the question text, without the trailing (y/n)
  * @param const char* note -> lines printed under the question, each indented by four spaces and ended by a newline; 0 for none
- * @param boole default_answer -> TRUE or FALSE; what a blank line means
+ * @param boole default_answer -> TRUE or FALSE. What a blank line means
  *
  * @return boole -> TRUE or FALSE
  */
@@ -156,98 +518,170 @@ static boole _first_time_setup_internal__ask_yes_no_with_note(const char *questi
 }
 
 /**
- * @brief asks for the admin password twice and checks that both entries match
+ * @brief reads a complete password with echo disabled on interactive terminals
  *
- * @param char* out_plaintext -> receives the accepted password
- * @param uint64 out_capacity -> size of out_plaintext in bytes
+ * @param const char* prompt -> text displayed after disabling echo
+ * @param char* out -> caller buffer cleared on failure
+ * @param uint64 capacity_bytes -> available bytes including the terminator
  *
- * @return boole -> TRUE after matching entries, FALSE when input ends
+ * @return boole -> TRUE for a nonempty password, FALSE on input or terminal error
+ */
+static boole _first_time_setup_internal__read_password(const char *prompt, char *out, uint64 capacity_bytes)
+{
+    uint64 length_bytes = 0;
+    int32 ch = 0;
+    boole interactive = FALSE;
+    boole restored = TRUE;
+    boole invalid = FALSE;
+    boole accepted = FALSE;
+#ifdef WIN32
+    HANDLE console = NULL_POINTER;
+    DWORD original = 0;
+#else
+    struct termios original = { 0 };
+    struct termios quiet = { 0 };
+    int32 result = 0;
+#endif
+
+    // disable terminal echo
+    clib__null_memory(out, capacity_bytes);
+#ifdef WIN32
+    interactive = _isatty(_fileno(stdin)) != 0;
+    if (interactive)
+    {
+        console = (HANDLE)_get_osfhandle(_fileno(stdin));
+        if (!GetConsoleMode(console, &original) || !SetConsoleMode(console, original & ~ENABLE_ECHO_INPUT))
+        {
+            fprintf(stderr, "Cannot hide password input.\n");
+            return FALSE;
+        }
+    }
+#else
+    interactive = isatty(STDIN_FILENO) == 1;
+    if (interactive)
+    {
+        if (tcgetattr(STDIN_FILENO, &original) != 0)
+        {
+            fprintf(stderr, "Cannot read terminal settings.\n");
+            return FALSE;
+        }
+        quiet = original;
+        quiet.c_lflag &= ~((tcflag_t)(ECHO | ECHONL));
+        if (tcsetattr(STDIN_FILENO, TCSANOW, &quiet) != 0)
+        {
+            fprintf(stderr, "Cannot hide password input.\n");
+            return FALSE;
+        }
+    }
+#endif
+
+    // consume complete lines
+    while (!accepted)
+    {
+        printf("%s %s", g_mark_ask, prompt);
+        fflush(stdout);
+        length_bytes = 0;
+        invalid = FALSE;
+        while ((ch = fgetc(stdin)) != EOF && ch != '\n')
+        {
+            if (ch == 0 || length_bytes + 1 >= capacity_bytes)
+            {
+                invalid = TRUE;
+            }
+            else
+            {
+                out[length_bytes++] = (char)ch;
+            }
+        }
+        printf("\n");
+
+        // handle input errors
+        if (ferror(stdin) || (ch == EOF && length_bytes == 0))
+        {
+            break;
+        }
+        if (length_bytes && out[length_bytes - 1] == '\r')
+        {
+            length_bytes--;
+        }
+        out[length_bytes] = 0;
+        accepted = !invalid && length_bytes > 0;
+        if (!accepted)
+        {
+            clib__null_memory(out, capacity_bytes);
+            printf("%s Enter a password of 1 to %llu bytes.\n", g_mark_warn, (unsigned long long)(capacity_bytes - 1));
+            if (ch == EOF)
+            {
+                break;
+            }
+        }
+    }
+
+    // restore terminal settings
+    if (interactive)
+    {
+#ifdef WIN32
+        restored = SetConsoleMode(console, original) != 0;
+#else
+        do
+        {
+            result = tcsetattr(STDIN_FILENO, TCSANOW, &original);
+        } while (result != 0 && errno == EINTR);
+        restored = result == 0;
+#endif
+    }
+    if (!restored)
+    {
+        fprintf(stderr, "Cannot restore terminal settings.\n");
+    }
+    if (!accepted || !restored)
+    {
+        clib__null_memory(out, capacity_bytes);
+        return FALSE;
+    }
+
+    DBG_FIRST_TIME_SETUP log_info("password input completed");
+    return TRUE;
+}
+
+/**
+ * @brief confirms the administrator password
+ *
+ * @param char* out_plaintext -> receives the confirmed password
+ * @param uint64 out_capacity -> caller buffer size in bytes
+ *
+ * @return boole -> TRUE after matching entries, FALSE on input failure
  */
 static boole _first_time_setup_internal__ask_admin_password(char *out_plaintext, uint64 out_capacity)
 {
-    char first[256] = { 0 };
-    char second[256] = { 0 };
-    boole input_ended = FALSE;
+    char confirmation[256] = { 0 };
+    boole matches = FALSE;
 
-#ifndef WIN32
-    struct termios terminal_before;
-    struct termios terminal_quiet;
-    boole echo_is_off = FALSE;
-#endif
-
-    // ask until passwords match
-    while (TRUE)
+    // confirm both entries
+    while (!matches)
     {
-        // clear both buffers
-        clib__null_memory(first, sizeof(first));
-        clib__null_memory(second, sizeof(second));
-
-#ifndef WIN32
-        // turn terminal echo off
-        echo_is_off = FALSE;
-
-        if (tcgetattr(STDIN_FILENO, &terminal_before) == 0)
+        if (!_first_time_setup_internal__read_password("Set the server admin password: ", out_plaintext, out_capacity) || !_first_time_setup_internal__read_password("Enter the admin password again: ", confirmation, sizeof(confirmation)))
         {
-            terminal_quiet = terminal_before;
-            terminal_quiet.c_lflag = terminal_quiet.c_lflag & ~((tcflag_t)ECHO);
-
-            if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &terminal_quiet) == 0)
-            {
-                echo_is_off = TRUE;
-            }
-        }
-#endif
-
-        // read the first password
-        printf("%s %s", g_mark_ask, "Set the server admin password: ");
-        input_ended = fgets(first, sizeof(first), stdin) == NULL_POINTER;
-        clib__string_trim_newline(first, sizeof(first));
-        printf("\n");
-
-        // read the second password
-        printf("%s %s", g_mark_ask, "Enter the admin password again: ");
-        if (input_ended == FALSE)
-        {
-            input_ended = fgets(second, sizeof(second), stdin) == NULL_POINTER;
-        }
-        clib__string_trim_newline(second, sizeof(second));
-        printf("\n");
-
-#ifndef WIN32
-        // restore the terminal
-        if (echo_is_off == TRUE)
-        {
-            tcsetattr(STDIN_FILENO, TCSAFLUSH, &terminal_before);
-        }
-#endif
-
-        if (input_ended == TRUE)
-        {
-            clib__null_memory(first, sizeof(first));
-            clib__null_memory(second, sizeof(second));
+            clib__null_memory(out_plaintext, out_capacity);
+            clib__null_memory(confirmation, sizeof(confirmation));
             return FALSE;
         }
-
-        // refuse empty password
-        if (first[0] == 0)
+        if (!util__is_valid_new_admin_password(out_plaintext))
         {
-            printf("%s %s\n", g_mark_warn, "The admin password cannot be empty.");
+            clib__null_memory(out_plaintext, out_capacity);
+            clib__null_memory(confirmation, sizeof(confirmation));
+            printf("%s Use at least %d characters and at most %d UTF-8 bytes.\n", g_mark_warn, ADMIN_PASSWORD_MIN_LENGTH, ADMIN_PASSWORD_MAX_LENGTH);
             continue;
         }
-
-        // refuse different passwords
-        if (clib__is_string_equal(first, second) == FALSE)
+        matches = clib__is_string_equal(out_plaintext, confirmation);
+        clib__null_memory(confirmation, sizeof(confirmation));
+        if (!matches)
         {
-            printf("%s %s\n", g_mark_warn, "The passwords do not match. Enter them again.");
-            continue;
+            clib__null_memory(out_plaintext, out_capacity);
+            printf("%s The passwords do not match. Enter them again.\n", g_mark_warn);
         }
-
-        // copy the password
-        clib__string_copy(out_plaintext, out_capacity, first);
-        clib__null_memory(first, sizeof(first));
-        clib__null_memory(second, sizeof(second));
-        return TRUE;
     }
+    return TRUE;
 }
 
 /**
@@ -261,55 +695,46 @@ static int64 _first_time_setup_internal__file_size(FILE *file)
 {
     int64 length = -1;
 
-#ifdef WIN32
     // read the file length
-    if (_fseeki64(file, 0, SEEK_END) != 0)
+    if (PLATFORM_FILE_SEEK(file, 0, SEEK_END) != 0)
     {
         return -1;
     }
-    length = _ftelli64(file);
-    if (_fseeki64(file, 0, SEEK_SET) != 0)
+    length = PLATFORM_FILE_TELL(file);
+
+    // rewind for reading
+    if (PLATFORM_FILE_SEEK(file, 0, SEEK_SET) != 0)
     {
         return -1;
     }
-#else
-    // read the file length
-    if (fseeko(file, 0, SEEK_END) != 0)
-    {
-        return -1;
-    }
-    length = ftello(file);
-    if (fseeko(file, 0, SEEK_SET) != 0)
-    {
-        return -1;
-    }
-#endif
     return length;
 }
 
 /**
- * @brief reads one HTML attribute, accepting either quote style or an unquoted value
+ * @brief reads a theme attribute from an HTML tag
  *
- * @param const char* tag -> opening angle bracket of the HTML tag
- * @param const char* end -> end of the tag's readable range
+ * @param char* tag -> opening angle bracket of the HTML tag
+ * @param char* end -> end of the tag's readable range
  * @param const char* name -> attribute name to find
  * @param char* out -> buffer receiving the attribute value and terminator
  * @param uint64 capacity -> output buffer size in bytes
  *
  * @return boole -> TRUE if the complete value was found and copied, otherwise FALSE
  */
-static boole _first_time_setup_internal__theme_attribute(const char *tag, const char *end, const char *name, char *out, uint64 capacity)
+static boole _first_time_setup_internal__theme_attribute(char *tag, char *end, const char *name, char *out, uint64 capacity)
 {
-    const char *cursor = tag + 1;
-    const char *attribute = NULL_POINTER;
-    const char *value = NULL_POINTER;
-    uint64 name_length = clib__strlen(name);
-    uint64 attribute_length = 0;
+    char *cursor = NULL_POINTER;
+    char *attribute = NULL_POINTER;
+    char *value = NULL_POINTER;
+    int64 name_length = 0;
+    int64 attribute_length = 0;
     uint64 value_length = 0;
     char quote = 0;
 
-    // skip the element name before reading its attributes
-    while (cursor < end && !isspace((unsigned char)*cursor))
+    // locate the first attribute
+    cursor = tag + 1;
+    name_length = clib__strlen(name);
+    while (cursor < end && !isspace((uint8)*cursor))
     {
         cursor++;
     }
@@ -318,21 +743,21 @@ static boole _first_time_setup_internal__theme_attribute(const char *tag, const 
     while (cursor < end)
     {
         // skip spaces and slashes
-        while (cursor < end && (isspace((unsigned char)*cursor) || *cursor == '/'))
+        while (cursor < end && (isspace((uint8)*cursor) || *cursor == '/'))
         {
             cursor++;
         }
 
         // read the attribute name
         attribute = cursor;
-        while (cursor < end && !isspace((unsigned char)*cursor) && *cursor != '=' && *cursor != '/')
+        while (cursor < end && !isspace((uint8)*cursor) && *cursor != '=' && *cursor != '/')
         {
             cursor++;
         }
-        attribute_length = (uint64)(cursor - attribute);
+        attribute_length = (int64)(cursor - attribute);
 
         // find the equals sign
-        while (cursor < end && isspace((unsigned char)*cursor))
+        while (cursor < end && isspace((uint8)*cursor))
         {
             cursor++;
         }
@@ -345,7 +770,7 @@ static boole _first_time_setup_internal__theme_attribute(const char *tag, const 
             continue;
         }
         cursor++;
-        while (cursor < end && isspace((unsigned char)*cursor))
+        while (cursor < end && isspace((uint8)*cursor))
         {
             cursor++;
         }
@@ -353,7 +778,7 @@ static boole _first_time_setup_internal__theme_attribute(const char *tag, const 
         // read the value
         quote = cursor < end && (*cursor == '"' || *cursor == '\'') ? *cursor++ : 0;
         value = cursor;
-        while (cursor < end && (quote != 0 ? *cursor != quote : !isspace((unsigned char)*cursor)))
+        while (cursor < end && (quote != 0 ? *cursor != quote : !isspace((uint8)*cursor)))
         {
             cursor++;
         }
@@ -513,7 +938,7 @@ static uint64 _first_time_setup_internal__scan_client_themes(const char *client_
 
         // keep theme items only
         theme_class = (char *)clib__strstr(classes, "choose-theme-item");
-        if (theme_class == NULL_POINTER || (theme_class != classes && !isspace((unsigned char)theme_class[-1])) || (theme_class[17] != 0 && !isspace((unsigned char)theme_class[17])) || (mobile_only == TRUE && clib__strcmp(mobile, "true") != 0))
+        if (theme_class == NULL_POINTER || (theme_class != classes && !isspace((uint8)theme_class[-1])) || (theme_class[17] != 0 && !isspace((uint8)theme_class[17])) || (mobile_only == TRUE && clib__strcmp(mobile, "true") != 0))
         {
             continue;
         }
@@ -521,7 +946,7 @@ static uint64 _first_time_setup_internal__scan_client_themes(const char *client_
         // theme IDs become style element IDs; keep only simple, complete names
         for (i = 0; name[i] != 0; i++)
         {
-            if (!isalnum((unsigned char)name[i]) && name[i] != '-' && name[i] != '_')
+            if (!isalnum((uint8)name[i]) && name[i] != '-' && name[i] != '_')
             {
                 break;
             }
@@ -561,16 +986,21 @@ static uint64 _first_time_setup_internal__scan_client_themes(const char *client_
  * @param const char* path -> served client HTML file containing the theme menu
  * @param boole mobile -> TRUE offers mobile themes, FALSE offers every theme for desktop use
  * @param char* out_theme -> receives the chosen name. Unchanged when the user keeps the default
+ *
+ * @return void
  */
 static void _first_time_setup_internal__ask_theme(const char *path, boole mobile, char out_theme[32])
 {
     char themes[64][32] = { 0 };
     char input[64] = { 0 };
     char *end = NULL_POINTER;
-    const char *device = mobile == TRUE ? "mobile" : "desktop";
-    uint64 count = _first_time_setup_internal__scan_client_themes(path, themes, 64, mobile);
+    const char *device = NULL_POINTER;
+    uint64 count = 0;
     uint64 i = 0;
     int64 choice = 0;
+
+    device = mobile == TRUE ? "mobile" : "desktop";
+    count = _first_time_setup_internal__scan_client_themes(path, themes, 64, mobile);
 
     // no themes found
     if (count == 0)
@@ -605,7 +1035,7 @@ static void _first_time_setup_internal__ask_theme(const char *path, boole mobile
 
         // convert to a number
         choice = clib__strtol(input, &end, 10);
-        while (isspace((unsigned char)*end))
+        while (isspace((uint8)*end))
         {
             end++;
         }
@@ -625,6 +1055,8 @@ static void _first_time_setup_internal__ask_theme(const char *path, boole mobile
 
 /**
  * @brief asks for existing certificate files without requiring a domain name
+ *
+ * @return void
  */
 static void _first_time_setup_internal__ask_certificate_paths(void)
 {
@@ -667,12 +1099,14 @@ static void _first_time_setup_internal__ask_certificate_paths(void)
  * @brief sets up WSS for the chosen hosting method
  *
  * @param first_time_setup_hosting_t hosting -> the selected hosting method
+ *
+ * @return void
  */
 static void _first_time_setup_internal__prompt_stunnel_setup(first_time_setup_hosting_t hosting)
 {
     char input[600] = { 0 };
     int64 default_port = 1112;
-    boole status0 = FALSE;
+    boole answered_yes = FALSE;
 #ifndef WIN32
     char found_domains[32][256] = { 0 };
     char domain[256] = { 0 };
@@ -682,7 +1116,7 @@ static void _first_time_setup_internal__prompt_stunnel_setup(first_time_setup_ho
     uint64 i = 0;
     int64 selection = 0;
     pid_t certbot_pid = 0;
-    int status = 0; // waitpid writes an int through &status
+    int32 status = 0; // waitpid writes an int through &status
     char probe[700] = { 0 };
 
     // clear the buffers
@@ -706,8 +1140,8 @@ static void _first_time_setup_internal__prompt_stunnel_setup(first_time_setup_ho
     // ask about stunnel
     if (g_server_settings.is_external_wss_enabled == FALSE)
     {
-        status0 = _first_time_setup_internal__ask_yes_no("Use stunnel to accept secure WebSocket (WSS) connections?", FALSE);
-        if (status0 == FALSE)
+        answered_yes = _first_time_setup_internal__ask_yes_no("Use stunnel to accept secure WebSocket (WSS) connections?", FALSE);
+        if (answered_yes == FALSE)
         {
             g_server_settings.wss_port = 0;
             return;
@@ -755,8 +1189,8 @@ static void _first_time_setup_internal__prompt_stunnel_setup(first_time_setup_ho
     }
 
     // ask for certificate files
-    status0 = _first_time_setup_internal__ask_yes_no("Use certificate and private key files you already have?", TRUE);
-    if (status0 == TRUE)
+    answered_yes = _first_time_setup_internal__ask_yes_no("Use certificate and private key files you already have?", TRUE);
+    if (answered_yes == TRUE)
     {
         _first_time_setup_internal__ask_certificate_paths();
         return;
@@ -805,7 +1239,11 @@ static void _first_time_setup_internal__prompt_stunnel_setup(first_time_setup_ho
 
         // read the choice
         printf("%s", "Certificate number, or 'm' to enter file paths: ");
-        fgets(input, sizeof(input), stdin);
+        if (fgets(input, sizeof(input), stdin) == NULL_POINTER)
+        {
+            g_server_settings.is_stunnel_enabled = FALSE;
+            return;
+        }
         clib__string_trim_newline(input, sizeof(input));
         selection = clib__atoi(input);
 
@@ -822,11 +1260,11 @@ static void _first_time_setup_internal__prompt_stunnel_setup(first_time_setup_ho
     {
         // ask about Certbot
         printf("%s %s\n", g_mark_info, "No certificate found under /etc/letsencrypt/live/.");
-        status0 = _first_time_setup_internal__ask_yes_no_with_note("Request a Let's Encrypt certificate using Certbot?",
-                                                                   "    Your domain's DNS A record must point to this server's public IPv4 address.\n"
-                                                                   "    TCP port 80 must be reachable from the internet and not used by another program.\n",
-                                                                   FALSE);
-        if (status0 == FALSE)
+        answered_yes = _first_time_setup_internal__ask_yes_no_with_note("Request a Let's Encrypt certificate using Certbot?",
+                                                                        "    Your domain's DNS A record must point to this server's public IPv4 address.\n"
+                                                                        "    TCP port 80 must be reachable from the internet and not used by another program.\n",
+                                                                        FALSE);
+        if (answered_yes == FALSE)
         {
             printf("%s", "No certificate was selected. WSS remains disabled.\n");
             g_server_settings.is_stunnel_enabled = FALSE;
@@ -964,7 +1402,7 @@ static void _first_time_setup_internal__prompt_stunnel_setup(first_time_setup_ho
 /**
  * @brief finds the WireGuard commands in PATH or their installation directory
  *
- * @return Whether both WireGuard commands are installed
+ * @return boole -> TRUE if both WireGuard commands are installed
  */
 static boole _first_time_setup_internal__has_wireguard(void)
 {
@@ -1015,9 +1453,9 @@ static boole _first_time_setup_internal__has_wireguard(void)
 /**
  * @brief names a missing hosting tool before the user chooses that option
  *
- * @param hosting Hosting method being checked
+ * @param first_time_setup_hosting_t hosting -> hosting method to check
  *
- * @return Missing tool name or NULL_POINTER when the option is available
+ * @return cstring -> missing tool name or NULL_POINTER when the option is available
  */
 static cstring _first_time_setup_internal__get_hosting_requirement(first_time_setup_hosting_t hosting)
 {
@@ -1046,7 +1484,7 @@ static cstring _first_time_setup_internal__get_hosting_requirement(first_time_se
 /**
  * @brief shows installed hosting tools and refuses unavailable choices
  *
- * @return The hosting method selected by the user
+ * @return first_time_setup_hosting_t -> the hosting method selected by the user
  */
 static first_time_setup_hosting_t _first_time_setup_internal__ask_hosting(void)
 {
@@ -1154,8 +1592,10 @@ static void _first_time_setup_internal__prompt_network_settings(first_time_setup
 {
     char theme_scan_path[600] = { 0 };
     boole is_same_public_hostname = TRUE;
-    boole status0 = FALSE;
-    boole is_http_tunnel = (hosting == HOSTING_FUNNEL || hosting == HOSTING_CLOUDFLARE || hosting == HOSTING_NGROK);
+    boole answered_yes = FALSE;
+    boole is_http_tunnel = FALSE;
+
+    is_http_tunnel = (hosting == HOSTING_FUNNEL || hosting == HOSTING_CLOUDFLARE || hosting == HOSTING_NGROK);
 
     // print the chosen hosting
     printf("%s Hosting: %s\n", g_mark_ok, g_hosting_names[hosting - 1]);
@@ -1210,8 +1650,8 @@ static void _first_time_setup_internal__prompt_network_settings(first_time_setup
         // ask about HTTPS
         if (g_server_settings.is_stunnel_enabled == TRUE)
         {
-            status0 = _first_time_setup_internal__ask_yes_no("Use stunnel to serve client.html over HTTPS?", FALSE);
-            if (status0 == TRUE)
+            answered_yes = _first_time_setup_internal__ask_yes_no("Use stunnel to serve client.html over HTTPS?", FALSE);
+            if (answered_yes == TRUE)
             {
                 g_server_settings.is_https_enabled = TRUE;
 
@@ -1260,33 +1700,33 @@ static void _first_time_setup_internal__prompt_network_settings(first_time_setup
         _first_time_setup_internal__ask_theme(theme_scan_path, TRUE, g_server_settings.default_mobile_theme);
 
         // ask about buttons
-        status0 = _first_time_setup_internal__ask_yes_no_with_note("Show a large connect button before the page connects?",
-                                                                   "    A browser plays no sound on a page until the user has clicked on it.\n"
-                                                                   "    With the button, every user clicks once, so voices and sound effects can be heard.\n",
-                                                                   FALSE);
-        if (status0 == TRUE)
+        answered_yes = _first_time_setup_internal__ask_yes_no_with_note("Show a large connect button before the page connects?",
+                                                                        "    A browser plays no sound on a page until the user has clicked on it.\n"
+                                                                        "    With the button, every user clicks once, so voices and sound effects can be heard.\n",
+                                                                        FALSE);
+        if (answered_yes == TRUE)
         {
             g_server_settings.is_start_page_connect_button_enabled = TRUE;
             printf("%s %s\n", g_mark_ok, "Connect button on the start page: enabled.");
         }
 
         // ask about import button
-        status0 = _first_time_setup_internal__ask_yes_no_with_note("Show a large import identity button on the start page?",
-                                                                   "    A user who has an identity from another browser or device can load it before connecting,\n"
-                                                                   "    from pasted text or from an identity file.\n",
-                                                                   FALSE);
-        if (status0 == TRUE)
+        answered_yes = _first_time_setup_internal__ask_yes_no_with_note("Show a large import identity button on the start page?",
+                                                                        "    A user who has an identity from another browser or device can load it before connecting,\n"
+                                                                        "    from pasted text or from an identity file.\n",
+                                                                        FALSE);
+        if (answered_yes == TRUE)
         {
             g_server_settings.is_start_page_import_identity_button_enabled = TRUE;
             printf("%s %s\n", g_mark_ok, "Import identity button on the start page: enabled.");
         }
 
         // ask about browser identity
-        status0 = _first_time_setup_internal__ask_yes_no_with_note("Save each user's identity in their browser?",
-                                                                   "    The browser reuses the same identity after the page is reloaded or reopened.\n"
-                                                                   "    This is separate from saving identities on the server, asked later.\n",
-                                                                   FALSE);
-        if (status0 == TRUE)
+        answered_yes = _first_time_setup_internal__ask_yes_no_with_note("Save each user's identity in their browser?",
+                                                                        "    The browser reuses the same identity after the page is reloaded or reopened.\n"
+                                                                        "    This is separate from saving identities on the server, asked later.\n",
+                                                                        FALSE);
+        if (answered_yes == TRUE)
         {
             g_server_settings.is_identity_localstorage_enabled = TRUE;
             printf("%s %s\n", g_mark_ok, "Saving browser identities: enabled.");
@@ -1314,8 +1754,8 @@ static void _first_time_setup_internal__prompt_network_settings(first_time_setup
     }
     else
     {
-        status0 = _first_time_setup_internal__ask_yes_no_with_note("Limit connections to one client per IP address?", "    For localhost testing with multiple clients, answer no.\n", FALSE);
-        if (status0 == TRUE)
+        answered_yes = _first_time_setup_internal__ask_yes_no_with_note("Limit connections to one client per IP address?", "    For localhost testing with multiple clients, answer no.\n", FALSE);
+        if (answered_yes == TRUE)
         {
             g_server_settings.is_same_ip_address_allowed = FALSE;
             printf("%s %s\n", g_mark_ok, "Multiple clients from the same IP address: blocked.");
@@ -1334,7 +1774,9 @@ static boole _first_time_setup_internal__prompt_media_settings(first_time_setup_
 {
     char input[256] = { 0 };
     boole is_tunnel_setup_requested = FALSE;
-    boole is_http_tunnel = (hosting == HOSTING_FUNNEL || hosting == HOSTING_CLOUDFLARE || hosting == HOSTING_NGROK);
+    boole is_http_tunnel = FALSE;
+
+    is_http_tunnel = (hosting == HOSTING_FUNNEL || hosting == HOSTING_CLOUDFLARE || hosting == HOSTING_NGROK);
 
     // ask about media features
     g_server_settings.is_voice_chat_active = _first_time_setup_internal__ask_yes_no("Enable voice chat?", TRUE);
@@ -1401,8 +1843,7 @@ static boole _first_time_setup_internal__prompt_media_settings(first_time_setup_
     // ask the WireGuard questions
     if (hosting == HOSTING_WIREGUARD)
     {
-        // the tunnel setup asks for the router itself and writes the address and the range, so
-        // the two detail questions are asked only when it does not run
+        // read the tunnel settings
         if (_first_time_setup_internal__is_tunnel_setup_available() == TRUE)
         {
             printf("\n");
@@ -1469,361 +1910,7 @@ static crypto_key_type_t _first_time_setup_internal__cipher(void)
 }
 
 /**
- * @brief asks for hosting, access and chat settings, then saves the answers
- *
- * @param char plaintext_keys storage for up to 100 connection passwords
- */
-void first_time_setup__run(char plaintext_keys[][256])
-{
-    crypto_key_type_t cipher = 0;
-    char input[256] = { 0 };
-    char *end = NULL_POINTER;
-    uint64 i = 0;
-    int64 slots = 0;
-    int64 requested_key_count = 0;
-    boole is_tunnel_setup_requested = FALSE;
-    first_time_setup_hosting_t hosting = HOSTING_DIRECT;
-    boole status0 = FALSE;
-
-    // print the introduction
-    printf("\n%s %s\n", g_mark_info, "First-time setup. Answers will be saved to server_settings.json.");
-    printf("%s %s\n", "   ", "Press Enter to use the default: (Y/n) means yes; (y/N) means no.");
-
-    // ask about permission system
-    g_server_settings.is_permission_system_enabled = _first_time_setup_internal__ask_yes_no_with_note("Enable server groups, icons and group permissions?",
-                                                                                                      "    Choose no for a simple chat. The admin password still works.\n"
-                                                                                                      "    To change this later, edit server_settings.json and restart the server.\n",
-                                                                                                      TRUE);
-
-    // ask hosting and network
-    printf("\n%s %s\n\n", g_mark_info, "1/4  Hosting and network connections.");
-    hosting = _first_time_setup_internal__ask_hosting();
-    _first_time_setup_internal__prompt_network_settings(hosting);
-
-    // print the part title
-    printf("\n%s %s\n\n", g_mark_info, "2/4  Passwords and server limits.");
-
-    // ask about connection passwords
-    status0 = _first_time_setup_internal__ask_yes_no_with_note("Require connection passwords to join this server?", "    Clients need all configured passwords, entered in the same order.\n", FALSE);
-    if (status0 == TRUE)
-    {
-        // read the password count
-        clib__null_memory(input, sizeof(input));
-        printf("%s %s", g_mark_ask, "Number of connection passwords required (1-100): ");
-        fgets(input, sizeof(input), stdin);
-        clib__string_trim_newline(input, sizeof(input));
-
-        // clamp into range with a signed temporary: at least 1 (the operator already opted in) and
-        // never past the 100-slot keys / plaintext_keys arrays. doing the comparison signed avoids a
-        // negative atoi result wrapping to a huge uint64
-        requested_key_count = clib__atoi(input);
-        if (requested_key_count < 1)
-        {
-            requested_key_count = 1;
-        }
-        if (requested_key_count > 100)
-        {
-            requested_key_count = 100;
-        }
-        g_server_settings.keys_count = requested_key_count;
-
-        // read every password
-        for (i = 0; i < g_server_settings.keys_count; i++)
-        {
-            // read the next password
-            clib__null_memory(input, sizeof(input));
-            printf("%s%s%llu%s", g_mark_ask, " Connection password ", i + 1, ": ");
-            fgets(input, sizeof(input), stdin);
-            clib__string_trim_newline(input, sizeof(input));
-
-            // copy the plain password
-            clib__string_copy(plaintext_keys[i], sizeof(plaintext_keys[i]), input);
-
-            // create the encryption key
-            cipher = _first_time_setup_internal__cipher();
-            if (!crypto_metadata__key_from_password(&g_server_settings.keys[i], cipher, input))
-            {
-                fprintf(stderr, "Failed to derive a configured encryption key.\n");
-                exit(EXIT_FAILURE);
-            }
-        }
-
-        // print the confirmation
-        if (g_server_settings.keys_count == 1)
-        {
-            printf("%s %s\n", g_mark_ok, "Connection password: set.");
-        }
-        else
-        {
-            printf("%s %llu %s\n", g_mark_ok, g_server_settings.keys_count, "connection passwords set; clients need all of them.");
-        }
-    }
-    else
-    {
-        g_server_settings.keys_count = 0;
-        printf("%s %s\n", g_mark_info, "No connection password is required. Connections still use encryption.");
-    }
-
-    // clear the input buffer
-    clib__null_memory(input, sizeof(input));
-
-    // ask about cipher layer
-    printf("%s Session encryption applies even when no connection passwords are configured.\n", g_mark_info);
-    g_server_settings.is_random_cipher_layer_enabled = _first_time_setup_internal__ask_yes_no_with_note("Add one random cipher layer (the troll key option)?",
-                                                                                                        "    Each connection tries the supported ciphers against a cryptographic proof.\n"
-                                                                                                        "    Extra exchanges and layers cost CPU; they do not multiply the security rating.\n",
-                                                                                                        FALSE);
-
-    /* This setting is read only at startup, before any client storage exists. */
-    g_server_settings.max_client_count = DEFAULT_SERVER_SLOTS;
-    g_server_settings.max_channel_count = DEFAULT_CHANNEL_COUNT;
-    g_server_settings.channel_count_limit = DEFAULT_CHANNEL_COUNT;
-
-    // read the client limit
-    for (;;)
-    {
-        // read the answer
-        printf("%s Maximum connected clients (1-%d) [%d]: ", g_mark_ask, MAX_SERVER_SLOTS, DEFAULT_SERVER_SLOTS);
-        clib__null_memory(input, sizeof(input));
-        if (fgets(input, sizeof(input), stdin) == NULL_POINTER)
-        {
-            break;
-        }
-        clib__string_trim_newline(input, sizeof(input));
-
-        // keep default when empty
-        if (input[0] == 0)
-        {
-            break;
-        }
-
-        // check the number
-        slots = clib__strtoll(input, &end, 10);
-        if (end != input && *end == 0 && slots >= 1 && slots <= MAX_SERVER_SLOTS)
-        {
-            g_server_settings.max_client_count = (uint64)slots;
-            break;
-        }
-
-        // report wrong answer
-        printf("%s Enter a whole number from 1 to %d.\n", g_mark_warn, MAX_SERVER_SLOTS);
-    }
-
-    // read the channel limit
-    printf("%s %s\n", g_mark_info, "The channel limit includes root, permanent channels and temporary channels.");
-    for (;;)
-    {
-        // read the answer
-        printf("%s Maximum channels [%d]: ", g_mark_ask, DEFAULT_CHANNEL_COUNT);
-        clib__null_memory(input, sizeof(input));
-        if (fgets(input, sizeof(input), stdin) == NULL_POINTER)
-        {
-            break;
-        }
-        clib__string_trim_newline(input, sizeof(input));
-
-        // keep default when empty
-        if (input[0] == 0)
-        {
-            break;
-        }
-
-        // check the number
-        slots = clib__strtoll(input, &end, 10);
-        if (end != input && *end == 0 && slots >= 1 && slots <= MAX_CHANNEL_COUNT)
-        {
-            g_server_settings.channel_count_limit = (uint64)slots;
-            g_server_settings.max_channel_count = (uint64)slots;
-            break;
-        }
-
-        // report wrong answer
-        printf("%s Enter a whole number from 1 to %d.\n", g_mark_warn, MAX_CHANNEL_COUNT);
-    }
-
-    // set the admin password
-    if (_first_time_setup_internal__ask_admin_password(input, sizeof(input)) == FALSE)
-    {
-        fprintf(stderr, "Setup cancelled because input ended before the admin password was confirmed.\n");
-        exit(EXIT_FAILURE);
-    }
-    util__hash_password_to_base64(input, &g_server_settings.admin_password[0], ADMIN_PASSWORD_MAX_LENGTH);
-    g_server_settings.is_admin_password_initial = TRUE;
-
-    // keep the plaintext only for this run's startup summary (shown once, then cleared)
-    clib__string_copy(g_first_run_admin_password, ADMIN_PASSWORD_MAX_LENGTH, input);
-    clib__null_memory(input, sizeof(input));
-
-    // print the part title
-    printf("\n%s %s\n\n", g_mark_info, "3/4  Audio, video and server behaviour.");
-
-    // ask the media settings
-    is_tunnel_setup_requested = _first_time_setup_internal__prompt_media_settings(hosting);
-
-#ifndef WIN32
-    // ask about crash restart
-    status0 = _first_time_setup_internal__ask_yes_no_with_note("Let start_server.sh restart the server after a crash?", "    Applies the next time you launch through start_server.sh. Failures are recorded in crashes.txt.\n", FALSE);
-    if (status0 == TRUE)
-    {
-        g_server_settings.is_restart_on_crash_enabled = TRUE;
-        printf("%s %s\n", g_mark_ok, "Automatic restart through start_server.sh: enabled.");
-    }
-#endif
-
-    // print the part title
-    printf("\n%s %s\n\n", g_mark_info, "4/4  Client profiles and chat features.");
-
-    // ask about saved identities
-    g_server_settings.is_identity_storage_enabled = _first_time_setup_internal__ask_yes_no_with_note("Save client identities on the server?", g_server_settings.is_permission_system_enabled == TRUE ? "    Saves assigned groups and profiles for clients returning with the same identity.\n" : "    Saves profiles and enables an optional saved-user list for password admins.\n", TRUE);
-    g_server_settings.is_stored_client_list_allowed = FALSE;
-    g_server_settings.is_last_seen_enabled = FALSE;
-    g_server_settings.is_offline_messaging_allowed = FALSE;
-    if (g_server_settings.is_identity_storage_enabled == FALSE)
-    {
-        printf("%s %s\n", g_mark_off, "identities: off");
-        printf("%s %s\n", "   ", "The saved user list, last seen times and offline messages require saved identities. These options will be skipped.");
-    }
-
-    // ask about idle clients
-    status0 = _first_time_setup_internal__ask_yes_no_with_note("Allow idle clients?", "    Useful for the Android app to wait for incoming calls in the background.\n", TRUE);
-    if (status0 == FALSE)
-    {
-        g_server_settings.is_idle_mode_allowed = FALSE;
-        printf("%s %s\n", g_mark_off, "idle clients: off");
-    }
-
-    // ask about country flags
-    status0 = _first_time_setup_internal__ask_yes_no("Show country flags next to clients?", FALSE);
-    if (status0 == TRUE)
-    {
-        g_server_settings.is_display_country_flags_active = TRUE;
-        printf("%s %s\n", g_mark_ok, "country flags: on");
-    }
-
-    // ask about avatar uploads
-    status0 = _first_time_setup_internal__ask_yes_no("Allow users to upload avatar images?", FALSE);
-    if (status0 == TRUE)
-    {
-        g_server_settings.is_avatar_upload_allowed = TRUE;
-        printf("%s %s\n", g_mark_ok, "avatars: on");
-
-        printf("%s %s%lld%s\n", g_mark_ok, "max avatar size: ", (int64)(g_server_settings.avatar_max_size_bytes / 1024), " KB");
-        printf("%s %s\n", g_mark_info, "You can change this limit in the server settings tab.");
-    }
-    clib__null_memory(input, sizeof(input));
-
-    // ask about saved users
-    if (g_server_settings.is_identity_storage_enabled == TRUE)
-    {
-        g_server_settings.is_stored_client_list_allowed = _first_time_setup_internal__ask_yes_no(g_server_settings.is_permission_system_enabled == TRUE ? "Show saved users, including offline users, to clients with permission?" : "Show saved users, including offline users, to password admins?", FALSE);
-        if (g_server_settings.is_stored_client_list_allowed == TRUE)
-        {
-            // ask about last seen
-            g_server_settings.is_last_seen_enabled = _first_time_setup_internal__ask_yes_no("Show when saved users were last online?", FALSE);
-
-            // ask about offline messages
-            g_server_settings.is_offline_messaging_allowed = _first_time_setup_internal__ask_yes_no_with_note(g_server_settings.is_permission_system_enabled == TRUE ? "Allow offline messages for users whose groups have permission?" : "Allow offline messages between password admins?",
-                                                                                                              "    The server saves public keys so users can encrypt messages for offline recipients.\n"
-                                                                                                              "    Encrypted messages wait in RAM until the recipient reconnects.\n"
-                                                                                                              "    Pending messages are lost when the server stops.\n",
-                                                                                                              FALSE);
-        }
-        else
-        {
-            printf("%s %s\n", g_mark_info, "Last seen times and offline messages require the saved-user list. These options will be skipped.");
-        }
-    }
-
-    // ask about typing indicator
-    status0 = _first_time_setup_internal__ask_yes_no_with_note("Show when a user is typing a chat message?", "    Shows a typing indicator. The unfinished message is not sent.\n", FALSE);
-    if (status0 == TRUE)
-    {
-        g_server_settings.is_typing_indicator_allowed = TRUE;
-        printf("%s %s\n", g_mark_ok, "typing indicator: on");
-    }
-
-    // ask about file uploads
-    status0 = _first_time_setup_internal__ask_yes_no_with_note("Allow users to send files in chat?",
-                                                               "    Controls file attachments, such as documents and archives. Pictures have a separate setting.\n"
-                                                               "    Files are encrypted by the clients and relayed through server RAM, without being saved to disk.\n",
-                                                               FALSE);
-    if (status0 == TRUE)
-    {
-        g_server_settings.is_file_upload_allowed = TRUE;
-        printf("%s %s\n", g_mark_ok, "file uploads: on");
-
-        printf("%s %s%lld%s\n", g_mark_ok, "max file size: ", (int64)(g_server_settings.file_upload_max_size_bytes / (1024 * 1024)), " MB");
-        printf("%s %s\n", g_mark_info, "You can change this limit in the server settings tab.");
-    }
-    clib__null_memory(input, sizeof(input));
-
-    // read the answers back before writing them: the file is only redone by deleting it, so a
-    // wrong answer noticed here saves the operator that round trip
-    printf("\n%s %s\n", g_mark_info, "Setup summary:");
-    printf("      %s%s\n", "hosting .............. ", g_hosting_names[hosting - 1]);
-    printf("      %s%lld\n", "websocket port ....... ", g_server_settings.websocket_port);
-    if (g_server_settings.is_external_wss_enabled == TRUE)
-    {
-        printf("      %s%lld%s\n", "public wss port ...... ", g_server_settings.wss_port, " (provided by another program)");
-    }
-    printf("      %s%s\n", "connect password ..... ", (g_server_settings.keys_count > 0) ? "set" : "none");
-    printf("      %s%llu\n", "maximum channels ..... ", (uint64)g_server_settings.channel_count_limit);
-    printf("      %s%s\n", "music bot audio ...... ", (g_server_settings.is_music_bot_audio_active == TRUE) ? "on" : "off");
-    printf("      %s%s\n", "video streaming ...... ", (g_server_settings.is_video_streaming_active == TRUE) ? "on" : "off");
-    printf("      %s%s\n", "voice chat ........... ", (g_server_settings.is_voice_chat_active == TRUE) ? "on" : "off");
-    printf("      %s%s\n", "audio connections .... ", audio_channel__policy_value());
-    printf("      %s%s\n", "same-IP clients ...... ", (g_server_settings.is_same_ip_address_allowed == TRUE) ? "allowed" : "blocked");
-    printf("      %s%lld%s%s\n", "min rsa key size ..... ", g_server_settings.minimum_rsa_key_bits, " bits", (g_server_settings.is_minimum_rsa_key_bits_announced == TRUE) ? " (announced to clients)" : " (not announced)");
-#ifndef WIN32
-    printf("      %s%s\n", "auto-restart ......... ", (g_server_settings.is_restart_on_crash_enabled == TRUE) ? "on" : "off");
-#endif
-    printf("      %s%s\n", "identities ........... ", (g_server_settings.is_identity_storage_enabled == TRUE) ? "on" : "off");
-    printf("      %s%s\n", "idle clients ......... ", (g_server_settings.is_idle_mode_allowed == TRUE) ? "on" : "off");
-    printf("      %s%s\n", "country flags ........ ", (g_server_settings.is_display_country_flags_active == TRUE) ? "on" : "off");
-    printf("      %s%s\n", "avatars .............. ", (g_server_settings.is_avatar_upload_allowed == TRUE) ? "on" : "off");
-    printf("      %s%s\n", "people list .......... ", (g_server_settings.is_stored_client_list_allowed == TRUE) ? "on" : "off");
-    printf("      %s%s\n", "last seen ............ ", (g_server_settings.is_last_seen_enabled == TRUE) ? "on" : "off");
-    printf("      %s%s\n", "offline messages ..... ", (g_server_settings.is_offline_messaging_allowed == TRUE) ? "on" : "off");
-    printf("      %s%s\n", "typing indicator ..... ", (g_server_settings.is_typing_indicator_allowed == TRUE) ? "on" : "off");
-    printf("      %s%s\n", "client renames ....... ", (g_server_settings.is_client_rename_allowed == TRUE) ? "allowed" : "admin only");
-
-    // print the file uploads
-    if (g_server_settings.is_file_upload_allowed == TRUE)
-    {
-        printf("      %s%s%lld%s\n", "file uploads ......... ", "on (max ", (int64)(g_server_settings.file_upload_max_size_bytes / (1024 * 1024)), " MB)");
-    }
-    else
-    {
-        printf("      %s%s\n", "file uploads ......... ", "off");
-    }
-    printf("      %s%s\n", "browser access ....... ", (g_server_settings.is_client_http_enabled == TRUE) ? "on" : "off");
-
-    // print the wireguard mode
-    if (is_tunnel_setup_requested == TRUE)
-    {
-        printf("      %s%s\n\n", "wireguard mode ....... ", "set by the tunnel setup, which starts after the settings are saved");
-    }
-    else if (g_server_settings.is_wireguard_mode_active == TRUE)
-    {
-        printf("      %s%s%s%lld%s%lld\n\n", "wireguard mode ....... on, public address ", g_server_settings.webrtc_public_address, ", udp ", (int64)g_server_settings.webrtc_port_range_begin, "-", (int64)g_server_settings.webrtc_port_range_end);
-    }
-    else
-    {
-        printf("      %s%s\n\n", "wireguard mode ....... ", "off");
-    }
-
-    // save the settings
-    settings__save_initial(plaintext_keys, g_server_settings.keys_count);
-
-    // after the save: the tunnel setup reads the ports from server_settings.json and writes its values into it
-    if (is_tunnel_setup_requested == TRUE)
-    {
-        _first_time_setup_internal__run_tunnel_setup();
-    }
-}
-
-/**
- * @brief checks for tunnel scripts and the repository buildresult working directory
+ * @brief checks whether the setup scripts use this server's settings
  *
  * @return boole -> TRUE when setup will update the settings file used by this server
  */
@@ -1859,7 +1946,7 @@ static boole _first_time_setup_internal__is_tunnel_setup_available(void)
     clib__null_memory(settings_directory, sizeof(settings_directory));
 
     working_directory_length = GetFullPathNameA(".", sizeof(working_directory), working_directory, NULL_POINTER);
-    settings_directory_length = GetFullPathNameA("..\\buildresult", sizeof(settings_directory), settings_directory, NULL_POINTER);
+    settings_directory_length = GetFullPathNameA("../../../buildresult/server/" LEMON_PACKAGE_TARGET, sizeof(settings_directory), settings_directory, NULL_POINTER);
 
     if (working_directory_length > 0 && working_directory_length < sizeof(working_directory) && settings_directory_length > 0 && settings_directory_length < sizeof(settings_directory) && lstrcmpiA(working_directory, settings_directory) == 0)
     {
@@ -1868,7 +1955,7 @@ static boole _first_time_setup_internal__is_tunnel_setup_available(void)
 #else
     // compare the two directories
     working_directory = realpath(".", NULL_POINTER);
-    settings_directory = realpath("../buildresult", NULL_POINTER);
+    settings_directory = realpath("../../../buildresult/server/" LEMON_PACKAGE_TARGET, NULL_POINTER);
 
     if (working_directory != NULL_POINTER && settings_directory != NULL_POINTER && clib__strcmp(working_directory, settings_directory) == 0)
     {
@@ -1881,14 +1968,16 @@ static boole _first_time_setup_internal__is_tunnel_setup_available(void)
 #endif
 
     // log the result
-    DBG_FIRST_TIME_SETUP log_info("%s %s", "tunnel setup available:", is_same_directory == TRUE ? "yes" : "no, the server is not running from buildresult");
+    DBG_FIRST_TIME_SETUP log_info("%s %s", "tunnel setup available:", is_same_directory == TRUE ? "yes" : "no, outside the server package");
 
     return is_same_directory;
 }
 
 /**
  * @brief runs tunnel setup and reloads its saved settings
+ *
  * @note Windows waits for user confirmation because the elevated script runs separately
+ *
  * @attention save server_settings.json before starting the script
  *
  * @return void
@@ -1937,10 +2026,14 @@ static void _first_time_setup_internal__run_tunnel_setup(void)
     // wait for Enter
     printf("\n%s %s\n", g_mark_info, "The WireGuard setup script runs in a separate window and asks for administrator rights.");
     printf("%s %s", g_mark_ask, "Press Enter after the WireGuard setup script has finished: ");
-    fgets(input, (int)sizeof(input), stdin);
+    if (fgets(input, (int32)sizeof(input), stdin) == NULL_POINTER)
+    {
+        return;
+    }
 #else
     pid_t setup_pid = 0;
-    int status = 0; // waitpid writes through an int pointer
+    pid_t finished_pid = 0;
+    int32 status = 0; // waitpid writes through an int pointer
 
     // report the script start
     printf("\n%s %s\n", g_mark_info, "The WireGuard setup script is running in this terminal. Server setup will continue when it finishes.");
@@ -1957,7 +2050,17 @@ static void _first_time_setup_internal__run_tunnel_setup(void)
     }
     else if (setup_pid > 0)
     {
-        waitpid(setup_pid, &status, 0);
+        // retry interrupted waits
+        do
+        {
+            finished_pid = waitpid(setup_pid, &status, 0);
+        } while (finished_pid < 0 && errno == EINTR);
+
+        if (finished_pid != setup_pid)
+        {
+            printf("%s Could not wait for tunnel setup. Current settings were kept.\n", g_mark_warn);
+            return;
+        }
     }
     else
     {
@@ -1971,6 +2074,11 @@ static void _first_time_setup_internal__run_tunnel_setup(void)
         printf("%s %s\n", g_mark_warn, "sh was not found; the tunnel setup was not started, wireguard mode stays off");
         return;
     }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    {
+        printf("%s Tunnel setup did not finish successfully. Current settings were kept.\n", g_mark_warn);
+        return;
+    }
 #endif
 
     // load the new settings
@@ -1978,8 +2086,7 @@ static void _first_time_setup_internal__run_tunnel_setup(void)
 }
 
 /**
- * @brief reads the values the tunnel setup wrote into server_settings.json into g_server_settings:
- *        the wireguard mode fields and the same-IP rule
+ * @brief reloads the tunnel settings after setup
  *
  * @return void
  */
@@ -2016,7 +2123,11 @@ static void _first_time_setup_internal__reload_tunnel_settings(void)
     // read the JSON
     if (file_buffer != NULL_POINTER)
     {
-        json_root = cJSON_Parse(file_buffer);
+        if (bytes_read == (uint64)file_length)
+        {
+            json_root = cJSON_Parse(file_buffer);
+        }
+        clib__null_memory(file_buffer, (uint64)file_length + 1);
         free(file_buffer);
     }
 
@@ -2037,8 +2148,8 @@ static void _first_time_setup_internal__reload_tunnel_settings(void)
         g_server_settings.is_same_ip_address_allowed = cJSON_IsTrue(json_field);
     }
 
-    // free the JSON
-    cJSON_Delete(json_root);
+    // clear the settings
+    util__json_delete_secure(json_root);
 
     // print the WireGuard state
     if (g_server_settings.is_wireguard_mode_active == TRUE)
@@ -2052,8 +2163,7 @@ static void _first_time_setup_internal__reload_tunnel_settings(void)
 }
 
 /**
- * @brief asks for the WireGuard router address and, only with WebRTC enabled, its forwarded UDP
- *        range. Answers are checked before enabling the mode; an empty range keeps the default
+ * @brief asks for the router address and optional UDP port range
  *
  * @param char* input -> the wizard's input buffer
  * @param uint64 input_size -> its size
@@ -2079,7 +2189,7 @@ static void _first_time_setup_internal__ask_wireguard_details(char *input, uint6
         // read the answer
         clib__null_memory(input, input_size);
         printf("%s %s", g_mark_ask, "Public IPv4 address of the VPS that forwards connections: ");
-        if (fgets(input, (int)input_size, stdin) == NULL_POINTER)
+        if (fgets(input, (int32)input_size, stdin) == NULL_POINTER)
         {
             return;
         }
@@ -2103,7 +2213,7 @@ static void _first_time_setup_internal__ask_wireguard_details(char *input, uint6
         // read the answer
         clib__null_memory(input, input_size);
         printf("%s %s%lld-%lld%s", g_mark_ask, "UDP port range forwarded by the VPS for WebRTC (BEGIN-END) [", (int64)g_server_settings.webrtc_port_range_begin, (int64)g_server_settings.webrtc_port_range_end, "]: ");
-        if (fgets(input, (int)input_size, stdin) == NULL_POINTER)
+        if (fgets(input, (int32)input_size, stdin) == NULL_POINTER)
         {
             return;
         }

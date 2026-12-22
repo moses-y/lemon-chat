@@ -1,4 +1,5 @@
 // this file checks the size of clients' RSA keys and encrypts the challenge used to prove they own their private key
+
 #include "../core/channel.h"
 #include "auth_rsa.h"
 #include "../core/client_session.h"
@@ -10,7 +11,6 @@
 #include "../../third-party/rxi-log/log.h"
 #include "../../third-party/eteran-cvector/cvector.h"
 #include "../base.h"
-
 #include "../memory_manager.h"
 #include "../clib/clib.h"
 #include "../util.h"
@@ -19,34 +19,31 @@
 #include "dh_parameters.h"
 #include "../../third-party/libtom/libtommath/tommath.h"
 #include "../../third-party/zhicheng/base64.h"
-#include "../../third-party/mbedtls-3.6.6/include/mbedtls/rsa.h"
-#include "../../third-party/mbedtls-3.6.6/include/mbedtls/entropy.h"
-#include "../../third-party/mbedtls-3.6.6/include/mbedtls/ctr_drbg.h"
-#include "../../third-party/mbedtls-3.6.6/include/mbedtls/bignum.h"
-#include "../../third-party/mbedtls-3.6.6/include/mbedtls/base64.h"
-#include "../../third-party/mbedtls-3.6.6/include/mbedtls/platform_util.h"
+#include <mbedtls/rsa.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/bignum.h>
+#include <mbedtls/base64.h>
+#include <mbedtls/platform_util.h>
 #include "../core/server_logs.h"
 #include "../ip_tools.h"
 #include "../core/audio_channel.h"
 
-// declarations
-
 /**
- * @brief bit length of a base64-encoded rsa public key modulus. leading zero bytes are skipped so a
- *        padded key cannot claim a bigger size than it has
+ * @brief returns the length of an RSA public key in bits
  *
  * @param char* public_key_modulus -> the client's base64 public key string
  *
- * @return uint64 modulus bit length, 0 on any invalid input
+ * @return uint64 -> modulus bit length, 0 on any invalid input
  */
 uint64 auth_rsa__get_public_key_bit_length(char *public_key_modulus)
 {
-    ubyte modulus_binary[1024] = { 0 };
+    uint8 modulus_binary[1024] = { 0 };
     size_t modulus_length = 0; // mbedTLS writes through size_t*
     uint64 first_nonzero = 0;
     uint64 key_string_length = 0;
     uint64 bits = 0;
-    ubyte top_byte = 0;
+    uint8 top_byte = 0;
 
     // check the argument
     if (public_key_modulus == NULL_POINTER)
@@ -56,7 +53,7 @@ uint64 auth_rsa__get_public_key_bit_length(char *public_key_modulus)
 
     // decode the modulus
     key_string_length = (uint64)clib__strlen(public_key_modulus);
-    if (key_string_length == 0 || key_string_length > 1372 || mbedtls_base64_decode(modulus_binary, sizeof(modulus_binary), &modulus_length, (const ubyte *)public_key_modulus, (uint64)key_string_length) != 0)
+    if (key_string_length == 0 || key_string_length > 1372 || mbedtls_base64_decode(modulus_binary, sizeof(modulus_binary), &modulus_length, (const uint8 *)public_key_modulus, (uint64)key_string_length) != 0)
     {
         goto cleanup;
     }
@@ -89,13 +86,14 @@ cleanup:
  * @brief encrypts the login challenge with the client's RSA modulus and fixed exponent 3
  *
  * @param char* public_key_modulus -> RSA modulus encoded as base64
- * @param ubyte* bytes -> challenge bytes to encrypt
+ * @param uint8* bytes -> challenge bytes to encrypt
  * @param uint64 buffer_length -> challenge length, at most 256 bytes and fitting the RSA padding
  *
  * @return char* -> allocated base64 ciphertext, or NULL_POINTER on invalid input or failure
+ *
  * @attention release the returned string with memorymanager__free
  */
-char *auth_rsa__encrypt_string_with_public_key(char *public_key_modulus, ubyte *bytes, uint64 buffer_length)
+char *auth_rsa__encrypt_string_with_public_key(char *public_key_modulus, uint8 *bytes, uint64 buffer_length)
 {
     mbedtls_rsa_context rsa;
     mbedtls_entropy_context entropy;
@@ -103,8 +101,8 @@ char *auth_rsa__encrypt_string_with_public_key(char *public_key_modulus, ubyte *
     mbedtls_mpi modulus;
     mbedtls_mpi exponent;
     const char *personalization = "rsa_encrypt";
-    ubyte modulus_binary[1024] = { 0 };
-    ubyte *ciphertext = NULL_POINTER;
+    uint8 modulus_binary[1024] = { 0 };
+    uint8 *ciphertext = NULL_POINTER;
     char *encoded = NULL_POINTER;
     char *result = NULL_POINTER;
     uint64 key_string_length = 0;
@@ -128,7 +126,7 @@ char *auth_rsa__encrypt_string_with_public_key(char *public_key_modulus, ubyte *
 
     // decode the modulus
     key_string_length = (uint64)clib__strlen(public_key_modulus);
-    if (key_string_length == 0 || key_string_length > 1372 || mbedtls_base64_decode(modulus_binary, sizeof(modulus_binary), &modulus_length, (const ubyte *)public_key_modulus, (uint64)key_string_length) != 0 || modulus_length == 0)
+    if (key_string_length == 0 || key_string_length > 1372 || mbedtls_base64_decode(modulus_binary, sizeof(modulus_binary), &modulus_length, (const uint8 *)public_key_modulus, (uint64)key_string_length) != 0 || modulus_length == 0)
     {
         goto cleanup;
     }
@@ -147,13 +145,13 @@ char *auth_rsa__encrypt_string_with_public_key(char *public_key_modulus, ubyte *
     }
 
     // start the random generator
-    if (mbedtls_ctr_drbg_seed(&ctr_drbg, mbedtls_entropy_func, &entropy, (const ubyte *)personalization, (uint64)clib__strlen(personalization)) != 0)
+    if (mbedtls_ctr_drbg_seed(&ctr_drbg, mbedtls_entropy_func, &entropy, (const uint8 *)personalization, (uint64)clib__strlen(personalization)) != 0)
     {
         goto cleanup;
     }
 
     // encrypt the challenge
-    ciphertext = (ubyte *)memorymanager__allocate(ciphertext_length, MEMALLOC_PUBLIC_KEY_ENCRYPT);
+    ciphertext = (uint8 *)memorymanager__allocate(ciphertext_length, MEMALLOC_PUBLIC_KEY_ENCRYPT);
     if (ciphertext == NULL_POINTER || mbedtls_rsa_pkcs1_encrypt(&rsa, mbedtls_ctr_drbg_random, &ctr_drbg, (uint64)buffer_length, bytes, ciphertext) != 0)
     {
         goto cleanup;
@@ -162,7 +160,7 @@ char *auth_rsa__encrypt_string_with_public_key(char *public_key_modulus, ubyte *
     // convert to base64
     encoded_capacity = 4 * ((ciphertext_length + 2) / 3) + 1;
     encoded = (char *)memorymanager__allocate(encoded_capacity, MEMALLOC_PUBLIC_KEY_ENCRYPT);
-    if (encoded == NULL_POINTER || mbedtls_base64_encode((ubyte *)encoded, encoded_capacity, &written, ciphertext, ciphertext_length) != 0)
+    if (encoded == NULL_POINTER || mbedtls_base64_encode((uint8 *)encoded, encoded_capacity, &written, ciphertext, ciphertext_length) != 0)
     {
         goto cleanup;
     }

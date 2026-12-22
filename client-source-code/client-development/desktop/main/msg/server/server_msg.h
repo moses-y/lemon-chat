@@ -1,3 +1,5 @@
+// this file declares handlers for incoming server messages
+
 #ifndef LEMON_DESKTOP_SERVER_MSG_H
 #define LEMON_DESKTOP_SERVER_MSG_H
 
@@ -20,7 +22,6 @@ void server_msg__dispatch(desktop_session_t *session, const cJSON *message);
 void server_msg__actions__receive(desktop_session_t *session, const cJSON *message);
 void server_msg__tree__read_client(desktop_client_t *client, const cJSON *item);
 void server_msg__tree__receive(desktop_session_t *session, const cJSON *message);
-
 void server_msg__sounds__receive(desktop_session_t *session, const cJSON *message);
 
 #endif

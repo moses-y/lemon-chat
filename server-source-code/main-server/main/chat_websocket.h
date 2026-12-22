@@ -1,3 +1,5 @@
+// this file declares the chat listener and connection checks
+
 #ifndef CHAT_WEBSOCKET_H
 #define CHAT_WEBSOCKET_H
 

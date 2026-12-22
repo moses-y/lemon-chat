@@ -1,3 +1,5 @@
+// this file validates and stores desktop preferences as JSON
+
 #ifndef LEMON_DESKTOP_SETTINGS_H
 #define LEMON_DESKTOP_SETTINGS_H
 

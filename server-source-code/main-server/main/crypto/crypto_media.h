@@ -1,3 +1,5 @@
+// this file declares the audio and video packet format and encryption functions
+
 #ifndef CRYPTO_MEDIA_H
 #define CRYPTO_MEDIA_H 1
 
@@ -12,14 +14,14 @@
 #define MEDIA_STREAM_AUDIO 0
 #define MEDIA_STREAM_VIDEO 1
 
-uint64 crypto_media__decrypt_from_client(client_t *sender, int64 stream, const ubyte *frame, uint64 size, ubyte *out_body, uint64 out_capacity);
+uint64 crypto_media__decrypt_from_client(client_t *sender, int64 stream, const uint8 *frame, uint64 size, uint8 *out_body, uint64 out_capacity);
 
-uint64 crypto_media__encrypt_for_client(client_t *receiver, int64 stream, const ubyte *body, uint64 body_size, ubyte *out_frame, uint64 out_capacity);
+uint64 crypto_media__encrypt_for_client(client_t *receiver, int64 stream, const uint8 *body, uint64 body_size, uint8 *out_frame, uint64 out_capacity);
 
-void crypto_media__write_body_header(ubyte *body, uint64 sender_id, uint64 sender_counter);
+void crypto_media__write_body_header(uint8 *body, uint64 sender_id, uint64 sender_counter);
 
-void crypto_media__inner_block(uint64 sender_id, uint64 sender_counter, const ubyte *layer_iv, ubyte *out_block);
+void crypto_media__inner_block(uint64 sender_id, uint64 sender_counter, const uint8 *layer_iv, uint8 *out_block);
 
-boole crypto_media__apply_inner_layer(const crypto_key_t *key, const ubyte *layer_iv, uint64 sender_id, uint64 sender_counter, ubyte *data, uint64 size);
+boole crypto_media__apply_inner_layer(const crypto_key_t *key, const uint8 *layer_iv, uint64 sender_id, uint64 sender_counter, uint8 *data, uint64 size);
 
 #endif

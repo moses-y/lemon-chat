@@ -1,39 +1,11 @@
-// Windows clock, executable directory and installed font access
+// this file provides clock, asset and window icon access on Windows
+
 #include <windows.h>
 #include "platform/system.h"
 #include "clib.h"
 
-// declarations
+// static function declarations
 static BOOL CALLBACK _system_internal__window_icon(HWND window, LPARAM context);
-
-/**
- * @brief applies process shared icon resources to the application's windows on the UI thread
- *
- * @param HWND window -> window owned by this thread
- * @param LPARAM context -> unused callback context
- *
- * @return BOOL -> TRUE to continue enumeration
- */
-static BOOL CALLBACK _system_internal__window_icon(HWND window, LPARAM context)
-{
-    HINSTANCE module = GetModuleHandleW(NULL);
-    HICON small = LoadImageW(module, MAKEINTRESOURCEW(101), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
-    HICON large = LoadImageW(module, MAKEINTRESOURCEW(101), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED);
-    (void)context;
-
-    // set the small icon
-    if (small)
-    {
-        SendMessageW(window, WM_SETICON, ICON_SMALL, (LPARAM)small);
-    }
-
-    // set the large icon
-    if (large)
-    {
-        SendMessageW(window, WM_SETICON, ICON_BIG, (LPARAM)large);
-    }
-    return TRUE;
-}
 
 /**
  * @brief loads the executable's embedded lemon icon after the native window is created
@@ -78,7 +50,7 @@ void desktop_system__sleep(int64 milliseconds)
 /**
  * @brief resolves assets beside the executable regardless of its launch directory
  *
- * @return boole -> 1 on success. 0 on a path or directory error
+ * @return boole -> TRUE on success, otherwise FALSE on a path or directory error
  */
 boole desktop_system__asset_directory(void)
 {
@@ -86,10 +58,10 @@ boole desktop_system__asset_directory(void)
     DWORD length = 0;
 
     // read the program path
-    length = GetModuleFileNameW(NULL, path, sizeof(path) / sizeof(path[0]));
+    length = GetModuleFileNameW(NULL_POINTER, path, sizeof(path) / sizeof(path[0]));
     if (!length || length >= sizeof(path) / sizeof(path[0]))
     {
-        return 0;
+        return FALSE;
     }
 
     // remove the file name
@@ -99,7 +71,7 @@ boole desktop_system__asset_directory(void)
     }
     if (!length)
     {
-        return 0;
+        return FALSE;
     }
     path[length] = 0;
 
@@ -114,7 +86,7 @@ boole desktop_system__asset_directory(void)
  * @param uint64 capacity -> destination capacity including the terminator
  * @param boole bold -> nonzero for the bold font
  *
- * @return boole -> 1 when a complete path was written. 0 otherwise
+ * @return boole -> TRUE when a complete path was written, otherwise FALSE
  */
 boole desktop_system__font_path(char *path, uint64 capacity, boole bold)
 {
@@ -125,11 +97,45 @@ boole desktop_system__font_path(char *path, uint64 capacity, boole bold)
     // read the Windows folder
     clib__null_memory(path, capacity);
     length = GetWindowsDirectoryW(windows_directory, MAX_PATH);
-    if (!length || length >= MAX_PATH || !WideCharToMultiByte(CP_UTF8, 0, windows_directory, -1, directory, sizeof(directory), NULL, NULL))
+    if (!length || length >= MAX_PATH || !WideCharToMultiByte(CP_UTF8, 0, windows_directory, -1, directory, sizeof(directory), NULL_POINTER, NULL_POINTER))
     {
-        return 0;
+        return FALSE;
     }
 
     // build the font path
     return clib__string_copy(path, capacity, directory) && clib__string_append(path, capacity, "/Fonts/") && clib__string_append(path, capacity, bold ? "segoeuib.ttf" : "segoeui.ttf");
+}
+
+/**
+ * @brief applies process shared icon resources to the application's windows on the UI thread
+ *
+ * @param HWND window -> window owned by this thread
+ * @param LPARAM context -> unused callback context
+ *
+ * @return BOOL -> TRUE to continue enumeration
+ */
+static BOOL CALLBACK _system_internal__window_icon(HWND window, LPARAM context)
+{
+    HINSTANCE module = NULL_POINTER;
+    HICON small = NULL_POINTER;
+    HICON large = NULL_POINTER;
+
+    module = GetModuleHandleW(NULL_POINTER);
+    small = LoadImageW(module, MAKEINTRESOURCEW(101), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+    large = LoadImageW(module, MAKEINTRESOURCEW(101), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED);
+
+    (void)context;
+
+    // set the small icon
+    if (small)
+    {
+        SendMessageW(window, WM_SETICON, ICON_SMALL, (LPARAM)small);
+    }
+
+    // set the large icon
+    if (large)
+    {
+        SendMessageW(window, WM_SETICON, ICON_BIG, (LPARAM)large);
+    }
+    return TRUE;
 }

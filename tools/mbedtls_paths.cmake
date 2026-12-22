@@ -1,0 +1,11 @@
+# libdatachannel and libsrtp use different names for the same Mbed TLS libraries.
+get_filename_component(libraries "${CMAKE_BINARY_DIR}/../../libraries" ABSOLUTE)
+get_filename_component(headers "${CMAKE_CURRENT_LIST_DIR}/../server-source-code/main-server/third-party/mbedtls-3.6.8/include" ABSOLUTE)
+set(MbedTLS_INCLUDE_DIR "${headers}" CACHE PATH "" FORCE)
+set(MBEDTLS_INCLUDE_DIRS "${headers}" CACHE PATH "" FORCE)
+foreach(component IN ITEMS MbedTLS MbedX509 MbedCrypto)
+    string(TOLOWER "${component}" archive)
+    string(TOUPPER "${component}" upper)
+    set(${component}_LIBRARY "${libraries}/lib${archive}.a" CACHE FILEPATH "" FORCE)
+    set(${upper}_LIBRARY "${libraries}/lib${archive}.a" CACHE FILEPATH "" FORCE)
+endforeach()

@@ -299,8 +299,7 @@ function connection__request_identity(passphrase_or_null, requested_bits, reques
     identity_requested_bits = bits;
     g_identity_slot.is_set = false;
     g_is_rsa_key_generated = false;
-    const request =
-    {
+    const request = {
         id: ++identity_request_sequence,
         passphrase: passphrase,
         bits: bits,
@@ -341,6 +340,10 @@ function connection__is_secure_websocket_requested_by_page()
 function connection__identity_imported()
 {
     g_is_identity_import_pending = false;
+    if (typeof start_page_is_active !== "undefined" && start_page_is_active)
+    {
+        document.getElementById("start-page-welcome").hidden = true;
+    }
     utils__custom_alert("Identity imported. This device now connects as that identity.");
     utils__custom_log("identity imported");
     sounds__play("identity_imported");
@@ -800,7 +803,8 @@ function connection__request_connect(trigger, bookmark_target)
             return;
         }
 
-        target_slot.set({
+        target_slot.set(
+        {
             kind: "server",
             host: g_autoconnect_details.host,
             port: g_autoconnect_details.port,
@@ -809,7 +813,8 @@ function connection__request_connect(trigger, bookmark_target)
     }
     else
     {
-        target_slot.set({
+        target_slot.set(
+        {
             kind: "server",
             host: document.getElementById("input-ip-address").value,
             port: document.getElementById("input-port-number").value
@@ -900,9 +905,7 @@ function connection__report_connection_status(state, reason)
         {
             g_connection_status_listeners[i](g_connection_status);
         }
-        catch (e)
-        {
-        }
+        catch (e) {}
     }
 
     connection__render_connection_status();
@@ -1101,7 +1104,8 @@ async function connection__websocket_connection_check()
             g_session.ping_sent_at = timestamp_now; // used to measure response latency
 
             let message_object = {
-                message: {
+                message:
+                {
                     type: "client_connection_check",
                 }
             };
@@ -1273,6 +1277,12 @@ function connection__fast_reconnect_apply_lists()
     clearTimeout(g_fast_reconnect.deadline_timer);
     g_fast_reconnect.deadline_timer = null;
 
+    // compare identities before replacing the roster
+    if (typeof audio__reconcile_client_volumes === "function")
+    {
+        audio__reconcile_client_volumes(lists.client.message.clients);
+    }
+
     // replace all lists before repainting
     g_map_client_id_to_array_index.clear();
     g_client_list.length = 0;
@@ -1364,15 +1374,25 @@ function connection__reset_chat_app_keep_identity(preserve_loopback = false)
 
     if (!preserve_loopback)
     {
-        g_websocket_worker.postMessage({type: "close"});
+        g_websocket_worker.postMessage({ type: "close" });
     }
 
+    if (G_HAS_DOM)
+    {
+        chat_scroll_pending = null;
+        chat_drafts = new WeakMap();
+        chat_positions = new WeakMap();
+        document.getElementById("chat-input-container-text-input").value = "";
+    }
     chat_files__clear_pending_chat_file();
     chat_files__clear_pending_chat_picture();
     UI.clear_chat_button_onclick();
 
     // clear the client list and its index together
-
+    if (typeof audio__reconcile_client_volumes === "function")
+    {
+        audio__reconcile_client_volumes([]);
+    }
     g_map_client_id_to_array_index.clear();
     g_client_list.length = 0;
 
@@ -1421,10 +1441,10 @@ function connection__reset_chat_app_keep_identity(preserve_loopback = false)
     keys__cancel_channel_key_creation();
     if (!preserve_loopback)
     {
-        g_data_processing_worker.postMessage({type: "mainthread_reset_data"});
+        g_data_processing_worker.postMessage({ type: "mainthread_reset_data" });
     }
 
-    g_base64_picture_string_to_send = "" ;
+    g_base64_picture_string_to_send = "";
     g_is_websocket_connected = false;
     g_local_username = "";
     g_local_client_id = 0;
@@ -1473,12 +1493,23 @@ function connection__reset_chat_app_keep_identity(preserve_loopback = false)
     g_offline_client_list = [];
 
     g_is_chat_hidden = false;
+    voice_channel_paused = false;
+    if (typeof member_conversations !== "undefined" && member_conversations.inbox)
+    {
+        member_conversations.show_home = true;
+        document.getElementById("conversation-voice-sheet").close();
+    }
+    const resume_voice = document.getElementById("conversation-resume-voice");
+    if (resume_voice)
+    {
+        resume_voice.hidden = true;
+    }
     layout__layout_apply(); // refresh panel visibility
     g_local_message_id = 0;
     g_selected_font = "custom-font-usage-default";
     g_selected_font_color = "#ffffff";
     g_selected_font_size = 12;
-    g_is_microphone_enabled_on_touch_device = false;  // reset touch microphone state
+    g_is_microphone_enabled_on_touch_device = false; // reset touch microphone state
 
     g_connection_check.last_response_timestamp = 0;
 
@@ -1751,10 +1782,12 @@ async function connection__attempt_connection(target, identity, desired_generati
 
         document.getElementById("another-buttons-loading-container-p").innerHTML = (typeof g_host === "string" && g_host.length > 0) ? "connecting to " + chat__sanitize_string(g_host) + ":" + chat__sanitize_string("" + port) : "connecting...";
 
-        g_websocket_worker.postMessage({
+        g_websocket_worker.postMessage(
+        {
             type: "create_websocket_object",
             connection_generation: g_worker_connection_generation,
-            value: {
+            value:
+            {
                 connection_string: loopback_connection_string,
                 onopen_data: target.token
             }
@@ -1813,7 +1846,8 @@ async function connection__attempt_connection(target, identity, desired_generati
     connection_crypto__begin(identity.public_key_string, dh_public_mix);
 
     let message_object = {
-        message: {
+        message:
+        {
             type: "public_key_info",
             value: identity.public_key_string,
             verification_string: VERIFICATION_MESSAGE,
@@ -1825,11 +1859,13 @@ async function connection__attempt_connection(target, identity, desired_generati
     let message_json_string = connection__process_message_before_sending(message_object);
     let data = keys__encrypt_all_message_data_and_convert_to_base64(message_json_string);
 
-    g_websocket_worker.postMessage({
+    g_websocket_worker.postMessage(
+    {
         type: "create_websocket_object",
         port: worker_channel == null ? null : worker_channel.port2,
         connection_generation: g_worker_connection_generation,
-        value: {
+        value:
+        {
             connection_string: connection_string,
             onopen_data: data
         }
@@ -1851,7 +1887,8 @@ function connection__websocket_worker_send(data_to_send)
         g_session.bytes_sent += data_to_send.length;
     }
 
-    g_websocket_worker.postMessage({
+    g_websocket_worker.postMessage(
+    {
         type: "send",
         connection_generation: g_worker_connection_generation,
         value: data_to_send
@@ -1936,8 +1973,7 @@ function connection__send_upload_message(message_object)
         let channel;
         if (typeof process !== "undefined")
         {
-            channel =
-            {
+            channel = {
                 port1:
                 {
                     onmessage: null,
@@ -1952,12 +1988,10 @@ function connection__send_upload_message(message_object)
                     {
                         if (channel.port1.onmessage != null)
                         {
-                            channel.port1.onmessage({data: data});
+                            channel.port1.onmessage({ data: data });
                         }
                     },
-                    close: function()
-                    {
-                    }
+                    close: function() {}
                 }
             };
         }
@@ -2198,6 +2232,7 @@ function connection__apply_connect_window_mode()
     box.style.margin = "0";
     box.style.left = Math.max(0, Math.round((utils__viewport_css_width() - box.offsetWidth) / 2)) + "px";
     box.style.top = Math.max(0, Math.round((utils__viewport_css_height() - box.offsetHeight) / 2)) + "px";
+    layout__fit_dialog_to_viewport(box, 8);
 }
 
 /**

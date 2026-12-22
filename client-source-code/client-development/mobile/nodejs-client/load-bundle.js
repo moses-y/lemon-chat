@@ -45,7 +45,8 @@ function load_bundle()
     install_crypto_polyfill();
     install_websocket_polyfill();
 
-    const bundle_path = path.join(__dirname, "bundle.js");
+    const development = path.resolve(__dirname, "../../../../buildresult/node/bundle.js");
+    const bundle_path = fs.existsSync(path.join(__dirname, "build-node.py")) ? development : path.join(__dirname, "bundle.js");
     const source = fs.readFileSync(bundle_path, "utf8");
 
     vm.runInThisContext(source, { filename: bundle_path });

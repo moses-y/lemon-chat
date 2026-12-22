@@ -1,3 +1,5 @@
+// this file processes login challenges and updates the connected client list
+
 #include "clib.h"
 #include "session/session_internal.h"
 #include "msg/client/client_msg.h"
@@ -8,15 +10,17 @@
 /**
  * @brief verifies the RSA challenge and server DH mix before sending any response
  *
- * @param desktop_session_t* session -> worker-owned connection and local identity
+ * @param desktop_session_t* session -> worker connection and local identity
  * @param const cJSON* message -> decoded public_key_challenge payload
  *
- * @return boole -> 1 when the response was accepted by transport
+ * @return boole -> TRUE when the response was accepted by transport
  */
 boole server_msg__connection__process_challenge(desktop_session_t *session, const cJSON *message)
 {
     char challenge[1025] = { 0 };
-    boole complete = crypto_session__challenge(session->crypto, server_msg__read_string(message, "value"), challenge, sizeof(challenge)) && crypto_session__finish_negotiation(session->crypto, message);
+    boole complete = FALSE;
+
+    complete = crypto_session__challenge(session->crypto, server_msg__read_string(message, "value"), challenge, sizeof(challenge)) && crypto_session__finish_negotiation(session->crypto, message);
 
     // send response or report
     if (complete)
@@ -25,6 +29,8 @@ boole server_msg__connection__process_challenge(desktop_session_t *session, cons
     }
     else
     {
+        DBG_DESKTOP_LOG("Login challenge rejected");
+
         desktop_session__detail(session, "The identity challenge or server key exchange is invalid.", 1);
     }
 
@@ -34,19 +40,22 @@ boole server_msg__connection__process_challenge(desktop_session_t *session, cons
 }
 
 /**
- * @brief validates and inserts one server client record. Identity is its existing public key
+ * @brief adds or updates a client and preserves settings for a matching identity
  *
- * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
+ * @param desktop_session_t* session -> session managed by the worker
  * @param const cJSON* data -> borrowed server state record
  *
- * @return boole -> 1 when the bounded state accepted this client
+ * @return boole -> TRUE when the bounded state accepted this client
  */
 boole server_msg__connection__read_client(desktop_session_t *session, const cJSON *data)
 {
     desktop_client_t client = { 0 };
-    const char *public_key = server_msg__read_string(data, "public_key");
+    const char *public_key = NULL_POINTER;
     int64 slot = -1;
-    int64 audio = server_msg__read_number(data, "audio_state");
+    int64 audio = 0;
+
+    public_key = server_msg__read_string(data, "public_key");
+    audio = server_msg__read_number(data, "audio_state");
 
     // read the client fields
     client.id = server_msg__read_number(data, "client_id");
@@ -60,7 +69,9 @@ boole server_msg__connection__read_client(desktop_session_t *session, const cJSO
     slot = desktop_session__client(session, client.id);
     if (client.id < 0 || !clib__string_copy(client.name, sizeof(client.name), server_msg__read_string(data, "username")) || clib__strlen(public_key) >= sizeof(session->client_keys[0]) || (slot < 0 && session->model.client_count == DESKTOP_SESSION_CLIENTS))
     {
-        return 0;
+        DBG_DESKTOP_LOG("Rejected an invalid client record");
+
+        return FALSE;
     }
 
     // choose the client serial
@@ -98,5 +109,5 @@ boole server_msg__connection__read_client(desktop_session_t *session, const cJSO
             desktop_session__keys_reset(session);
         }
     }
-    return 1;
+    return TRUE;
 }

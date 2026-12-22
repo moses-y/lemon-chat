@@ -23,12 +23,14 @@ public class ServerProcessTest
         final AtomicInteger exit = new AtomicInteger(-1);
         final AtomicReference<String> error = new AtomicReference<>();
 
-        @Override public void Ready()
+        @Override
+        public void Ready()
         {
             ready.countDown();
         }
 
-        @Override public void Finished(int code, String failure)
+        @Override
+        public void Finished(int code, String failure)
         {
             exit.set(code);
             error.set(failure);
@@ -48,7 +50,8 @@ public class ServerProcessTest
         return Arrays.asList(java.getPath(), "-cp", classes, Child.class.getName(), mode);
     }
 
-    @Test public void DuplicateStartIsRejectedAndStopReapsChild() throws Exception
+    @Test
+    public void DuplicateStartIsRejectedAndStopReapsChild() throws Exception
     {
         File directory = Files.createTempDirectory("lemon-process-test").toFile();
         File log = new File(directory, "server.log");
@@ -75,7 +78,8 @@ public class ServerProcessTest
         }
     }
 
-    @Test public void EarlyStopNeverLeavesAChildRunning() throws Exception
+    @Test
+    public void EarlyStopNeverLeavesAChildRunning() throws Exception
     {
         File directory = Files.createTempDirectory("lemon-early-stop").toFile();
         File log = new File(directory, "server.log");
@@ -99,7 +103,8 @@ public class ServerProcessTest
         }
     }
 
-    @Test public void LargeOutputIsDrainedAndLogRemainsBounded() throws Exception
+    @Test
+    public void LargeOutputIsDrainedAndLogRemainsBounded() throws Exception
     {
         File directory = Files.createTempDirectory("lemon-log-test").toFile();
         File log = new File(directory, "server.log");
@@ -124,13 +129,13 @@ public class ServerProcessTest
         }
     }
 
-    @Test public void MissingExecutableReportsFailure() throws Exception
+    @Test
+    public void MissingExecutableReportsFailure() throws Exception
     {
         File directory = Files.createTempDirectory("lemon-missing-test").toFile();
         ServerProcess runner = new ServerProcess();
         Result result = new Result();
-        assertTrue(runner.Start(Collections.singletonList(new File(directory, "missing-binary").getPath()), directory,
-                                new File(directory, "server.log"), result));
+        assertTrue(runner.Start(Collections.singletonList(new File(directory, "missing-binary").getPath()), directory, new File(directory, "server.log"), result));
         assertTrue(result.done.await(10, TimeUnit.SECONDS));
         assertNotNull(result.error.get());
         assertFalse(runner.IsActive());

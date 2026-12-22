@@ -1,5 +1,4 @@
 // this file configures Funnel using the installed Tailscale program
-// funnel is one of the solutions for self-hosting behind CGNAT
 
 #include "tailscale.h"
 #include "../clib/clib.h"
@@ -22,9 +21,9 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-extern char **environ;
 #endif
 
+// local defines
 #ifndef LEMON_TAILSCALE_TIMEOUT_MS
 #define LEMON_TAILSCALE_TIMEOUT_MS 10000
 #endif
@@ -32,11 +31,13 @@ extern char **environ;
 #define LEMON_TAILSCALE_OUTPUT_LIMIT 65536
 #endif
 
-static boole g_tailscale_ready = FALSE;
-static char g_tailscale_hostname[256];
-
-// declarations
+// static function declarations
 static boole _tailscale_internal__find_executable(char *path, uint64 capacity);
+#if defined(_WIN32) || defined(WIN32)
+static boole _tailscale_internal__append_argument(char *command, uint64 capacity, cstring argument);
+#elif !defined(__ANDROID__)
+static uint64 _tailscale_internal__milliseconds(void);
+#endif
 static int64 _tailscale_internal__run(const char *const *arguments, char *output, uint64 capacity);
 static void _tailscale_internal__print_error(cstring operation, int64 result, cstring output);
 static cJSON *_tailscale_internal__read_json(const char *const *arguments, cstring operation, boole allow_empty);
@@ -44,19 +45,172 @@ static boole _tailscale_internal__read_hostname(cJSON *status);
 static boole _tailscale_internal__has_foreground_port(cJSON *status, int64 public_port, uint64 depth);
 static int64 _tailscale_internal__check_route(cJSON *status, int64 public_port, cstring target);
 static boole _tailscale_internal__set_route(int64 public_port, cstring target);
-#if defined(_WIN32) || defined(WIN32)
-static boole _tailscale_internal__append_argument(char *command, uint64 capacity, cstring argument);
-#elif !defined(__ANDROID__)
-static uint64 _tailscale_internal__milliseconds(void);
+
+#if !defined(_WIN32) && !defined(WIN32) && !defined(__ANDROID__)
+extern char **environ;
 #endif
+
+// file globals
+static boole g_tailscale_ready = FALSE;
+static char g_tailscale_hostname[256];
+
+/**
+ * @brief checks whether the Tailscale command line program is installed
+ *
+ * @return boole -> TRUE if startup can locate an executable
+ */
+boole tailscale__is_available(void)
+{
+    char executable[1024] = { 0 };
+
+    return _tailscale_internal__find_executable(executable, sizeof(executable));
+}
+
+/**
+ * @brief configures public page and WebSocket routes when Funnel is enabled
+ *
+ * @return boole -> TRUE if both configured public routes were verified
+ */
+boole tailscale__configure(void)
+{
+    const char *status_arguments[] = { "status", "--json", "--peers=false", NULL_POINTER };
+    const char *funnel_arguments[] = { "funnel", "status", "--json", NULL_POINTER };
+    cJSON *status = NULL_POINTER;
+    char page_target[64] = { 0 };
+    char chat_target[64] = { 0 };
+    int64 page_state = -1;
+    int64 chat_state = -1;
+    boole success = FALSE;
+
+    // reset the state
+    g_tailscale_ready = FALSE;
+    g_tailscale_hostname[0] = 0;
+
+    // funnel is not enabled
+    if (g_server_settings.is_tailscale_funnel_enabled == FALSE)
+    {
+        return FALSE;
+    }
+
+    RUNTIME_ANDROID
+    {
+        printf("%s Automatic Funnel setup requires the Tailscale command line program, which is not available in the Android app. Direct WS remains available.\n", g_mark_warn);
+        return FALSE;
+    }
+
+    // check the ports
+    if (g_server_settings.http_port < 1 || g_server_settings.http_port > 65535 || g_server_settings.websocket_port < 1 || g_server_settings.websocket_port > 65535 || (g_server_settings.wss_port != 8443 && g_server_settings.wss_port != 10000))
+    {
+        printf("%s Funnel needs a valid HTTP backend port and public WSS port 8443 or 10000. Check server_settings.json.\n", g_mark_warn);
+        return FALSE;
+    }
+
+    // read the Tailscale status
+    status = _tailscale_internal__read_json(status_arguments, "status", FALSE);
+    if (status == NULL_POINTER)
+    {
+        return FALSE;
+    }
+
+    // read the host name
+    success = _tailscale_internal__read_hostname(status);
+    if (!success)
+    {
+        cJSON_Delete(status);
+        printf("%s A running Tailscale connection with a valid ts.net address is required for Funnel.\n", g_mark_warn);
+        return FALSE;
+    }
+    cJSON_Delete(status);
+
+    // read the Funnel status
+    status = _tailscale_internal__read_json(funnel_arguments, "Funnel status", TRUE);
+    if (status == NULL_POINTER)
+    {
+        return FALSE;
+    }
+
+    // build the local targets
+    clib__string_format(page_target, sizeof(page_target), "http://127.0.0.1:%lld", g_server_settings.http_port);
+    clib__string_format(chat_target, sizeof(chat_target), "http://127.0.0.1:%lld", g_server_settings.websocket_port);
+
+    // check both routes
+    page_state = _tailscale_internal__check_route(status, 443, page_target);
+    chat_state = _tailscale_internal__check_route(status, g_server_settings.wss_port, chat_target);
+    cJSON_Delete(status);
+
+    // report a conflict
+    if (page_state < 0 || chat_state < 0)
+    {
+        printf("%s Funnel port %lld already has a conflicting service or private paths. Check tailscale funnel status and tailscale serve status. No routes were changed.\n", g_mark_warn, page_state < 0 ? (int64)443 : g_server_settings.wss_port);
+        return FALSE;
+    }
+
+    // report the route update
+    if (page_state > 0 || chat_state > 0)
+    {
+        printf("%s Updating Lemon Chat Funnel routes for %s. Existing matching public routes are kept.\n", g_mark_info, g_tailscale_hostname);
+    }
+
+    // set the page route
+    if (page_state > 0 && !_tailscale_internal__set_route(443, page_target))
+    {
+        return FALSE;
+    }
+
+    // set the chat route
+    if (chat_state > 0 && !_tailscale_internal__set_route(g_server_settings.wss_port, chat_target))
+    {
+        printf("%s The page route is configured but the chat route failed. Check tailscale funnel status.\n", g_mark_warn);
+        return FALSE;
+    }
+
+    // check both routes again
+    status = _tailscale_internal__read_json(funnel_arguments, "Funnel verification", TRUE);
+    if (status != NULL_POINTER)
+    {
+        g_tailscale_ready = _tailscale_internal__check_route(status, 443, page_target) == 0 && _tailscale_internal__check_route(status, g_server_settings.wss_port, chat_target) == 0;
+        cJSON_Delete(status);
+    }
+
+    // report the failure
+    if (g_tailscale_ready == FALSE)
+    {
+        printf("%s Funnel routes could not be verified. Direct WS remains available.\n", g_mark_warn);
+    }
+    return g_tailscale_ready;
+}
+
+/**
+ * @brief reports whether both Funnel routes were verified at startup
+ *
+ * @return boole -> TRUE if the public addresses are ready to print
+ */
+boole tailscale__is_ready(void)
+{
+    return g_tailscale_ready;
+}
+
+/**
+ * @brief prints the verified public page and WebSocket addresses
+ *
+ * @return void
+ */
+void tailscale__print_addresses(void)
+{
+    if (g_tailscale_ready == TRUE)
+    {
+        printf("  %s  public page        https://%s/\n", g_mark_info, g_tailscale_hostname);
+        printf("  %s  public chat        wss://%s:%lld/\n", g_mark_info, g_tailscale_hostname, g_server_settings.wss_port);
+    }
+}
 
 /**
  * @brief locates the same Tailscale executable used during startup
  *
- * @param char* path Buffer receiving its absolute path
- * @param uint64 capacity Buffer size in bytes
+ * @param char* path -> buffer receiving its absolute path
+ * @param uint64 capacity -> buffer size in bytes
  *
- * @return boole Whether the executable is installed
+ * @return boole -> TRUE if the executable is installed
  */
 static boole _tailscale_internal__find_executable(char *path, uint64 capacity)
 {
@@ -97,35 +251,26 @@ static boole _tailscale_internal__find_executable(char *path, uint64 capacity)
 #endif
 }
 
-/**
- * @brief checks whether the Tailscale command line program is installed
- *
- * @return boole Whether startup can locate an executable
- */
-boole tailscale__is_available(void)
-{
-    char executable[1024] = { 0 };
-
-    return _tailscale_internal__find_executable(executable, sizeof(executable));
-}
-
 #if defined(_WIN32) || defined(WIN32)
 /**
  * @brief quotes one argument for the Windows process API
  *
- * @param char* command command buffer receiving the argument
- * @param uint64 capacity buffer size in bytes
- * @param cstring argument argument to append
+ * @param char* command -> command buffer receiving the argument
+ * @param uint64 capacity -> buffer size in bytes
+ * @param cstring argument -> argument to append
  *
- * @return boole whether the argument fit
+ * @return boole -> TRUE if the argument fit
  */
 static boole _tailscale_internal__append_argument(char *command, uint64 capacity, cstring argument)
 {
-    uint64 position = clib__strlen(command);
+    uint64 position = 0;
     uint64 slashes = 0;
     uint64 count = 0;
-    const char *cursor = argument;
+    const char *cursor = NULL_POINTER;
     char current = 0;
+
+    position = clib__strlen(command);
+    cursor = argument;
 
     // check the buffer space
     if (position + 4 >= capacity)
@@ -190,7 +335,7 @@ static boole _tailscale_internal__append_argument(char *command, uint64 capacity
 /**
  * @brief returns elapsed milliseconds from a monotonic clock
  *
- * @return uint64 elapsed milliseconds
+ * @return uint64 -> elapsed milliseconds
  */
 static uint64 _tailscale_internal__milliseconds(void)
 {
@@ -204,11 +349,11 @@ static uint64 _tailscale_internal__milliseconds(void)
 /**
  * @brief runs Tailscale with bounded output and a timeout
  *
- * @param const char* const* arguments Arguments after the executable name
- * @param char* output Buffer receiving combined standard output and error
- * @param uint64 capacity Output buffer size in bytes
+ * @param const char* const* arguments -> arguments after the executable name
+ * @param char* output -> buffer receiving combined standard output and error
+ * @param uint64 capacity -> output buffer size in bytes
  *
- * @return int64 Process exit code, or a negative execution error
+ * @return int64 -> process exit code, or a negative execution error
  */
 static int64 _tailscale_internal__run(const char *const *arguments, char *output, uint64 capacity)
 {
@@ -235,21 +380,21 @@ static int64 _tailscale_internal__run(const char *const *arguments, char *output
     DWORD available = 0; // PeekNamedPipe writes a DWORD
     DWORD received = 0; // ReadFile writes a DWORD
     DWORD exit_code = 0; // GetExitCodeProcess writes a DWORD
-    uint64 started = 0;
+    uint64 started_ms = 0;
     boole running = FALSE;
 #else
     char *argv[16] = { 0 };
-    int descriptors[2] = { -1, -1 }; // pipe writes native descriptors
-    int status = 0; // waitpid writes an int
+    int32 descriptors[2] = { -1, -1 }; // pipe writes native descriptors
+    int32 status = 0; // waitpid writes an int
     int64 spawn_result = 0;
-    int flags = 0; // fcntl expects an int mask
+    int32 flags = 0; // fcntl expects an int mask
     int64 received = 0;
     pid_t process = 0;
     pid_t waited = 0;
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attributes;
     struct timespec pause = { 0, 10000000 };
-    uint64 started = 0;
+    uint64 started_ms = 0;
     boole finished = FALSE;
     char overflow = 0;
 #endif
@@ -325,11 +470,11 @@ static int64 _tailscale_internal__run(const char *const *arguments, char *output
     input = INVALID_HANDLE_VALUE;
 
     // read output until end
-    started = GetTickCount64();
+    started_ms = GetTickCount64();
     for (;;)
     {
         // stop after the timeout
-        if (GetTickCount64() - started >= LEMON_TAILSCALE_TIMEOUT_MS)
+        if (GetTickCount64() - started_ms >= LEMON_TAILSCALE_TIMEOUT_MS)
         {
             result = -2;
             break;
@@ -485,11 +630,11 @@ cleanup:
     }
 
     // read output until end
-    started = _tailscale_internal__milliseconds();
+    started_ms = _tailscale_internal__milliseconds();
     for (;;)
     {
         // stop after the timeout
-        if (_tailscale_internal__milliseconds() - started >= LEMON_TAILSCALE_TIMEOUT_MS)
+        if (_tailscale_internal__milliseconds() - started_ms >= LEMON_TAILSCALE_TIMEOUT_MS)
         {
             result = -2;
             break;
@@ -573,14 +718,16 @@ cleanup:
 /**
  * @brief prints a bounded diagnostic without terminal control characters
  *
- * @param cstring operation operation that failed
- * @param int64 result process exit code or execution error
- * @param cstring output diagnostic returned by Tailscale
+ * @param cstring operation -> operation that failed
+ * @param int64 result -> process exit code or execution error
+ * @param cstring output -> diagnostic returned by Tailscale
+ *
+ * @return void
  */
 static void _tailscale_internal__print_error(cstring operation, int64 result, cstring output)
 {
     uint64 index = 0;
-    ubyte current = 0;
+    uint8 current = 0;
 
     // print the failure reason
     printf("%s Tailscale %s failed", g_mark_warn, operation);
@@ -606,7 +753,7 @@ static void _tailscale_internal__print_error(cstring operation, int64 result, cs
         printf("    ");
         for (index = 0; index < 2048 && output[index] != 0; index++)
         {
-            current = (ubyte)output[index];
+            current = (uint8)output[index];
             if (current >= 32 && current < 127)
             {
                 putchar(current);
@@ -623,11 +770,11 @@ static void _tailscale_internal__print_error(cstring operation, int64 result, cs
 /**
  * @brief reads one JSON response from Tailscale
  *
- * @param const char* const* arguments CLI arguments
- * @param cstring operation diagnostic name
- * @param boole allow_empty whether JSON null means no configured routes
+ * @param const char* const* arguments -> cLI arguments
+ * @param cstring operation -> diagnostic name
+ * @param boole allow_empty -> whether JSON null means no configured routes
  *
- * @return cJSON* response owned by the caller or NULL_POINTER
+ * @return cJSON* -> response owned by the caller or NULL_POINTER
  */
 static cJSON *_tailscale_internal__read_json(const char *const *arguments, cstring operation, boole allow_empty)
 {
@@ -677,19 +824,23 @@ static cJSON *_tailscale_internal__read_json(const char *const *arguments, cstri
 /**
  * @brief reads a valid Tailscale hostname from a running daemon
  *
- * @param cJSON* status Tailscale status response
+ * @param cJSON* status -> tailscale status response
  *
- * @return boole whether a usable hostname was found
+ * @return boole -> TRUE if a usable hostname was found
  */
 static boole _tailscale_internal__read_hostname(cJSON *status)
 {
-    cJSON *state = cJSON_GetObjectItemCaseSensitive(status, "BackendState");
-    cJSON *self = cJSON_GetObjectItemCaseSensitive(status, "Self");
-    cJSON *name = cJSON_GetObjectItemCaseSensitive(self, "DNSName");
+    cJSON *state = NULL_POINTER;
+    cJSON *self = NULL_POINTER;
+    cJSON *name = NULL_POINTER;
     uint64 length = 0;
     uint64 index = 0;
     uint64 label = 0;
-    ubyte current = 0;
+    uint8 current = 0;
+
+    state = cJSON_GetObjectItemCaseSensitive(status, "BackendState");
+    self = cJSON_GetObjectItemCaseSensitive(status, "Self");
+    name = cJSON_GetObjectItemCaseSensitive(self, "DNSName");
 
     // check Tailscale is running
     if (!cJSON_IsString(state) || clib__strcmp(state->valuestring, "Running") != 0)
@@ -720,7 +871,7 @@ static boole _tailscale_internal__read_hostname(cJSON *status)
     // check and copy characters
     for (index = 0; index < length; index++)
     {
-        current = (ubyte)name->valuestring[index];
+        current = (uint8)name->valuestring[index];
         if (current == '.')
         {
             // check the label end
@@ -763,15 +914,15 @@ static boole _tailscale_internal__read_hostname(cJSON *status)
 /**
  * @brief checks whether a temporary Tailscale session owns the selected port
  *
- * @param cJSON* status Funnel configuration
- * @param int64 public_port Port required by Lemon Chat
- * @param uint64 depth Number of nested configurations already checked
+ * @param cJSON* status -> funnel configuration
+ * @param int64 public_port -> port required by Lemon Chat
+ * @param uint64 depth -> number of nested configurations already checked
  *
- * @return boole Whether the port is occupied or the configuration is invalid
+ * @return boole -> TRUE if the port is occupied or the configuration is invalid
  */
 static boole _tailscale_internal__has_foreground_port(cJSON *status, int64 public_port, uint64 depth)
 {
-    cJSON *foreground = cJSON_GetObjectItemCaseSensitive(status, "Foreground");
+    cJSON *foreground = NULL_POINTER;
     cJSON *child = NULL_POINTER;
     cJSON *entry = NULL_POINTER;
     cJSON *tcp = NULL_POINTER;
@@ -781,6 +932,8 @@ static boole _tailscale_internal__has_foreground_port(cJSON *status, int64 publi
     uint64 name_length = 0;
     uint64 suffix_length = 0;
     boole has_foreground_port = FALSE;
+
+    foreground = cJSON_GetObjectItemCaseSensitive(status, "Foreground");
 
     // no foreground configuration
     if (foreground == NULL_POINTER)
@@ -843,11 +996,11 @@ static boole _tailscale_internal__has_foreground_port(cJSON *status, int64 publi
 /**
  * @brief checks that the selected port has no conflicting service
  *
- * @param cJSON* status Funnel configuration
- * @param int64 public_port Public HTTPS port
- * @param cstring target Expected local HTTP address
+ * @param cJSON* status -> funnel configuration
+ * @param int64 public_port -> public HTTPS port
+ * @param cstring target -> expected local HTTP address
  *
- * @return int64 Negative for conflict or zero if ready or one if setup is needed
+ * @return int64 -> negative for conflict or zero if ready or one if setup is needed
  */
 static int64 _tailscale_internal__check_route(cJSON *status, int64 public_port, cstring target)
 {
@@ -856,9 +1009,9 @@ static int64 _tailscale_internal__check_route(cJSON *status, int64 public_port, 
     char suffix[20] = { 0 };
     uint64 name_length = 0;
     uint64 suffix_length = 0;
-    cJSON *tcp_map = cJSON_GetObjectItemCaseSensitive(status, "TCP");
-    cJSON *web_map = cJSON_GetObjectItemCaseSensitive(status, "Web");
-    cJSON *public_map = cJSON_GetObjectItemCaseSensitive(status, "AllowFunnel");
+    cJSON *tcp_map = NULL_POINTER;
+    cJSON *web_map = NULL_POINTER;
+    cJSON *public_map = NULL_POINTER;
     cJSON *tcp = NULL_POINTER;
     cJSON *web = NULL_POINTER;
     cJSON *handlers = NULL_POINTER;
@@ -868,6 +1021,10 @@ static int64 _tailscale_internal__check_route(cJSON *status, int64 public_port, 
     boole public = FALSE;
     boole root_matches = FALSE;
     boole has_foreground_port = FALSE;
+
+    tcp_map = cJSON_GetObjectItemCaseSensitive(status, "TCP");
+    web_map = cJSON_GetObjectItemCaseSensitive(status, "Web");
+    public_map = cJSON_GetObjectItemCaseSensitive(status, "AllowFunnel");
 
     // build port and endpoint
     clib__string_format(port, sizeof(port), "%lld", public_port);
@@ -964,10 +1121,10 @@ static int64 _tailscale_internal__check_route(cJSON *status, int64 public_port, 
 /**
  * @brief enables one root path without resetting other Funnel routes
  *
- * @param int64 public_port public HTTPS port
- * @param cstring target local HTTP address
+ * @param int64 public_port -> public HTTPS port
+ * @param cstring target -> local HTTP address
  *
- * @return boole whether Tailscale accepted the command
+ * @return boole -> TRUE if Tailscale accepted the command
  */
 static boole _tailscale_internal__set_route(int64 public_port, cstring target)
 {
@@ -996,139 +1153,4 @@ static boole _tailscale_internal__set_route(int64 public_port, cstring target)
     // free the output buffer
     free(output);
     return result == 0;
-}
-
-/**
- * @brief configures public page and WebSocket routes when Funnel is enabled
- *
- * @return boole whether both configured public routes were verified
- */
-boole tailscale__configure(void)
-{
-    const char *status_arguments[] = { "status", "--json", "--peers=false", NULL_POINTER };
-    const char *funnel_arguments[] = { "funnel", "status", "--json", NULL_POINTER };
-    cJSON *status = NULL_POINTER;
-    char page_target[64] = { 0 };
-    char chat_target[64] = { 0 };
-    int64 page_state = -1;
-    int64 chat_state = -1;
-    boole success = FALSE;
-
-    // reset the state
-    g_tailscale_ready = FALSE;
-    g_tailscale_hostname[0] = 0;
-
-    // funnel is not enabled
-    if (g_server_settings.is_tailscale_funnel_enabled == FALSE)
-    {
-        return FALSE;
-    }
-#if defined(__ANDROID__)
-    // not available on Android
-    printf("%s Automatic Funnel setup requires the Tailscale command line program, which is not available in the Android app. Direct WS remains available.\n", g_mark_warn);
-    return FALSE;
-#endif
-
-    // check the ports
-    if (g_server_settings.http_port < 1 || g_server_settings.http_port > 65535 || g_server_settings.websocket_port < 1 || g_server_settings.websocket_port > 65535 || (g_server_settings.wss_port != 8443 && g_server_settings.wss_port != 10000))
-    {
-        printf("%s Funnel needs a valid HTTP backend port and public WSS port 8443 or 10000. Check server_settings.json.\n", g_mark_warn);
-        return FALSE;
-    }
-
-    // read the Tailscale status
-    status = _tailscale_internal__read_json(status_arguments, "status", FALSE);
-    if (status == NULL_POINTER)
-    {
-        return FALSE;
-    }
-
-    // read the host name
-    success = _tailscale_internal__read_hostname(status);
-    if (!success)
-    {
-        cJSON_Delete(status);
-        printf("%s A running Tailscale connection with a valid ts.net address is required for Funnel.\n", g_mark_warn);
-        return FALSE;
-    }
-    cJSON_Delete(status);
-
-    // read the Funnel status
-    status = _tailscale_internal__read_json(funnel_arguments, "Funnel status", TRUE);
-    if (status == NULL_POINTER)
-    {
-        return FALSE;
-    }
-
-    // build the local targets
-    clib__string_format(page_target, sizeof(page_target), "http://127.0.0.1:%lld", g_server_settings.http_port);
-    clib__string_format(chat_target, sizeof(chat_target), "http://127.0.0.1:%lld", g_server_settings.websocket_port);
-
-    // check both routes
-    page_state = _tailscale_internal__check_route(status, 443, page_target);
-    chat_state = _tailscale_internal__check_route(status, g_server_settings.wss_port, chat_target);
-    cJSON_Delete(status);
-
-    // report a conflict
-    if (page_state < 0 || chat_state < 0)
-    {
-        printf("%s Funnel port %lld already has a conflicting service or private paths. Check tailscale funnel status and tailscale serve status. No routes were changed.\n", g_mark_warn, page_state < 0 ? (int64)443 : g_server_settings.wss_port);
-        return FALSE;
-    }
-
-    // report the route update
-    if (page_state > 0 || chat_state > 0)
-    {
-        printf("%s Updating Lemon Chat Funnel routes for %s. Existing matching public routes are kept.\n", g_mark_info, g_tailscale_hostname);
-    }
-
-    // set the page route
-    if (page_state > 0 && !_tailscale_internal__set_route(443, page_target))
-    {
-        return FALSE;
-    }
-
-    // set the chat route
-    if (chat_state > 0 && !_tailscale_internal__set_route(g_server_settings.wss_port, chat_target))
-    {
-        printf("%s The page route is configured but the chat route failed. Check tailscale funnel status.\n", g_mark_warn);
-        return FALSE;
-    }
-
-    // check both routes again
-    status = _tailscale_internal__read_json(funnel_arguments, "Funnel verification", TRUE);
-    if (status != NULL_POINTER)
-    {
-        g_tailscale_ready = _tailscale_internal__check_route(status, 443, page_target) == 0 && _tailscale_internal__check_route(status, g_server_settings.wss_port, chat_target) == 0;
-        cJSON_Delete(status);
-    }
-
-    // report the failure
-    if (g_tailscale_ready == FALSE)
-    {
-        printf("%s Funnel routes could not be verified. Direct WS remains available.\n", g_mark_warn);
-    }
-    return g_tailscale_ready;
-}
-
-/**
- * @brief reports whether both Funnel routes were verified at startup
- *
- * @return boole whether the public addresses are ready to print
- */
-boole tailscale__is_ready(void)
-{
-    return g_tailscale_ready;
-}
-
-/**
- * @brief prints the verified public page and WebSocket addresses
- */
-void tailscale__print_addresses(void)
-{
-    if (g_tailscale_ready == TRUE)
-    {
-        printf("  %s  public page        https://%s/\n", g_mark_info, g_tailscale_hostname);
-        printf("  %s  public chat        wss://%s:%lld/\n", g_mark_info, g_tailscale_hostname, g_server_settings.wss_port);
-    }
 }

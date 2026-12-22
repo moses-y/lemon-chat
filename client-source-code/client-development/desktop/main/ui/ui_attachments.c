@@ -1,3 +1,5 @@
+// this file handles attachment transfers and chat display settings
+
 #include "ui/ui_layout.h"
 #include "ui/ui_headers.h"
 #include "ui/ui_attachments.h"
@@ -8,129 +10,28 @@
 #include "widgets/widget_filepicker.h"
 #include "mbedtls/platform_util.h"
 
-static desktop_session_t *g_attachment_session;
-static desktop_session_view_t *g_attachment_view;
-static desktop_settings_t *g_attachment_settings;
-static desktop_attachment_request_t g_attachment_request;
-static uint64 g_attachment_save_id;
-
-// declarations
+// static function declarations
+static const desktop_attachment_t *_ui_attachments_internal__find(uint64 id);
 static void _ui_attachments_internal__text(const char *id, const char *text);
 static void _ui_attachments_internal__panel(const char *id, boole visible);
+static gui_node_t *_ui_attachments_internal__node(gui_node_t *parent, gui_node_type_e type, const char *text, const char *klass, uint64 id);
 static void _ui_attachments_internal__open(gui_event_t *event);
 static void _ui_attachments_internal__close(gui_event_t *event);
 static void _ui_attachments_internal__pick(gui_event_t *event);
 static void _ui_attachments_internal__submit(gui_event_t *event);
 static void _ui_attachments_internal__action(gui_event_t *event);
+static void _ui_attachments_internal__values(gui_event_t *event);
 static void _ui_attachments_internal__settings(gui_event_t *event);
 static void _ui_attachments_internal__theme(gui_event_t *event);
 static void _ui_attachments_internal__close_settings(gui_event_t *event);
 static void _ui_attachments_internal__save_settings(gui_event_t *event);
-static void _ui_attachments_internal__values(gui_event_t *event);
-static gui_node_t *_ui_attachments_internal__node(gui_node_t *parent, gui_node_type_e type, const char *text, const char *klass, uint64 id);
-static const desktop_attachment_t *_ui_attachments_internal__find(uint64 id);
 
-/**
- * @brief finds display metadata by stable ID. No worker-owned payload is exposed
- *
- * @param uint64 id -> selected attachment
- *
- * @return const desktop_attachment_t* -> borrowed GUI snapshot or NULL
- */
-static const desktop_attachment_t *_ui_attachments_internal__find(uint64 id)
-{
-    int64 index = 0;
-
-    // find the attachment
-    for (index = 0; index < DESKTOP_ATTACHMENT_COUNT; index++)
-    {
-        if (g_attachment_view->attachments.items[index].id == id)
-        {
-            return &g_attachment_view->attachments.items[index];
-        }
-    }
-    return NULL;
-}
-
-/**
- * @brief copies a plain label and requests a redraw without interpreting markup
- *
- * @param const char* id -> existing control ID
- * @param const char* text -> copied text
- *
- * @return void
- */
-static void _ui_attachments_internal__text(const char *id, const char *text)
-{
-    gui_node_t *node = scene__find_by_id((char *)id);
-
-    // set the new text
-    if (node)
-    {
-        scene__set_text(node, text, clib__strlen(text));
-    }
-#ifdef _WIN32
-    // request a redraw
-    platform_win32__request_render();
-#endif
-}
-
-/**
- * @brief opens only the floating panel, preserving interaction with chat outside it
- *
- * @param const char* id -> panel ID
- * @param boole visible -> desired visibility
- *
- * @return void
- */
-static void _ui_attachments_internal__panel(const char *id, boole visible)
-{
-    gui_node_t *node = scene__find_by_id((char *)id);
-
-    // change the visibility
-    if (node)
-    {
-        clib__string_copy(node->klass, sizeof(node->klass), visible ? "column panel" : "column panel hidden");
-        if (visible)
-        {
-            desktop_ui_layout__raise(node);
-        }
-    }
-#ifdef _WIN32
-    // request a redraw
-    platform_win32__request_render();
-#endif
-}
-
-/**
- * @brief appends a scene owned control. Attachment IDs are values, never borrowed record pointers
- *
- * @param gui_node_t* parent -> scene owned row
- * @param gui_node_type_e type -> label or button
- * @param const char* text -> copied plain text
- * @param const char* klass -> copied class
- * @param uint64 id -> stable attachment ID
- *
- * @return gui_node_t* -> scene owned node or NULL
- */
-static gui_node_t *_ui_attachments_internal__node(gui_node_t *parent, gui_node_type_e type, const char *text, const char *klass, uint64 id)
-{
-    gui_node_t *node = parent ? scene__node_new(type) : NULL;
-
-    // add the new node
-    if (node)
-    {
-        scene__set_text(node, text, clib__strlen(text));
-        clib__string_copy(node->klass, sizeof(node->klass), klass);
-        node->user_data = (void *)(nuint)id;
-        if (type == GUI_NODE_TYPE__BUTTON)
-        {
-            scene__set_on_click(node, "on_attachment_action");
-        }
-        scene__add_child(parent, node);
-    }
-    return node;
-}
+// file globals
+static desktop_session_t *g_attachment_session;
+static desktop_session_view_t *g_attachment_view;
+static desktop_settings_t *g_attachment_settings;
+static desktop_attachment_request_t g_attachment_request;
+static uint64 g_attachment_save_id;
 
 /**
  * @brief displays progress, explicit offer decisions and save controls for one transfer
@@ -142,9 +43,11 @@ static gui_node_t *_ui_attachments_internal__node(gui_node_t *parent, gui_node_t
  */
 void desktop_ui_attachments__append(gui_node_t *parent, uint64 id)
 {
-    const desktop_attachment_t *attachment = _ui_attachments_internal__find(id);
+    const desktop_attachment_t *attachment = NULL_POINTER;
     gui_node_t *actions = NULL_POINTER;
     char text[384] = { 0 };
+
+    attachment = _ui_attachments_internal__find(id);
 
     // report a missing attachment
     if (!attachment)
@@ -192,6 +95,197 @@ void desktop_ui_attachments__append(gui_node_t *parent, uint64 id)
 }
 
 /**
+ * @brief applies saved display scale only to the conversation and forwards receiving choices to the session
+ *
+ * @return void
+ */
+void desktop_ui_attachments__apply(void)
+{
+    desktop_chat_preferences_t *preferences = NULL_POINTER;
+
+    preferences = &g_attachment_settings->chat;
+
+    // replace the wrong values
+    if (preferences->image_width < 64 || preferences->image_width > 1024)
+    {
+        preferences->image_width = 480;
+    }
+    if (preferences->image_height < 64 || preferences->image_height > 1024)
+    {
+        preferences->image_height = 360;
+    }
+    if (preferences->scale_percent < 75 || preferences->scale_percent > 150)
+    {
+        preferences->scale_percent = 100;
+    }
+
+    // apply the chat scale
+    if (!desktop_ui_theme__scale(preferences->scale_percent))
+    {
+        _ui_attachments_internal__text("chat-settings-result", "This theme has no room for the chat size rules.");
+    }
+
+    // set the attachment preferences
+    desktop_attachments__preferences(desktop_session__attachments(g_attachment_session), preferences);
+
+    // apply the chat format
+    desktop_ui_chat_format__apply();
+    DESKTOP_UI_REQUEST_RENDER();
+}
+
+/**
+ * @brief registers attachment controls against stable GUI state and the session owned manager
+ *
+ * @param desktop_session_t* session -> borrowed session
+ * @param desktop_session_view_t* view -> borrowed GUI snapshot
+ * @param desktop_settings_t* settings -> borrowed saved settings
+ *
+ * @return void
+ */
+void desktop_ui_attachments__initialize(desktop_session_t *session, desktop_session_view_t *view, desktop_settings_t *settings)
+{
+    // store the arguments
+    g_attachment_session = session;
+    g_attachment_view = view;
+    g_attachment_settings = settings;
+
+    // register the handlers
+    scene__register_handler("on_attachment_open", _ui_attachments_internal__open);
+    scene__register_handler("on_attachment_close", _ui_attachments_internal__close);
+    scene__register_handler("on_attachment_pick", _ui_attachments_internal__pick);
+    scene__register_handler("on_attachment_submit", _ui_attachments_internal__submit);
+    scene__register_handler("on_attachment_action", _ui_attachments_internal__action);
+    scene__register_handler("on_chat_settings", _ui_attachments_internal__settings);
+    scene__register_handler("on_chat_theme", _ui_attachments_internal__theme);
+    scene__register_handler("on_chat_settings_close", _ui_attachments_internal__close_settings);
+    scene__register_handler("on_chat_settings_save", _ui_attachments_internal__save_settings);
+    scene__register_handler("on_chat_settings_values", _ui_attachments_internal__values);
+
+    // initialize the images
+    desktop_ui_images__initialize(desktop_session__attachments(session), &settings->chat);
+}
+
+/**
+ * @brief releases GPU ownership before shutdown and clears retained file selections
+ *
+ * @return void
+ */
+void desktop_ui_attachments__shutdown(void)
+{
+    // release the textures
+    desktop_ui_images__shutdown();
+
+    // clear the stored state
+    mbedtls_platform_zeroize(&g_attachment_request, sizeof(g_attachment_request));
+    g_attachment_save_id = 0;
+    g_attachment_session = NULL_POINTER;
+    g_attachment_view = NULL_POINTER;
+    g_attachment_settings = NULL_POINTER;
+}
+
+/**
+ * @brief finds display metadata by stable ID without exposing the worker payload
+ *
+ * @param uint64 id -> selected attachment
+ *
+ * @return const desktop_attachment_t* -> borrowed GUI snapshot or NULL_POINTER
+ */
+static const desktop_attachment_t *_ui_attachments_internal__find(uint64 id)
+{
+    int64 index = 0;
+
+    // find the attachment
+    for (index = 0; index < DESKTOP_ATTACHMENT_COUNT; index++)
+    {
+        if (g_attachment_view->attachments.items[index].id == id)
+        {
+            return &g_attachment_view->attachments.items[index];
+        }
+    }
+    return NULL_POINTER;
+}
+
+/**
+ * @brief copies a plain label and requests a redraw without interpreting markup
+ *
+ * @param const char* id -> existing control ID
+ * @param const char* text -> copied text
+ *
+ * @return void
+ */
+static void _ui_attachments_internal__text(const char *id, const char *text)
+{
+    gui_node_t *node = NULL_POINTER;
+
+    node = scene__find_by_id((char *)id);
+
+    // set the new text
+    if (node)
+    {
+        scene__set_text(node, text, clib__strlen(text));
+    }
+    DESKTOP_UI_REQUEST_RENDER();
+}
+
+/**
+ * @brief opens only the floating panel, preserving interaction with chat outside it
+ *
+ * @param const char* id -> panel ID
+ * @param boole visible -> desired visibility
+ *
+ * @return void
+ */
+static void _ui_attachments_internal__panel(const char *id, boole visible)
+{
+    gui_node_t *node = NULL_POINTER;
+
+    node = scene__find_by_id((char *)id);
+
+    // change the visibility
+    if (node)
+    {
+        clib__string_copy(node->klass, sizeof(node->klass), visible ? "column panel" : "column panel hidden");
+        if (visible)
+        {
+            desktop_ui_layout__raise(node);
+        }
+    }
+    DESKTOP_UI_REQUEST_RENDER();
+}
+
+/**
+ * @brief appends a scene owned control. Attachment IDs are values, never borrowed record pointers
+ *
+ * @param gui_node_t* parent -> scene owned row
+ * @param gui_node_type_e type -> label or button
+ * @param const char* text -> copied plain text
+ * @param const char* klass -> copied class
+ * @param uint64 id -> stable attachment ID
+ *
+ * @return gui_node_t* -> scene owned node or NULL_POINTER
+ */
+static gui_node_t *_ui_attachments_internal__node(gui_node_t *parent, gui_node_type_e type, const char *text, const char *klass, uint64 id)
+{
+    gui_node_t *node = NULL_POINTER;
+
+    node = parent ? scene__node_new(type) : NULL_POINTER;
+
+    // add the new node
+    if (node)
+    {
+        scene__set_text(node, text, clib__strlen(text));
+        clib__string_copy(node->klass, sizeof(node->klass), klass);
+        node->user_data = (void *)(nuint)id;
+        if (type == GUI_NODE_TYPE__BUTTON)
+        {
+            scene__set_on_click(node, "on_attachment_action");
+        }
+        scene__add_child(parent, node);
+    }
+    return node;
+}
+
+/**
  * @brief opens a file picker bound to the selected conversation at the time of the click
  *
  * @param gui_event_t* event -> picture or File button
@@ -200,9 +294,13 @@ void desktop_ui_attachments__append(gui_node_t *parent, uint64 id)
  */
 static void _ui_attachments_internal__open(gui_event_t *event)
 {
-    gui_node_t *picker = scene__find_by_id("attachment-picker");
-    gui_node_t *filename = scene__find_by_id("attachment-filename");
+    gui_node_t *picker = NULL_POINTER;
+    gui_node_t *filename = NULL_POINTER;
     char path[DESKTOP_ATTACHMENT_PATH] = { 0 };
+
+    // find the controls
+    picker = scene__find_by_id("attachment-picker");
+    filename = scene__find_by_id("attachment-filename");
 
     // clear the old request
     mbedtls_platform_zeroize(&g_attachment_request, sizeof(g_attachment_request));
@@ -309,13 +407,18 @@ static void _ui_attachments_internal__pick(gui_event_t *event)
  */
 static void _ui_attachments_internal__submit(gui_event_t *event)
 {
-    gui_node_t *filename = scene__find_by_id("attachment-filename");
-    gui_node_t *picker = scene__find_by_id("attachment-picker");
-    const char *directory = picker ? widget_filepicker__path(picker) : NULL;
+    gui_node_t *filename = NULL_POINTER;
+    gui_node_t *picker = NULL_POINTER;
+    const char *directory = NULL_POINTER;
     char name[256] = { 0 };
     char path[DESKTOP_ATTACHMENT_PATH] = { 0 };
     boole queued = FALSE;
+
     (void)event;
+
+    filename = scene__find_by_id("attachment-filename");
+    picker = scene__find_by_id("attachment-picker");
+    directory = picker ? widget_filepicker__path(picker) : NULL_POINTER;
 
     // queue save or send
     if (g_attachment_save_id)
@@ -334,7 +437,8 @@ static void _ui_attachments_internal__submit(gui_event_t *event)
     // close or report failure
     if (queued)
     {
-        _ui_attachments_internal__close(NULL);
+        _ui_attachments_internal__close(NULL_POINTER);
+        DBG_DESKTOP_LOG("Attachment request queued.");
     }
     else
     {
@@ -355,10 +459,15 @@ static void _ui_attachments_internal__submit(gui_event_t *event)
  */
 static void _ui_attachments_internal__action(gui_event_t *event)
 {
-    uint64 id = event && event->sender ? (uint64)(nuint)event->sender->user_data : 0;
-    const desktop_attachment_t *attachment = _ui_attachments_internal__find(id);
-    desktop_attachments_t *attachments = desktop_session__attachments(g_attachment_session);
-    gui_node_t *filename = scene__find_by_id("attachment-filename");
+    uint64 id = 0;
+    const desktop_attachment_t *attachment = NULL_POINTER;
+    desktop_attachments_t *attachments = NULL_POINTER;
+    gui_node_t *filename = NULL_POINTER;
+
+    id = event && event->sender ? (uint64)(nuint)event->sender->user_data : 0;
+    attachment = _ui_attachments_internal__find(id);
+    attachments = desktop_session__attachments(g_attachment_session);
+    filename = scene__find_by_id("attachment-filename");
 
     // check the attachment
     if (!attachment)
@@ -370,7 +479,7 @@ static void _ui_attachments_internal__action(gui_event_t *event)
     if (clib__strcmp(event->sender->klass, "attachment-save") == 0)
     {
         // open the save panel
-        _ui_attachments_internal__open(NULL);
+        _ui_attachments_internal__open(NULL_POINTER);
         g_attachment_save_id = id;
 
         // set the save texts
@@ -408,9 +517,12 @@ static void _ui_attachments_internal__action(gui_event_t *event)
  */
 static void _ui_attachments_internal__values(gui_event_t *event)
 {
-    gui_node_t *scale = scene__find_by_id("chat-scale");
+    gui_node_t *scale = NULL_POINTER;
     char text[64] = { 0 };
+
     (void)event;
+
+    scale = scene__find_by_id("chat-scale");
 
     // update the size label
     if (scale)
@@ -430,12 +542,15 @@ static void _ui_attachments_internal__values(gui_event_t *event)
 static void _ui_attachments_internal__settings(gui_event_t *event)
 {
     const char *ids[5] = { "chat-scale", "block-channel-pictures", "block-channel-files", "block-direct-pictures", "block-direct-files" };
-    desktop_chat_preferences_t *preferences = &g_attachment_settings->chat;
+    desktop_chat_preferences_t *preferences = NULL_POINTER;
     int64 values[5] = { 0 };
     int64 index = 0;
     gui_node_t *node = NULL_POINTER;
     char text[32] = { 0 };
+
     (void)event;
+
+    preferences = &g_attachment_settings->chat;
 
     // copy the saved values
     values[0] = preferences->scale_percent;
@@ -471,11 +586,11 @@ static void _ui_attachments_internal__settings(gui_event_t *event)
     }
 
     // update the theme fields
-    _ui_attachments_internal__theme(NULL);
+    _ui_attachments_internal__theme(NULL_POINTER);
 
     // show the settings panel
     _ui_attachments_internal__text("chat-settings-result", "Changes apply when saved.");
-    _ui_attachments_internal__values(NULL);
+    _ui_attachments_internal__values(NULL_POINTER);
     _ui_attachments_internal__panel("chat-settings-panel", TRUE);
 }
 
@@ -489,10 +604,15 @@ static void _ui_attachments_internal__settings(gui_event_t *event)
 static void _ui_attachments_internal__theme(gui_event_t *event)
 {
     const char *names[6] = { "classic.css", "slate.css", "amber.css", "ivory.css", "midnight.css", "win95.css" };
-    gui_node_t *select = scene__find_by_id("chat-theme-preset");
-    gui_node_t *custom = scene__find_by_id("chat-theme-custom");
-    int64 index = select ? (int64)select->value : -1;
+    gui_node_t *select = NULL_POINTER;
+    gui_node_t *custom = NULL_POINTER;
+    int64 index = 0;
+
     (void)event;
+
+    select = scene__find_by_id("chat-theme-preset");
+    custom = scene__find_by_id("chat-theme-custom");
+    index = select ? (int64)select->value : -1;
 
     // set the theme name
     if (index >= 0 && index < 6)
@@ -517,6 +637,7 @@ static void _ui_attachments_internal__theme(gui_event_t *event)
 static void _ui_attachments_internal__close_settings(gui_event_t *event)
 {
     (void)event;
+
     _ui_attachments_internal__panel("chat-settings-panel", FALSE);
 }
 
@@ -529,21 +650,25 @@ static void _ui_attachments_internal__close_settings(gui_event_t *event)
  */
 static void _ui_attachments_internal__save_settings(gui_event_t *event)
 {
-    desktop_settings_t settings = *g_attachment_settings;
+    desktop_settings_t settings = { 0 };
     const char *ids[7] = { "chat-image-width", "chat-image-height", "chat-scale", "block-channel-pictures", "block-channel-files", "block-direct-pictures", "block-direct-files" };
     gui_node_t *controls[7] = { 0 };
     int64 index = 0;
     int64 digit = 0;
     int64 values[2] = { 0 };
     boole valid = TRUE;
-    gui_node_t *theme = scene__find_by_id("chat-theme");
+    gui_node_t *theme = NULL_POINTER;
+
     (void)event;
+
+    settings = *g_attachment_settings;
+    theme = scene__find_by_id("chat-theme");
 
     // find the controls
     for (index = 0; index < 7; index++)
     {
         controls[index] = scene__find_by_id((char *)ids[index]);
-        valid &= controls[index] != NULL;
+        valid &= controls[index] != NULL_POINTER;
     }
 
     // read width and height
@@ -586,97 +711,9 @@ static void _ui_attachments_internal__save_settings(gui_event_t *event)
         *g_attachment_settings = settings;
         desktop_ui_attachments__apply();
         _ui_attachments_internal__text("chat-settings-result", "Settings saved");
+        DBG_DESKTOP_LOG("Chat display and attachment settings saved.");
     }
 
     // clear the settings copy
     mbedtls_platform_zeroize(&settings, sizeof(settings));
-}
-
-/**
- * @brief applies saved display scale only to the conversation and forwards receiving choices to the session
- *
- * @return void
- */
-void desktop_ui_attachments__apply(void)
-{
-    desktop_chat_preferences_t *preferences = &g_attachment_settings->chat;
-
-    // replace the wrong values
-    if (preferences->image_width < 64 || preferences->image_width > 1024)
-    {
-        preferences->image_width = 480;
-    }
-    if (preferences->image_height < 64 || preferences->image_height > 1024)
-    {
-        preferences->image_height = 360;
-    }
-    if (preferences->scale_percent < 75 || preferences->scale_percent > 150)
-    {
-        preferences->scale_percent = 100;
-    }
-
-    // apply the chat scale
-    if (!desktop_ui_theme__scale(preferences->scale_percent))
-    {
-        _ui_attachments_internal__text("chat-settings-result", "This theme has no room for the chat size rules.");
-    }
-
-    // set the attachment preferences
-    desktop_attachments__preferences(desktop_session__attachments(g_attachment_session), preferences);
-
-    // apply the chat format
-    desktop_ui_chat_format__apply();
-#ifdef _WIN32
-    platform_win32__request_render();
-#endif
-}
-
-/**
- * @brief registers attachment controls against stable GUI state and the session owned manager
- *
- * @param desktop_session_t* session -> borrowed session
- * @param desktop_session_view_t* view -> borrowed GUI snapshot
- * @param desktop_settings_t* settings -> borrowed saved settings
- *
- * @return void
- */
-void desktop_ui_attachments__initialize(desktop_session_t *session, desktop_session_view_t *view, desktop_settings_t *settings)
-{
-    // store the arguments
-    g_attachment_session = session;
-    g_attachment_view = view;
-    g_attachment_settings = settings;
-
-    // register the handlers
-    scene__register_handler("on_attachment_open", _ui_attachments_internal__open);
-    scene__register_handler("on_attachment_close", _ui_attachments_internal__close);
-    scene__register_handler("on_attachment_pick", _ui_attachments_internal__pick);
-    scene__register_handler("on_attachment_submit", _ui_attachments_internal__submit);
-    scene__register_handler("on_attachment_action", _ui_attachments_internal__action);
-    scene__register_handler("on_chat_settings", _ui_attachments_internal__settings);
-    scene__register_handler("on_chat_theme", _ui_attachments_internal__theme);
-    scene__register_handler("on_chat_settings_close", _ui_attachments_internal__close_settings);
-    scene__register_handler("on_chat_settings_save", _ui_attachments_internal__save_settings);
-    scene__register_handler("on_chat_settings_values", _ui_attachments_internal__values);
-
-    // initialize the images
-    desktop_ui_images__initialize(desktop_session__attachments(session), &settings->chat);
-}
-
-/**
- * @brief releases GPU ownership before shutdown and clears retained file selections
- *
- * @return void
- */
-void desktop_ui_attachments__shutdown(void)
-{
-    // release the textures
-    desktop_ui_images__shutdown();
-
-    // clear the stored state
-    mbedtls_platform_zeroize(&g_attachment_request, sizeof(g_attachment_request));
-    g_attachment_save_id = 0;
-    g_attachment_session = NULL;
-    g_attachment_view = NULL;
-    g_attachment_settings = NULL;
 }

@@ -1,3 +1,5 @@
+// this file manages capture, playback and mixing on the audio worker
+
 #ifndef LEMON_DESKTOP_AUDIO_H
 #define LEMON_DESKTOP_AUDIO_H
 
@@ -9,6 +11,12 @@
 #define DESKTOP_AUDIO_RATE 48000
 #define DESKTOP_AUDIO_FRAME 960
 #define DESKTOP_AUDIO_PACKET_AGE 100
+
+// peer playback and incoming audio limits
+#define AUDIO_PEERS 16
+#define AUDIO_PEER_FRAMES 5760
+#define AUDIO_MUSIC_FRAMES (DESKTOP_AUDIO_RATE * 9 / 2)
+#define AUDIO_INCOMING 256
 
 typedef struct desktop_audio_options_t
 {

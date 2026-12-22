@@ -111,9 +111,9 @@ final class ChatAttachments
             return;
         }
         ClientCapabilities capabilities = current.capabilities;
-        if (!(picture ? capabilities.pictureUpload : capabilities.fileUpload))
+        if (!(picture ? capabilities.allowsPicture(peer != null) : capabilities.fileUpload))
         {
-            session.featureError(picture ? "This server does not allow pictures" : "This server does not allow files");
+            session.featureError(picture ? "Pictures are disabled in this chat" : "This server does not allow files");
             return;
         }
         if (data.length > Attachment.MAX_BYTES || data.length > (picture ? capabilities.pictureMaxBytes : capabilities.fileMaxBytes))

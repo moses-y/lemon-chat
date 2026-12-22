@@ -1,6 +1,5 @@
 // this file provides controls for delegated moderation and channel permissions
-var moderation =
-{
+var moderation = {
     channels: new Map(),
     clients: new Map(),
     pending_join: null,
@@ -66,7 +65,7 @@ function moderation__open(title, modal = true)
                 return;
             }
             moderation__restore_emojis();
-            moderation.body.replaceChildren();
+            layout__after_dialog_close(dialog, () => moderation.body.replaceChildren());
         };
         document.body.append(dialog);
         moderation.dialog = dialog;
@@ -304,7 +303,9 @@ function moderation__request_client_access(target)
     {
         moderation__send("channel_access_request",
         {
-            channel_id: Number(target.channel_id), client_id: target.client_id, identity: target.public_key
+            channel_id: Number(target.channel_id),
+            client_id: target.client_id,
+            identity: target.public_key
         });
     }
 }
@@ -432,7 +433,10 @@ function moderation__confirm_client_action(target, action)
         {
             moderation__send("moderate_client",
             {
-                client_id: client_id, identity: identity, channel_id: channel_id, action: action
+                client_id: client_id,
+                identity: identity,
+                channel_id: channel_id,
+                action: action
             });
         }
         else
@@ -468,7 +472,10 @@ function moderation__act(target, action, extra = {})
     }
     moderation__send("moderate_client", Object.assign(
     {
-        client_id: target.client_id, identity: target.public_key, channel_id: Number(target.channel_id), action: action
+        client_id: target.client_id,
+        identity: target.public_key,
+        channel_id: Number(target.channel_id),
+        action: action
     }, extra));
     UI.delete_contextmenus(true);
 }
@@ -586,8 +593,7 @@ function moderation__refresh_menu_access()
  */
 function moderation__menu_icon(action)
 {
-    let paths =
-    {
+    let paths = {
         move: "M2 4h9v12H2zM6 10h12m-4-4 4 4-4 4",
         mute: "M8 3a2 2 0 0 1 4 0v6a2 2 0 0 1-4 0V3ZM5 8v1a5 5 0 0 0 8 4M10 14v4m-3 0h6M2 2l16 16",
         kick_from_channel: "M2 3h7v14H2M6 10h12m-4-4 4 4-4 4",
@@ -876,7 +882,6 @@ function moderation__setup_drag()
     });
 }
 
-
 /**
  * @brief receives moderation results and channel rights from the server
  *
@@ -1009,8 +1014,7 @@ function moderation__receive(message)
  */
 function moderation__channel_fields(channel_id)
 {
-    let fields =
-    {
+    let fields = {
         edit_channel_name: ["input-channel-name"],
         edit_channel_description: ["input-channel-description"],
         edit_channel_password: ["input-channel-password", "remove-password"],

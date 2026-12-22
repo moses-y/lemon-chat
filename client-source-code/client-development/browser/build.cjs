@@ -9,7 +9,8 @@ const { spawnSync } = require('node:child_process');
 const readline = require('node:readline/promises');
 
 const sourceDirectory = path.join(__dirname, 'main');
-const defaultOutput = path.resolve(__dirname, '../../client.html');
+const buildRoot = path.resolve(__dirname, '../../../buildresult');
+const defaultOutput = path.join(buildRoot, 'browser', 'client.html');
 const threadMarker = 'var THREAD_NAME = ';
 const exportSeam = '// the export seam for the headless node build:';
 const installHint = 'Use build-windows.bat, sh build-linux.sh or sh build-mac.sh to offer tool downloads, or install Node.js, Zig 0.15.2 and optional Terser yourself.';
@@ -561,7 +562,7 @@ async function main(arguments_ = process.argv.slice(2))
             + '  [--download-tools | --no-download-tools] [--wasm-tests] [--electron]\n'
             + 'A build compiles all four WebAssembly modules before embedding.\n'
             + '--electron also packs client.html as the Electron app with ../electron/package_electron.py, which needs\n'
-            + 'Python 3.8 or newer. It writes the files of this system into buildresult, the .exe files on Windows, the\n'
+            + 'Python 3.8 or newer. It writes the files of this system into buildresult/electron, the .exe files on Windows, the\n'
             + '.AppImage files on Linux and the .dmg files on macOS.\n'
             + '--wasm-tests also tests them first; the tests take several minutes.\n'
             + 'node build.cjs --check (syntax only; no compilation or downloads)\nnode build.cjs --check-minifier\n' + installHint);
@@ -635,11 +636,24 @@ async function main(arguments_ = process.argv.slice(2))
     }
     const output = settings.output || defaultOutput;
     writeAtomic(output, html);
-    const serverDirectory = path.resolve(__dirname, '../../../buildresult');
-    if (!settings.output && settings.serverCopy && fs.existsSync(serverDirectory))
+    const servers = path.join(buildRoot, 'server');
+    if (!settings.output && settings.serverCopy && fs.existsSync(servers))
     {
-        writeAtomic(path.join(serverDirectory, 'client.html'), html);
-        console.log('Updated ' + path.join(serverDirectory, 'client.html'));
+        for (const target of fs.readdirSync(servers, { withFileTypes: true }))
+        {
+            if (!target.isDirectory() || !/^(windows|linux|macos)-[a-z0-9_]+$/.test(target.name))
+            {
+                continue;
+            }
+            const folder = path.join(servers, target.name);
+            const binary = target.name.startsWith('windows-') ? 'chat-server.exe' : 'chat-server.bin';
+            if (fs.existsSync(path.join(folder, binary)))
+            {
+                const page = path.join(folder, 'client.html');
+                writeAtomic(page, html);
+                console.log('Updated ' + page);
+            }
+        }
     }
     console.log(settings.mode + ': ' + assembled.includes + ' includes + ' + assembled.assemblies + ' WebAssembly modules');
     console.log(Buffer.byteLength(assembled.html) + ' -> ' + Buffer.byteLength(html) + ' bytes; ' + output);

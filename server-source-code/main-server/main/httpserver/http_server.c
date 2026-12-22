@@ -1,31 +1,22 @@
-/* winsock2.h must be included before anything can pull in windows.h (via pthread/winpthreads), or it
-   clashes with the legacy winsock.h that windows.h includes by default. */
+// this file serves the browser client and handles HTTP redirects
+
 #ifdef WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #endif
 
 #include "../definitions.h"
-
+#include "../integrations/stunnel.h"
 #include "http_server.h"
 #include "http_gzip.h"
 #include "../clib/clib.h"
-
 #include "../../third-party/rxi-log/log.h"
-
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 
-/* platform socket shims: a Windows SOCKET handle is unsigned (so "< 0" never detects an error) and is
-   closed with closesocket(); Windows also has no MSG_NOSIGNAL (it never raises SIGPIPE). */
-#ifdef WIN32
-typedef SOCKET http_socket_t;
-#define HTTP_INVALID_SOCKET INVALID_SOCKET
-#define http_close_socket closesocket
-#define HTTP_SEND_FLAGS 0
-#else
+#ifndef WIN32
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -33,46 +24,85 @@ typedef SOCKET http_socket_t;
 #include <unistd.h>
 #include <fcntl.h>
 #include <poll.h>
-typedef int http_socket_t; // POSIX socket descriptor
-#define HTTP_INVALID_SOCKET (-1)
-#define http_close_socket close
-/* MSG_NOSIGNAL keeps send() to a closed peer from raising SIGPIPE (which would end the server process)
-   Linux has the flag; macOS/BSD do not - there the SO_NOSIGPIPE socket option is set per connection
-   in _http_server_internal__handle_connection instead, so the send flag is just 0 */
-#ifdef MSG_NOSIGNAL
-#define HTTP_SEND_FLAGS MSG_NOSIGNAL
+#endif
+
+// local defines
+
+// HTTP buffer sizes
+#define LOCAL_DEFINE__REQUEST_BYTES 8192
+#define LOCAL_DEFINE__PATH_BYTES 1024
+#define LOCAL_DEFINE__WEBROOT_BYTES 512
+#define LOCAL_DEFINE__SEND_CHUNK_BYTES 16384
+#define LOCAL_DEFINE__HEADER_BYTES 512
+
+// HTTP connection limits
+#define LOCAL_DEFINE__RECV_TIMEOUT_SECONDS 10
+#define LOCAL_DEFINE__SEND_TIMEOUT_SECONDS 10
+#define LOCAL_DEFINE__LISTEN_BACKLOG 128
+#define LOCAL_DEFINE__MAX_CONNECTIONS 32
+
+// platform socket operations
+#ifdef WIN32
+typedef SOCKET http_socket_t;
+#define LOCAL_DEFINE__INVALID_SOCKET INVALID_SOCKET
+#define LOCAL_DEFINE__CLOSE_SOCKET closesocket
+#define LOCAL_DEFINE__CLEANUP_WINSOCK() WSACleanup()
 #else
-#define HTTP_SEND_FLAGS 0
-#endif
+typedef int32 http_socket_t;
+#define LOCAL_DEFINE__INVALID_SOCKET (-1)
+#define LOCAL_DEFINE__CLOSE_SOCKET close
+#define LOCAL_DEFINE__CLEANUP_WINSOCK() ((void)0)
 #endif
 
-#define HTTP_SERVER_REQUEST_BUFFER_SIZE 8192
-#define HTTP_SERVER_PATH_SIZE 1024
-#define HTTP_SERVER_WEBROOT_SIZE 512
-#define HTTP_SERVER_SEND_CHUNK_SIZE 16384
-#define HTTP_SERVER_HEADER_SIZE 512
-#define HTTP_SERVER_RECV_TIMEOUT_SECONDS 10
-#define HTTP_SERVER_SEND_TIMEOUT_SECONDS 10
-// keep room for a burst of new connections while their worker threads start
-// the separate worker limit below still bounds how many requests run at once
-#define HTTP_SERVER_LISTEN_BACKLOG 128
-#define HTTP_SERVER_MAX_CONNECTIONS 32
+#ifdef MSG_NOSIGNAL
+#define LOCAL_DEFINE__SEND_FLAGS MSG_NOSIGNAL
+#else
+#define LOCAL_DEFINE__SEND_FLAGS 0
+#endif
 
-// each visitor gets a separate thread, so a browser that opens a connection
-// and waits before sending its request does not stop other visitors. Keep a
-// limit on those threads so waiting connections cannot use unlimited memory
+// local structs
+typedef struct http_gzip_page
+{
+    uint8 *data;
+    uint64 size;
+    uint64 references; // guarded by g_http_config_mutex
+} http_gzip_page_t;
+
+// static function declarations
+static uint64 _http_server_internal__monotonic_ms(void);
+static int64 _http_server_internal__file_size(FILE *file);
+static uint64 _http_server_internal__read_request(http_socket_t client_socket, char *buffer, uint64 capacity);
+static boole _http_server_internal__send_all(http_socket_t client_socket, void *data, uint64 length);
+static void _http_server_internal__send_simple_response(http_socket_t client_socket, const char *status_line, const char *body);
+static boole _http_server_internal__is_request_path_safe(const char *request_path);
+static boole _http_server_internal__is_current_config(const char *config);
+static char *_http_server_internal__find_bytes(char *haystack, uint64 haystack_length, const char *needle, uint64 needle_length);
+static void _http_server_internal__release_gzip_page(http_gzip_page_t *page);
+static http_gzip_page_t *_http_server_internal__compress_page(char *page, uint64 size, const char *config);
+static void _http_server_internal__refresh_gzip_page(void);
+static void _http_server_internal__cache_client_page(void);
+static void _http_server_internal__serve_file(http_socket_t client_socket, char *request_path, http_encoding_t encoding, boole identity_allowed);
+static boole _http_server_internal__is_https_proxy_request(http_socket_t client_socket, const char *request);
+static boole _http_server_internal__redirect_host(const char *request, char *host, uint64 capacity);
+static void _http_server_internal__handle_connection(http_socket_t client_socket);
+static boole _http_server_internal__listener_ready(http_socket_t listener);
+static void *_http_server_internal__server_thread(void *argument);
+static void *_http_server_internal__connection_thread(void *arg_socket);
+
+// file globals
+// active HTTP workers
 static pthread_mutex_t g_http_connections_mutex = PTHREAD_MUTEX_INITIALIZER;
 static uint64 g_http_active_connections = 0;
 
-/* Listener port and webroot are initialized once, including when HTTP starts disabled. */
+// listener settings
 static int64 g_http_server_port = 0;
 static char *g_http_server_webroot = NULL_POINTER;
 
-/* when TRUE, direct http visitors (not stunnel-forwarded https backend requests) are 301'd to https */
+// direct HTTP redirects
 static boole g_http_https_redirect_enabled = FALSE;
 static int64 g_http_https_redirect_port = 443;
 
-/* window.__SERVER_CONFIG__ script (websocket port + connect keys) injected into the served client.html so it can autoconnect; empty until http_server__set_client_config runs */
+// browser connection settings
 static char *g_http_client_config_script = NULL_POINTER;
 static pthread_mutex_t g_http_config_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_http_control_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -81,48 +111,279 @@ static _Atomic(boole) g_http_listener_running = FALSE;
 static boole g_http_page_enabled = FALSE;
 static boole g_http_blank_when_disabled = FALSE;
 
-typedef struct http_gzip_page
-{
-    ubyte *data;
-    uint64 size;
-    uint64 references; // cache and active downloads; protected by g_http_config_mutex
-} http_gzip_page_t;
-
-#ifndef DEBUG_ACTIVE
-/* The original client.html is cached once. Per-request configuration is sent
-   separately; the shared page is immutable. Debug builds read the file per request. */
+// shared client page cache
 static char *g_http_client_page_cache = NULL_POINTER;
 static uint64 g_http_client_page_cache_size = 0;
 static http_gzip_page_t *g_http_gzip_page_cache = NULL_POINTER;
-#endif
 
-// one deadline covers every header/body send in this worker response
-static _Thread_local uint64 g_http_response_deadline;
+// coordinate page compression
+static pthread_cond_t g_http_gzip_ready = PTHREAD_COND_INITIALIZER;
+static boole g_http_gzip_building = FALSE;
 
-// declarations
-static void *_http_server_internal__server_thread(void *arg_unused);
-static void *_http_server_internal__connection_thread(void *arg_socket);
-static void _http_server_internal__handle_connection(http_socket_t client_socket);
-static void _http_server_internal__serve_file(http_socket_t client_socket, char *request_path, http_encoding_t encoding, boole identity_allowed);
-static void _http_server_internal__send_simple_response(http_socket_t client_socket, const char *status_line, const char *body);
-static boole _http_server_internal__send_all(http_socket_t client_socket, void *data, uint64 length);
-static boole _http_server_internal__is_request_path_safe(const char *request_path);
-static uint64 _http_server_internal__monotonic_ms(void);
-static int64 _http_server_internal__file_size(FILE *file);
-static uint64 _http_server_internal__read_request(http_socket_t client_socket, char *buffer, uint64 capacity);
-static char *_http_server_internal__find_bytes(char *haystack, uint64 haystack_length, const char *needle, uint64 needle_length);
-static void _http_server_internal__release_gzip_page(http_gzip_page_t *page);
-static http_gzip_page_t *_http_server_internal__compress_page(char *page, uint64 size, const char *config);
-static boole _http_server_internal__redirect_host(const char *request, char *host, uint64 capacity);
-
-#ifndef DEBUG_ACTIVE
-static void _http_server_internal__cache_client_page(void);
-static void _http_server_internal__refresh_gzip_page(void);
-#endif
+// shared response deadline
+static _Thread_local uint64 g_http_response_deadline_ms;
 
 /**
- * @brief reads an elapsed-time clock so changing the computer clock cannot extend an HTTP request
- *        timeout
+ * @brief replaces the configuration embedded in the served client page
+ *
+ * @param char* config_script -> the script text the served page should run, e.g. window.__SERVER_CONFIG__={...};
+ *
+ * @return void
+ */
+void http_server__set_client_config(char *config_script)
+{
+    uint64 size = 0;
+    char *copy = NULL_POINTER;
+
+    size = config_script == NULL_POINTER ? 0 : strlen(config_script) + 1;
+
+    pthread_mutex_lock(&g_http_config_mutex);
+    if (_http_server_internal__is_current_config(config_script))
+    {
+        pthread_mutex_unlock(&g_http_config_mutex);
+        return;
+    }
+
+    copy = size != 0 ? malloc(size) : NULL_POINTER;
+    // copy the script
+    if (copy != NULL_POINTER)
+    {
+        clib__copy_memory(config_script, copy, size, size);
+    }
+
+    // replace stored script
+    if (g_http_client_config_script != NULL_POINTER)
+    {
+        clib__null_memory(g_http_client_config_script, strlen(g_http_client_config_script));
+        free(g_http_client_config_script);
+    }
+    g_http_client_config_script = copy;
+    RUNTIME_RELEASE
+    {
+        _http_server_internal__release_gzip_page(g_http_gzip_page_cache);
+        g_http_gzip_page_cache = NULL_POINTER;
+    }
+    pthread_mutex_unlock(&g_http_config_mutex);
+}
+
+/**
+ * @brief resolves request_path under the webroot and streams the file, or sends 403/404
+ *
+ * @param http_socket_t client_socket -> the connection to write the response to
+ * @param char* request_path -> the url path from the request line (e.g. "/", "/scripts/app/main.js")
+ * @param http_encoding_t encoding -> selected response compression
+ * @param boole identity_allowed -> whether the request accepts an uncompressed response
+ *
+ * @return void
+ */
+
+/**
+ * @brief chooses whether HTTP visitors are redirected to the HTTPS front end
+ *
+ * @param boole enabled -> TRUE to enable redirects or FALSE to serve the client page over HTTP
+ * @param int64 https_port -> the HTTPS port included in redirect URLs
+ *
+ * @return void
+ */
+void http_server__set_https_redirect(boole enabled, int64 https_port)
+{
+    g_http_https_redirect_enabled = enabled;
+    g_http_https_redirect_port = https_port;
+}
+
+// initialize once even when HTTP starts disabled, so it can be enabled live
+/**
+ * @brief stores the HTTP port and webroot once and prepares the page cache
+ *
+ * @param int64 port -> listener port
+ * @param char* webroot -> directory containing client.html
+ *
+ * @return void
+ */
+void http_server__initialize(int64 port, char *webroot)
+{
+    // initialize only once
+    if (g_http_server_webroot != NULL_POINTER)
+    {
+        return;
+    }
+
+    DBG_HTTP_SERVER log_info("initializing HTTP on port %lld", port);
+
+    // store the port
+    g_http_server_port = port;
+
+    // allocate webroot text
+    g_http_server_webroot = calloc(LOCAL_DEFINE__WEBROOT_BYTES, 1);
+    if (g_http_server_webroot == NULL_POINTER)
+    {
+        return;
+    }
+
+    // copy the webroot
+    if (!clib__string_copy(g_http_server_webroot, LOCAL_DEFINE__WEBROOT_BYTES, webroot))
+    {
+        free(g_http_server_webroot);
+        g_http_server_webroot = NULL_POINTER;
+        return;
+    }
+    RUNTIME_RELEASE
+    {
+        // cache the client page
+        _http_server_internal__cache_client_page();
+        pthread_mutex_lock(&g_http_config_mutex);
+        _http_server_internal__refresh_gzip_page();
+        pthread_mutex_unlock(&g_http_config_mutex);
+    }
+}
+
+/**
+ * @brief starts or stops the listener and applies client page visibility
+ *
+ * @param boole enabled -> whether to serve the client page
+ * @param boole blank_when_disabled -> whether a disabled page still serves an empty response
+ *
+ * @return boole -> TRUE when the mode was applied, otherwise FALSE after startup failure
+ */
+boole http_server__set_mode(boole enabled, boole blank_when_disabled)
+{
+#ifndef WIN32
+    int32 flags = 0; // fcntl expects an int mask
+#endif
+
+    http_socket_t *listener = NULL_POINTER;
+    struct sockaddr_in address = { 0 };
+    int32 reuse = 0; // setsockopt reads an int
+#ifdef WIN32
+    WSADATA data = { 0 };
+    u_long nonblocking = 0;
+#endif
+
+    boole success = FALSE;
+
+    // lock the control mutex
+    pthread_mutex_lock(&g_http_control_mutex);
+
+    // start the listener
+    if ((enabled || blank_when_disabled) && !atomic_load(&g_http_listener_running))
+    {
+        // check webroot and port
+        listener = NULL_POINTER;
+        reuse = 1;
+        if (g_http_server_webroot == NULL_POINTER || g_http_server_port < 1 || g_http_server_port > 65535)
+        {
+            goto done;
+        }
+#ifdef WIN32
+        // start Windows sockets
+        if (WSAStartup(MAKEWORD(2, 2), &data) != 0)
+        {
+            goto done;
+        }
+#endif
+
+        // allocate listener memory
+        listener = malloc(sizeof(*listener));
+        if (listener == NULL_POINTER)
+        {
+            goto startup_failed;
+        }
+
+        // create the socket
+        *listener = socket(AF_INET, SOCK_STREAM, 0);
+        if (*listener == LOCAL_DEFINE__INVALID_SOCKET)
+        {
+            goto startup_failed;
+        }
+
+        // bind and listen
+        setsockopt(*listener, SOL_SOCKET, SO_REUSEADDR, (const char *)&reuse, sizeof(reuse));
+        memset(&address, 0, sizeof(address));
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = INADDR_ANY;
+        address.sin_port = htons((uint16)g_http_server_port);
+        if (bind(*listener, (struct sockaddr *)&address, sizeof(address)) != 0 || listen(*listener, LOCAL_DEFINE__LISTEN_BACKLOG) != 0)
+        {
+            goto startup_failed;
+        }
+#ifdef WIN32
+        // enable nonblocking socket
+        nonblocking = 1;
+        if (ioctlsocket(*listener, FIONBIO, &nonblocking) != 0)
+#else
+        flags = fcntl(*listener, F_GETFL, 0);
+        if (flags < 0 || fcntl(*listener, F_SETFL, flags | O_NONBLOCK) != 0)
+#endif
+        {
+            goto startup_failed;
+        }
+
+        // start listener thread
+        atomic_store(&g_http_listener_running, TRUE);
+        if (pthread_create(&g_http_listener_thread, NULL_POINTER, _http_server_internal__server_thread, listener) != 0)
+        {
+            atomic_store(&g_http_listener_running, FALSE);
+            goto startup_failed;
+        }
+        goto apply;
+startup_failed:
+        // close failed listener
+        if (listener != NULL_POINTER)
+        {
+            if (*listener != LOCAL_DEFINE__INVALID_SOCKET)
+            {
+                LOCAL_DEFINE__CLOSE_SOCKET(*listener);
+            }
+            free(listener);
+        }
+        LOCAL_DEFINE__CLEANUP_WINSOCK();
+
+        // log the failure
+        log_error("HTTP listener could not start on port %lld", (int64)g_http_server_port);
+        goto done;
+    }
+apply:
+    // store the mode
+    pthread_mutex_lock(&g_http_config_mutex);
+    g_http_page_enabled = enabled;
+    g_http_blank_when_disabled = blank_when_disabled;
+    pthread_mutex_unlock(&g_http_config_mutex);
+
+    // stop the listener
+    if (!enabled && !blank_when_disabled && atomic_load(&g_http_listener_running))
+    {
+        atomic_store(&g_http_listener_running, FALSE);
+        pthread_join(g_http_listener_thread, NULL_POINTER);
+
+        // release the listener reference
+        LOCAL_DEFINE__CLEANUP_WINSOCK();
+    }
+
+    // report success
+    success = TRUE;
+done:
+    // unlock the control mutex
+    pthread_mutex_unlock(&g_http_control_mutex);
+    DBG_HTTP_SERVER log_info("HTTP mode enabled %d, blank page %d, applied %d", enabled, blank_when_disabled, success);
+    return success;
+}
+
+/**
+ * @brief initializes HTTP configuration and requests listener startup
+ *
+ * @param int64 port -> listener port
+ * @param char* webroot -> directory containing client.html
+ *
+ * @return void
+ */
+void http_server__start(int64 port, char *webroot)
+{
+    http_server__initialize(port, webroot);
+    http_server__set_mode(TRUE, FALSE);
+}
+
+/**
+ * @brief reads the monotonic clock in milliseconds
  *
  * @return uint64 -> the monotonic clock value in milliseconds, or zero if the POSIX clock cannot be read
  */
@@ -131,14 +392,14 @@ static uint64 _http_server_internal__monotonic_ms(void)
 #ifdef WIN32
     return GetTickCount64();
 #else
-    struct timespec now;
+    struct timespec clock_reading = { 0 };
 
     // read the clock
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+    if (clock_gettime(CLOCK_MONOTONIC, &clock_reading) != 0)
     {
         return 0;
     }
-    return (uint64)now.tv_sec * 1000 + (uint64)now.tv_nsec / 1000000;
+    return (uint64)clock_reading.tv_sec * 1000 + (uint64)clock_reading.tv_nsec / 1000000;
 #endif
 }
 
@@ -153,27 +414,15 @@ static int64 _http_server_internal__file_size(FILE *file)
 {
     int64 size = -1;
 
-    // read file length
-#ifdef WIN32
-    if (_fseeki64(file, 0, SEEK_END) != 0)
+    // read the file length
+    if (PLATFORM_FILE_SEEK(file, 0, SEEK_END) != 0)
     {
         return -1;
     }
-    size = _ftelli64(file);
-#else
-    if (fseeko(file, 0, SEEK_END) != 0)
-    {
-        return -1;
-    }
-    size = ftello(file);
-#endif
+    size = PLATFORM_FILE_TELL(file);
 
     // rewind for reading
-#ifdef WIN32
-    if (_fseeki64(file, 0, SEEK_SET) != 0)
-#else
-    if (fseeko(file, 0, SEEK_SET) != 0)
-#endif
+    if (PLATFORM_FILE_SEEK(file, 0, SEEK_SET) != 0)
     {
         return -1;
     }
@@ -182,8 +431,6 @@ static int64 _http_server_internal__file_size(FILE *file)
 
 /**
  * @brief waits for the complete HTTP request headers even when they arrive in several socket reads
- *
- * all pieces share one timeout. Oversized headers receive HTTP 431; embedded zero bytes receive HTTP 400
  *
  * @param http_socket_t client_socket -> the accepted connection to read
  * @param char* buffer -> receives the request bytes and an ending zero byte
@@ -197,7 +444,7 @@ static uint64 _http_server_internal__read_request(http_socket_t client_socket, c
     struct timeval timeout = { 0 };
 #endif
 
-    uint64 now = 0;
+    uint64 now_ms = 0;
     uint64 remaining_ms = 0;
     int64 received_now = 0;
     uint64 amount = 0;
@@ -206,7 +453,9 @@ static uint64 _http_server_internal__read_request(http_socket_t client_socket, c
 #endif
 
     uint64 received = 0;
-    uint64 deadline = _http_server_internal__monotonic_ms() + HTTP_SERVER_RECV_TIMEOUT_SECONDS * 1000;
+    uint64 deadline_ms = 0;
+
+    deadline_ms = _http_server_internal__monotonic_ms() + LOCAL_DEFINE__RECV_TIMEOUT_SECONDS * 1000;
 
     // check arguments
     if (buffer == NULL_POINTER || capacity < 2 || capacity > SIZE_MAX)
@@ -221,12 +470,12 @@ static uint64 _http_server_internal__read_request(http_socket_t client_socket, c
     for (;;)
     {
         // read the time
-        now = _http_server_internal__monotonic_ms();
+        now_ms = _http_server_internal__monotonic_ms();
         remaining_ms = 0;
         received_now = 0;
 
         // check the deadline
-        if (now >= deadline)
+        if (now_ms >= deadline_ms)
         {
             return 0;
         }
@@ -239,10 +488,10 @@ static uint64 _http_server_internal__read_request(http_socket_t client_socket, c
         }
 
         // set receive timeout
-        remaining_ms = deadline - now;
+        remaining_ms = deadline_ms - now_ms;
 #ifdef WIN32
         timeout_ms = (DWORD)remaining_ms;
-        if (setsockopt(client_socket, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout_ms, (int)sizeof(timeout_ms)) != 0)
+        if (setsockopt(client_socket, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout_ms, (int32)sizeof(timeout_ms)) != 0)
         {
             return 0;
         }
@@ -262,7 +511,7 @@ static uint64 _http_server_internal__read_request(http_socket_t client_socket, c
         }
 
         // read from the socket
-        received_now = recv(client_socket, buffer + received, (int)amount, 0);
+        received_now = recv(client_socket, buffer + received, (int32)amount, 0);
         if (received_now <= 0)
         {
             return 0;
@@ -291,7 +540,7 @@ static uint64 _http_server_internal__read_request(http_socket_t client_socket, c
  * @brief sends the whole buffer, repeating socket writes until every byte is sent or writing fails
  *
  * @param http_socket_t client_socket -> the connection to write to
- * @param void* data -> the bytes to send; the caller keeps ownership
+ * @param void* data -> the bytes to send. The caller keeps ownership
  * @param uint64 length -> the number of bytes to send
  *
  * @return boole -> TRUE when every byte was sent, otherwise FALSE
@@ -302,7 +551,7 @@ static boole _http_server_internal__send_all(http_socket_t client_socket, void *
     struct timeval timeout = { 0 };
 #endif
 
-    uint64 now = 0;
+    uint64 now_ms = 0;
     uint64 remaining_ms = 0;
 #ifdef _WIN32
     DWORD timeout = 0;
@@ -310,7 +559,7 @@ static boole _http_server_internal__send_all(http_socket_t client_socket, void *
 
     uint64 total_sent = 0;
     int64 sent_now = 0;
-    uint64 remaining = 0;
+    uint64 remaining_bytes = 0;
     uint64 chunk_length = 0;
 
     // check arguments
@@ -323,20 +572,20 @@ static boole _http_server_internal__send_all(http_socket_t client_socket, void *
     while (total_sent < length)
     {
         // set deadline if none
-        now = _http_server_internal__monotonic_ms();
-        if (g_http_response_deadline == 0)
+        now_ms = _http_server_internal__monotonic_ms();
+        if (g_http_response_deadline_ms == 0)
         {
-            g_http_response_deadline = now + 30000;
+            g_http_response_deadline_ms = now_ms + 30000;
         }
 
         // check the deadline
-        if (now >= g_http_response_deadline)
+        if (now_ms >= g_http_response_deadline_ms)
         {
             return FALSE;
         }
 
         // set send timeout
-        remaining_ms = g_http_response_deadline - now;
+        remaining_ms = g_http_response_deadline_ms - now_ms;
 #ifdef _WIN32
         timeout = (DWORD)remaining_ms;
 #else
@@ -348,9 +597,9 @@ static boole _http_server_internal__send_all(http_socket_t client_socket, void *
         }
 
         // send one chunk
-        remaining = length - total_sent;
-        chunk_length = remaining > 65536 ? 65536 : remaining;
-        sent_now = send(client_socket, (char *)data + total_sent, (int)chunk_length, HTTP_SEND_FLAGS);
+        remaining_bytes = length - total_sent;
+        chunk_length = remaining_bytes > 65536 ? 65536 : remaining_bytes;
+        sent_now = send(client_socket, (char *)data + total_sent, (int32)chunk_length, LOCAL_DEFINE__SEND_FLAGS);
 
         // report send failure
         if (sent_now <= 0)
@@ -375,7 +624,7 @@ static boole _http_server_internal__send_all(http_socket_t client_socket, void *
  */
 static void _http_server_internal__send_simple_response(http_socket_t client_socket, const char *status_line, const char *body)
 {
-    char response[HTTP_SERVER_HEADER_SIZE] = { 0 };
+    char response[LOCAL_DEFINE__HEADER_BYTES] = { 0 };
 
     // clear the buffer
     clib__null_memory(response, sizeof(response));
@@ -392,7 +641,7 @@ static void _http_server_internal__send_simple_response(http_socket_t client_soc
  *
  * @param const char* request_path -> the url path taken from the request line
  *
- * @return boole TRUE if the path is safe to resolve under the webroot, FALSE otherwise
+ * @return boole -> TRUE if the path is safe to resolve under the webroot, FALSE otherwise
  */
 static boole _http_server_internal__is_request_path_safe(const char *request_path)
 {
@@ -402,7 +651,7 @@ static boole _http_server_internal__is_request_path_safe(const char *request_pat
     // read the path length
     length = clib__utf8_string_length(request_path);
 
-    /* must be a site-absolute path */
+    // require an absolute path
     if (length == 0 || request_path[0] != '/')
     {
         return FALSE;
@@ -411,7 +660,7 @@ static boole _http_server_internal__is_request_path_safe(const char *request_pat
     // check every character
     for (i = 0; i < length; i++)
     {
-        /* a backslash or any ".." segment could climb out of the webroot */
+        // reject parent directory references
         if (request_path[i] == '\\')
         {
             return FALSE;
@@ -427,42 +676,27 @@ static boole _http_server_internal__is_request_path_safe(const char *request_pat
 }
 
 /**
- * @brief stores the window.__SERVER_CONFIG__ script injected into served client.html; safe to
- *        replace while the HTTP server is running
+ * @brief compares a page's configuration with the current configuration
  *
- * @param char* config_script -> the script text the served page should run, e.g. window.__SERVER_CONFIG__={...};
+ * @param const char* config -> configuration used to prepare the page
  *
- * @return void
+ * @attention the caller holds g_http_config_mutex
+ *
+ * @return boole -> TRUE if both scripts match or both are absent
  */
-void http_server__set_client_config(char *config_script)
+static boole _http_server_internal__is_current_config(const char *config)
 {
-    uint64 size = config_script == NULL_POINTER ? 0 : strlen(config_script) + 1;
-    char *copy = size != 0 ? malloc(size) : NULL_POINTER;
-
-    // copy the script
-    if (copy != NULL_POINTER)
+    if (config == NULL_POINTER || g_http_client_config_script == NULL_POINTER)
     {
-        clib__copy_memory(config_script, copy, size, size);
+        return config == g_http_client_config_script;
     }
-
-    // replace stored script
-    pthread_mutex_lock(&g_http_config_mutex);
-    if (g_http_client_config_script != NULL_POINTER)
-    {
-        memset(g_http_client_config_script, 0, strlen(g_http_client_config_script));
-        free(g_http_client_config_script);
-    }
-    g_http_client_config_script = copy;
-#ifndef DEBUG_ACTIVE
-    _http_server_internal__refresh_gzip_page();
-#endif
-    pthread_mutex_unlock(&g_http_config_mutex);
+    return strcmp(config, g_http_client_config_script) == 0;
 }
 
 /**
  * @brief finds the first occurrence of a byte sequence inside a buffer
  *
- * @param char* haystack -> the buffer to search; no ending zero byte is required
+ * @param char* haystack -> the buffer to search. No ending zero byte is required
  * @param uint64 haystack_length -> the number of bytes available in haystack
  * @param const char* needle -> the byte sequence to find
  * @param uint64 needle_length -> the number of bytes in needle
@@ -500,13 +734,12 @@ static char *_http_server_internal__find_bytes(char *haystack, uint64 haystack_l
     return NULL_POINTER;
 }
 
-// caller holds g_http_config_mutex. Old downloads keep their own reference
-// when a settings change replaces the cached response
 /**
- * @brief releases a cached page reference and wipes the last copy
- * caller holds the HTTP configuration mutex
+ * @brief releases a cached page and clears its last copy
  *
- * @param http_gzip_page_t * page -> page to release, or NULL_POINTER
+ * @param http_gzip_page_t* page -> page to release, or NULL_POINTER
+ *
+ * @attention the caller must hold the HTTP configuration mutex
  *
  * @return void
  */
@@ -515,7 +748,7 @@ static void _http_server_internal__release_gzip_page(http_gzip_page_t *page)
     // free after last reference
     if (page != NULL_POINTER && --page->references == 0)
     {
-        memset(page->data, 0, page->size);
+        clib__null_memory(page->data, page->size);
         free(page->data);
         free(page);
     }
@@ -524,22 +757,25 @@ static void _http_server_internal__release_gzip_page(http_gzip_page_t *page)
 /**
  * @brief injects connection configuration and builds a compressed page
  *
- * @param char * page -> source HTML bytes
+ * @param char* page -> source HTML bytes
  * @param uint64 size -> source byte count
- * @param const char * config -> replacement configuration script, or NULL_POINTER
+ * @param const char* config -> replacement configuration script, or NULL_POINTER
  *
- * @return http_gzip_page_t * -> owned page with one reference, or NULL_POINTER on failure
+ * @return http_gzip_page_t* -> owned page with one reference, or NULL_POINTER on failure
  */
 static http_gzip_page_t *_http_server_internal__compress_page(char *page, uint64 size, const char *config)
 {
     uint64 prefix = 0;
     uint64 suffix = 0;
-    uint64 config_size = config == NULL_POINTER ? 0 : strlen(config);
+    uint64 config_size = 0;
     char *marker = NULL_POINTER;
     char *end = NULL_POINTER;
-    char *body = page;
-    uint64 body_size;
-    http_gzip_page_t *compressed;
+    char *body = NULL_POINTER;
+    uint64 body_size = 0;
+    http_gzip_page_t *compressed = NULL_POINTER;
+
+    config_size = config == NULL_POINTER ? 0 : strlen(config);
+    body = page;
 
     // check total size
     if (size > SIZE_MAX - config_size)
@@ -594,18 +830,16 @@ static http_gzip_page_t *_http_server_internal__compress_page(char *page, uint64
     // free temporary body
     if (body != page)
     {
-        memset(body, 0, body_size);
+        clib__null_memory(body, body_size);
         free(body);
     }
     return compressed;
 }
 
-#ifndef DEBUG_ACTIVE
-// called under g_http_config_mutex, only on startup or configuration changes
-// compression and downloads use RAM; no generated file contains the login keys
 /**
- * @brief replaces the compressed cache using the current HTML and configuration
- * caller holds the HTTP configuration mutex
+ * @brief refreshes the compressed page for the current configuration
+ *
+ * @attention the caller must hold the HTTP configuration mutex
  *
  * @return void
  */
@@ -637,7 +871,7 @@ static void _http_server_internal__refresh_gzip_page(void)
  */
 static void _http_server_internal__cache_client_page(void)
 {
-    char file_path[HTTP_SERVER_PATH_SIZE] = { 0 };
+    char file_path[LOCAL_DEFINE__PATH_BYTES] = { 0 };
     FILE *file = NULL_POINTER;
     int64 file_size = 0;
     uint64 read_count = 0;
@@ -689,25 +923,12 @@ static void _http_server_internal__cache_client_page(void)
     // store cache size
     g_http_client_page_cache_size = (uint64)file_size;
 }
-#endif
 
-/**
- * @brief resolves request_path under the webroot and streams the file, or sends 403/404
- *
- * @param http_socket_t client_socket -> the connection to write the response to
- * @param char* request_path -> the url path from the request line (e.g. "/", "/scripts/app/main.js")
- * @param http_encoding_t encoding -> selected response compression
- * @param boole identity_allowed -> whether the request accepts an uncompressed response
- *
- * @return void
- */
-// the cached page remains unmodified. Each request gets a short configuration
-// snapshot, so a slow download never blocks a settings save or another visitor
 /**
  * @brief serves the client page using the selected encoding and current policy
  *
  * @param http_socket_t client_socket -> socket receiving the HTTP response
- * @param char * request_path -> requested path to validate
+ * @param char* request_path -> requested path to validate
  * @param http_encoding_t encoding -> preferred response encoding
  * @param boole identity_allowed -> whether an uncompressed fallback is allowed
  *
@@ -718,8 +939,8 @@ static void _http_server_internal__serve_file(http_socket_t client_socket, char 
     boole blank = FALSE;
     char response[] = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
     int64 length = 0;
-    char file_path[HTTP_SERVER_PATH_SIZE] = { 0 };
-    char header[HTTP_SERVER_HEADER_SIZE] = { 0 };
+    char file_path[LOCAL_DEFINE__PATH_BYTES] = { 0 };
+    char header[LOCAL_DEFINE__HEADER_BYTES] = { 0 };
     char *page = NULL_POINTER;
     char *config = NULL_POINTER;
     char *marker = NULL_POINTER;
@@ -730,10 +951,20 @@ static void _http_server_internal__serve_file(http_socket_t client_socket, char 
     uint64 suffix = 0;
     uint64 config_size = 0;
     boole owned = FALSE;
+    boole building = FALSE;
     http_gzip_page_t *compressed = NULL_POINTER;
 
     // lock the config
     pthread_mutex_lock(&g_http_config_mutex);
+
+    RUNTIME_RELEASE
+    {
+        // share one compression job
+        while (encoding == HTTP_ENCODING_GZIP && g_http_page_enabled && g_http_gzip_building)
+        {
+            pthread_cond_wait(&g_http_gzip_ready, &g_http_config_mutex);
+        }
+    }
 
     // page is disabled
     if (!g_http_page_enabled)
@@ -746,14 +977,15 @@ static void _http_server_internal__serve_file(http_socket_t client_socket, char 
         }
         return;
     }
-#ifndef DEBUG_ACTIVE
-    // use cached gzip page
-    if (encoding == HTTP_ENCODING_GZIP && g_http_gzip_page_cache != NULL_POINTER)
+    RUNTIME_RELEASE
     {
-        compressed = g_http_gzip_page_cache;
-        compressed->references++;
+        // use cached gzip page
+        if (encoding == HTTP_ENCODING_GZIP && g_http_gzip_page_cache != NULL_POINTER)
+        {
+            compressed = g_http_gzip_page_cache;
+            compressed->references++;
+        }
     }
-#endif
 
     // copy config script
     if (compressed == NULL_POINTER && g_http_client_config_script != NULL_POINTER)
@@ -763,6 +995,16 @@ static void _http_server_internal__serve_file(http_socket_t client_socket, char 
         if (config != NULL_POINTER)
         {
             clib__copy_memory(g_http_client_config_script, config, config_size + 1, config_size + 1);
+        }
+    }
+
+    RUNTIME_RELEASE
+    {
+        // claim the cached page
+        if (encoding == HTTP_ENCODING_GZIP && compressed == NULL_POINTER && g_http_client_page_cache != NULL_POINTER && (config_size == 0 || config != NULL_POINTER))
+        {
+            g_http_gzip_building = TRUE;
+            building = TRUE;
         }
     }
 
@@ -802,11 +1044,12 @@ static void _http_server_internal__serve_file(http_socket_t client_socket, char 
     {
         goto send_gzip;
     }
-#ifndef DEBUG_ACTIVE
-    // use cached page
-    page = g_http_client_page_cache;
-    size = g_http_client_page_cache_size;
-#endif
+    RUNTIME_RELEASE
+    {
+        // use cached page
+        page = g_http_client_page_cache;
+        size = g_http_client_page_cache_size;
+    }
 
     // read page from disk
     if (page == NULL_POINTER)
@@ -844,10 +1087,27 @@ static void _http_server_internal__serve_file(http_socket_t client_socket, char 
         }
     }
 
-    // debug builds and the uncached disk fallback read the current file on each request
-    if (encoding == HTTP_ENCODING_GZIP && owned)
+    // rebuild after settings changes
+    if (encoding == HTTP_ENCODING_GZIP)
     {
         compressed = _http_server_internal__compress_page(page, size, config);
+        RUNTIME_RELEASE
+        {
+            if (building)
+            {
+                pthread_mutex_lock(&g_http_config_mutex);
+                // publish matching configuration only
+                if (compressed != NULL_POINTER && _http_server_internal__is_current_config(config))
+                {
+                    compressed->references++;
+                    g_http_gzip_page_cache = compressed;
+                }
+                building = FALSE;
+                g_http_gzip_building = FALSE;
+                pthread_cond_broadcast(&g_http_gzip_ready);
+                pthread_mutex_unlock(&g_http_config_mutex);
+            }
+        }
     }
 send_gzip:
     // send compressed page
@@ -901,13 +1161,22 @@ send_gzip:
 done:
     // release compressed page
     pthread_mutex_lock(&g_http_config_mutex);
+    RUNTIME_RELEASE
+    {
+        // release an abandoned claim
+        if (building)
+        {
+            g_http_gzip_building = FALSE;
+            pthread_cond_broadcast(&g_http_gzip_ready);
+        }
+    }
     _http_server_internal__release_gzip_page(compressed);
     pthread_mutex_unlock(&g_http_config_mutex);
 
     // free config copy
     if (config != NULL_POINTER)
     {
-        memset(config, 0, strlen(config));
+        clib__null_memory(config, strlen(config));
         free(config);
     }
 
@@ -918,13 +1187,11 @@ done:
     }
 }
 
-// only the local TLS proxy can supply the marker that suppresses HTTPS redirects
-// match a complete header, never text in a URL, another header value, or a body
 /**
  * @brief checks a loopback request for one valid stunnel address marker
  *
  * @param http_socket_t client_socket -> socket whose peer must be localhost
- * @param const char * request -> terminated HTTP request headers
+ * @param const char* request -> terminated HTTP request headers
  *
  * @return boole -> TRUE when the peer and marker match the expected proxy format
  */
@@ -936,15 +1203,17 @@ static boole _http_server_internal__is_https_proxy_request(http_socket_t client_
     boole found = FALSE;
     const char *end = NULL_POINTER;
     uint64 matched = 0;
-    ubyte letter = 0;
+    uint8 letter = 0;
     const char *value = NULL_POINTER;
     const char *value_end = NULL_POINTER;
     char address[INET6_ADDRSTRLEN] = { 0 };
     struct in6_addr binary = { 0 };
     uint64 value_size = 0;
-    struct sockaddr_in peer;
+    struct sockaddr_in peer = { 0 };
 #ifdef WIN32
-    int peer_size = sizeof(peer); // getpeername writes an int
+    int32 peer_size = 0; // getpeername writes an int
+
+    peer_size = sizeof(peer);
 #else
     socklen_t peer_size = sizeof(peer);
 #endif
@@ -996,12 +1265,12 @@ static boole _http_server_internal__is_https_proxy_request(http_socket_t client_
         {
             while (matched < name_size)
             {
-                letter = (ubyte)line[matched];
+                letter = (uint8)line[matched];
                 if (letter >= 'A' && letter <= 'Z')
                 {
                     letter += 'a' - 'A';
                 }
-                if (letter != (ubyte)name[matched])
+                if (letter != (uint8)name[matched])
                 {
                     break;
                 }
@@ -1048,13 +1317,11 @@ static boole _http_server_internal__is_https_proxy_request(http_socket_t client_
     }
 }
 
-// read exactly one Host field, then keep only its validated host component
-// the redirect uses the configured HTTPS port, not the port supplied by a visitor
 /**
  * @brief validates the Host header and extracts its host without the port
  *
- * @param const char * request -> terminated HTTP request headers
- * @param char * host -> destination for the host or bracketed IPv6 address
+ * @param const char* request -> terminated HTTP request headers
+ * @param char* host -> destination for the host or bracketed IPv6 address
  * @param uint64 capacity -> destination bytes including the terminator
  *
  * @return boole -> TRUE when exactly one valid host was copied
@@ -1064,22 +1331,24 @@ static boole _http_server_internal__redirect_host(const char *request, char *hos
     const char *end = NULL_POINTER;
     const char *colon = NULL_POINTER;
     const char *name_cursor = NULL_POINTER;
-    ubyte name_letter = 0;
+    uint8 name_letter = 0;
     const char *current = NULL_POINTER;
-    ubyte value_letter = 0;
+    uint8 value_letter = 0;
     const char *host_end = NULL_POINTER;
     char address[INET6_ADDRSTRLEN] = { 0 };
     struct in6_addr binary = { 0 };
     const char *closing = NULL_POINTER;
     const char *label = NULL_POINTER;
-    ubyte letter = 0;
+    uint8 letter = 0;
     uint64 name_size = 0;
     const char *port = NULL_POINTER;
     uint64 number = 0;
     uint64 host_size = 0;
-    const char *line = strstr(request, "\r\n");
+    const char *line = NULL_POINTER;
     const char *value = NULL_POINTER;
     const char *value_end = NULL_POINTER;
+
+    line = strstr(request, "\r\n");
 
     // check arguments
     if (capacity == 0 || line == NULL_POINTER)
@@ -1117,7 +1386,7 @@ static boole _http_server_internal__redirect_host(const char *request, char *hos
         // check name characters
         for (name_cursor = line; name_cursor < colon; name_cursor++)
         {
-            name_letter = (ubyte)*name_cursor;
+            name_letter = (uint8)*name_cursor;
             if (!clib__isalnum(name_letter) && strchr("!#$%&'*+-.^_`|~", name_letter) == NULL_POINTER)
             {
                 return FALSE;
@@ -1127,7 +1396,7 @@ static boole _http_server_internal__redirect_host(const char *request, char *hos
         // refuse control characters
         for (current = colon + 1; current < end; current++)
         {
-            value_letter = (ubyte)*current;
+            value_letter = (uint8)*current;
             if ((value_letter < 32 && value_letter != '\t') || value_letter == 127)
             {
                 return FALSE;
@@ -1135,7 +1404,7 @@ static boole _http_server_internal__redirect_host(const char *request, char *hos
         }
 
         // read Host value
-        if (colon - line == 4 && clib__tolower((ubyte)line[0]) == 'h' && clib__tolower((ubyte)line[1]) == 'o' && clib__tolower((ubyte)line[2]) == 's' && clib__tolower((ubyte)line[3]) == 't')
+        if (colon - line == 4 && clib__tolower((uint8)line[0]) == 'h' && clib__tolower((uint8)line[1]) == 'o' && clib__tolower((uint8)line[2]) == 's' && clib__tolower((uint8)line[3]) == 't')
         {
             // refuse second Host
             if (value != NULL_POINTER)
@@ -1193,7 +1462,7 @@ static boole _http_server_internal__redirect_host(const char *request, char *hos
         label = value;
         while (host_end < value_end && *host_end != ':')
         {
-            letter = (ubyte)*host_end;
+            letter = (uint8)*host_end;
             if (!clib__isalnum(letter) && letter != '-' && letter != '_' && letter != '.')
             {
                 return FALSE;
@@ -1269,7 +1538,7 @@ static boole _http_server_internal__redirect_host(const char *request, char *hos
 static void _http_server_internal__handle_connection(http_socket_t client_socket)
 {
 #if !defined(WIN32) && defined(SO_NOSIGPIPE)
-    int nosigpipe_on = 1; // setsockopt reads an int
+    int32 nosigpipe_on = 1; // setsockopt reads an int
 #endif
 #ifndef WIN32
     struct timeval send_timeout = { 0 };
@@ -1280,40 +1549,36 @@ static void _http_server_internal__handle_connection(http_socket_t client_socket
 #endif
     boole page_enabled = FALSE;
     int64 formatted = 0;
-    char request_buffer[HTTP_SERVER_REQUEST_BUFFER_SIZE] = { 0 };
-    char request_path[HTTP_SERVER_PATH_SIZE] = { 0 };
+    char request_buffer[LOCAL_DEFINE__REQUEST_BYTES] = { 0 };
+    char request_path[LOCAL_DEFINE__PATH_BYTES] = { 0 };
     uint64 received = 0;
     uint64 i = 0;
     uint64 path_length = 0;
     char redirect_host[300] = { 0 };
-    char redirect_location[HTTP_SERVER_PATH_SIZE + sizeof(redirect_host) + 32] = { 0 };
+    char redirect_location[LOCAL_DEFINE__PATH_BYTES + sizeof(redirect_host) + 32] = { 0 };
     char redirect_response[sizeof(redirect_location) + 128] = { 0 };
     boole identity_allowed = TRUE;
     http_encoding_t encoding;
 
     // set response deadline
-    g_http_response_deadline = _http_server_internal__monotonic_ms() + 30000;
+    g_http_response_deadline_ms = _http_server_internal__monotonic_ms() + 30000;
 
-    // stop a visitor that no longer reads the response from keeping its thread
-    // forever. Windows expects this timeout in milliseconds; the other systems
-    // expect seconds and microseconds. the request reader sets its own timeout
-    // using the time left to receive the complete headers
+    // limit response time
 #ifdef WIN32
-    send_timeout_ms = HTTP_SERVER_SEND_TIMEOUT_SECONDS * 1000;
-    if (setsockopt(client_socket, SOL_SOCKET, SO_SNDTIMEO, (const char *)&send_timeout_ms, (int)sizeof(send_timeout_ms)) != 0)
+    send_timeout_ms = LOCAL_DEFINE__SEND_TIMEOUT_SECONDS * 1000;
+    if (setsockopt(client_socket, SOL_SOCKET, SO_SNDTIMEO, (const char *)&send_timeout_ms, (int32)sizeof(send_timeout_ms)) != 0)
     {
         return;
     }
 #else
     clib__null_memory(&send_timeout, sizeof(send_timeout));
-    send_timeout.tv_sec = HTTP_SERVER_SEND_TIMEOUT_SECONDS;
+    send_timeout.tv_sec = LOCAL_DEFINE__SEND_TIMEOUT_SECONDS;
     if (setsockopt(client_socket, SOL_SOCKET, SO_SNDTIMEO, (const char *)&send_timeout, sizeof(send_timeout)) != 0)
     {
         return;
     }
 #ifdef SO_NOSIGPIPE
-    /* macOS/BSD have no MSG_NOSIGNAL; suppress SIGPIPE on this socket so a client vanishing
-       mid-send returns EPIPE instead of killing the server. no-op define on Linux */
+    // suppress broken pipe signals
     setsockopt(client_socket, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&nosigpipe_on, sizeof(nosigpipe_on));
 #endif
 #endif
@@ -1329,7 +1594,7 @@ static void _http_server_internal__handle_connection(http_socket_t client_socket
         return;
     }
 
-    /* only GET is served */
+    // accept GET requests only
     if (request_buffer[0] != 'G' || request_buffer[1] != 'E' || request_buffer[2] != 'T' || request_buffer[3] != ' ')
     {
         DBG_HTTP_SERVER log_info("%s", "http server: request refused, only GET is served");
@@ -1337,7 +1602,7 @@ static void _http_server_internal__handle_connection(http_socket_t client_socket
         return;
     }
 
-    /* copy the request target (between "GET " and the next space), dropping any query string */
+    // omit the query string
     i = 4;
     while (i < received && request_buffer[i] != ' ' && request_buffer[i] != '\r' && request_buffer[i] != '\n' && request_buffer[i] != '?')
     {
@@ -1370,10 +1635,16 @@ static void _http_server_internal__handle_connection(http_socket_t client_socket
         return;
     }
 
-    /* Local stunnel requests already arrived through HTTPS. Direct visitors
-       must still redirect even when their request contains a forged marker. */
+    // skip redirects for proxied HTTPS
     if (g_http_https_redirect_enabled == TRUE && !_http_server_internal__is_https_proxy_request(client_socket, request_buffer))
     {
+        // preserve HTTPS policy
+        if (!stunnel__https_is_ready())
+        {
+            _http_server_internal__send_simple_response(client_socket, "503 Service Unavailable", "HTTPS listener unavailable");
+            return;
+        }
+
         // clear the buffers
         clib__null_memory(redirect_host, sizeof(redirect_host));
         clib__null_memory(redirect_location, sizeof(redirect_location));
@@ -1447,12 +1718,12 @@ static boole _http_server_internal__listener_ready(http_socket_t listener)
  *
  * @param void* argument -> allocated listener socket pointer consumed and freed by this thread
  *
- * @return void* NULL after the listener is stopped and closed
+ * @return void* -> NULL_POINTER after the listener is stopped and closed
  */
 static void *_http_server_internal__server_thread(void *argument)
 {
 #ifndef WIN32
-    int flags = 0; // fcntl expects an int mask
+    int32 flags = 0; // fcntl expects an int mask
 #endif
 
     http_socket_t client_socket = 0;
@@ -1477,13 +1748,12 @@ static void *_http_server_internal__server_thread(void *argument)
 
         // accept the connection
         client_socket = accept(listener, NULL_POINTER, NULL_POINTER);
-        if (client_socket == HTTP_INVALID_SOCKET)
+        if (client_socket == LOCAL_DEFINE__INVALID_SOCKET)
         {
             continue;
         }
 
-        // accepted sockets must block with the request/send timeouts, even on
-        // platforms that inherit the listener's nonblocking flag
+        // restore blocking socket operations
 #ifdef WIN32
         blocking = 0;
         ioctlsocket(client_socket, FIONBIO, &blocking);
@@ -1494,10 +1764,10 @@ static void *_http_server_internal__server_thread(void *argument)
 
         // check connection limit
         pthread_mutex_lock(&g_http_connections_mutex);
-        if (g_http_active_connections >= HTTP_SERVER_MAX_CONNECTIONS)
+        if (g_http_active_connections >= LOCAL_DEFINE__MAX_CONNECTIONS)
         {
             pthread_mutex_unlock(&g_http_connections_mutex);
-            http_close_socket(client_socket);
+            LOCAL_DEFINE__CLOSE_SOCKET(client_socket);
             continue;
         }
         g_http_active_connections++;
@@ -1517,21 +1787,21 @@ static void *_http_server_internal__server_thread(void *argument)
         }
 
         // thread start failed
-        http_close_socket(client_socket);
+        LOCAL_DEFINE__CLOSE_SOCKET(client_socket);
         pthread_mutex_lock(&g_http_connections_mutex);
         g_http_active_connections--;
         pthread_mutex_unlock(&g_http_connections_mutex);
     }
 
     // close the listener
-    http_close_socket(listener);
+    LOCAL_DEFINE__CLOSE_SOCKET(listener);
     return NULL_POINTER;
 }
 
 /**
  * @brief serves one HTTP visitor and releases its connection slot when the request ends
  *
- * @param void* arg_socket -> an allocated http_socket_t passed by the listener; this thread frees it and closes the socket
+ * @param void* arg_socket -> an allocated http_socket_t passed by the listener. This thread frees it and closes the socket
  *
  * @return void* -> NULL_POINTER after the connection is closed
  */
@@ -1544,221 +1814,11 @@ static void *_http_server_internal__connection_thread(void *arg_socket)
 
     // answer the request
     _http_server_internal__handle_connection(client_socket);
-    http_close_socket(client_socket);
+    LOCAL_DEFINE__CLOSE_SOCKET(client_socket);
 
     // decrease connection count
     pthread_mutex_lock(&g_http_connections_mutex);
     g_http_active_connections--;
     pthread_mutex_unlock(&g_http_connections_mutex);
     return NULL_POINTER;
-}
-
-/**
- * @brief chooses whether HTTP visitors are redirected to the HTTPS front end
- *
- * call this before starting the HTTP server so connections use the chosen redirect settings
- *
- * @param boole enabled -> TRUE to enable redirects or FALSE to serve the client page over HTTP
- * @param int64 https_port -> the HTTPS port included in redirect URLs
- *
- * @return void
- */
-void http_server__set_https_redirect(boole enabled, int64 https_port)
-{
-    g_http_https_redirect_enabled = enabled;
-    g_http_https_redirect_port = https_port;
-}
-
-// initialize once even when HTTP starts disabled, so it can be enabled live
-/**
- * @brief stores the HTTP port and webroot once and prepares the page cache
- *
- * @param int64 port -> listener port
- * @param char * webroot -> directory containing client.html
- *
- * @return void
- */
-void http_server__initialize(int64 port, char *webroot)
-{
-    // initialize only once
-    if (g_http_server_webroot != NULL_POINTER)
-    {
-        return;
-    }
-
-    // store the port
-    g_http_server_port = port;
-
-    // allocate webroot text
-    g_http_server_webroot = calloc(HTTP_SERVER_WEBROOT_SIZE, 1);
-    if (g_http_server_webroot == NULL_POINTER)
-    {
-        return;
-    }
-
-    // copy the webroot
-    if (!clib__string_copy(g_http_server_webroot, HTTP_SERVER_WEBROOT_SIZE, webroot))
-    {
-        free(g_http_server_webroot);
-        g_http_server_webroot = NULL_POINTER;
-        return;
-    }
-#ifndef DEBUG_ACTIVE
-    // cache the client page
-    _http_server_internal__cache_client_page();
-    pthread_mutex_lock(&g_http_config_mutex);
-    _http_server_internal__refresh_gzip_page();
-    pthread_mutex_unlock(&g_http_config_mutex);
-#endif
-}
-
-// bind synchronously so the settings panel can report a busy/invalid port
-// only the listener is joined on shutdown; existing bounded HTTP downloads finish
-/**
- * @brief starts or stops the listener and applies client page visibility
- *
- * @param boole enabled -> whether to serve the client page
- * @param boole blank_when_disabled -> whether a disabled page still serves an empty response
- *
- * @return boole -> TRUE when the mode was applied, otherwise FALSE after startup failure
- */
-boole http_server__set_mode(boole enabled, boole blank_when_disabled)
-{
-#ifndef WIN32
-    int flags = 0; // fcntl expects an int mask
-#endif
-
-    http_socket_t *listener = NULL_POINTER;
-    struct sockaddr_in address = { 0 };
-    int reuse = 0; // setsockopt reads an int
-#ifdef WIN32
-    WSADATA data = { 0 };
-    u_long nonblocking = 0;
-#endif
-
-    boole success = FALSE;
-
-    // lock the control mutex
-    pthread_mutex_lock(&g_http_control_mutex);
-
-    // start the listener
-    if ((enabled || blank_when_disabled) && !atomic_load(&g_http_listener_running))
-    {
-        // check webroot and port
-        listener = NULL_POINTER;
-        reuse = 1;
-        if (g_http_server_webroot == NULL_POINTER || g_http_server_port < 1 || g_http_server_port > 65535)
-        {
-            goto done;
-        }
-#ifdef WIN32
-        // start Windows sockets
-        if (WSAStartup(MAKEWORD(2, 2), &data) != 0)
-        {
-            goto done;
-        }
-#endif
-
-        // allocate listener memory
-        listener = malloc(sizeof(*listener));
-        if (listener == NULL_POINTER)
-        {
-            goto startup_failed;
-        }
-
-        // create the socket
-        *listener = socket(AF_INET, SOCK_STREAM, 0);
-        if (*listener == HTTP_INVALID_SOCKET)
-        {
-            goto startup_failed;
-        }
-
-        // bind and listen
-        setsockopt(*listener, SOL_SOCKET, SO_REUSEADDR, (const char *)&reuse, sizeof(reuse));
-        memset(&address, 0, sizeof(address));
-        address.sin_family = AF_INET;
-        address.sin_addr.s_addr = INADDR_ANY;
-        address.sin_port = htons((ushort)g_http_server_port);
-        if (bind(*listener, (struct sockaddr *)&address, sizeof(address)) != 0 || listen(*listener, HTTP_SERVER_LISTEN_BACKLOG) != 0)
-        {
-            goto startup_failed;
-        }
-#ifdef WIN32
-        // enable nonblocking socket
-        nonblocking = 1;
-        if (ioctlsocket(*listener, FIONBIO, &nonblocking) != 0)
-#else
-        flags = fcntl(*listener, F_GETFL, 0);
-        if (flags < 0 || fcntl(*listener, F_SETFL, flags | O_NONBLOCK) != 0)
-#endif
-        {
-            goto startup_failed;
-        }
-
-        // start listener thread
-        atomic_store(&g_http_listener_running, TRUE);
-        if (pthread_create(&g_http_listener_thread, NULL_POINTER, _http_server_internal__server_thread, listener) != 0)
-        {
-            atomic_store(&g_http_listener_running, FALSE);
-            goto startup_failed;
-        }
-        goto apply;
-startup_failed:
-        // close failed listener
-        if (listener != NULL_POINTER)
-        {
-            if (*listener != HTTP_INVALID_SOCKET)
-            {
-                http_close_socket(*listener);
-            }
-            free(listener);
-        }
-#ifdef WIN32
-        WSACleanup();
-#endif
-
-        // log the failure
-        log_error("HTTP listener could not start on port %lld", (int64)g_http_server_port);
-        goto done;
-    }
-apply:
-    // store the mode
-    pthread_mutex_lock(&g_http_config_mutex);
-    g_http_page_enabled = enabled;
-    g_http_blank_when_disabled = blank_when_disabled;
-    pthread_mutex_unlock(&g_http_config_mutex);
-
-    // stop the listener
-    if (!enabled && !blank_when_disabled && atomic_load(&g_http_listener_running))
-    {
-        atomic_store(&g_http_listener_running, FALSE);
-        pthread_join(g_http_listener_thread, NULL_POINTER);
-
-        // release the listener reference; the chat listener keeps Winsock active
-        // while accepted HTTP requests finish
-#ifdef WIN32
-        WSACleanup();
-#endif
-    }
-
-    // report success
-    success = TRUE;
-done:
-    // unlock the control mutex
-    pthread_mutex_unlock(&g_http_control_mutex);
-    return success;
-}
-
-/**
- * @brief initializes HTTP configuration and requests listener startup
- *
- * @param int64 port -> listener port
- * @param char * webroot -> directory containing client.html
- *
- * @return void
- */
-void http_server__start(int64 port, char *webroot)
-{
-    http_server__initialize(port, webroot);
-    http_server__set_mode(TRUE, FALSE);
 }

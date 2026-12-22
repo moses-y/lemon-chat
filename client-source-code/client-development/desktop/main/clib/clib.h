@@ -1,3 +1,5 @@
+// this file provides memory, string, formatting and math functions for the desktop client
+
 #ifndef LEMON_CLIB_H
 #define LEMON_CLIB_H
 

@@ -1,4 +1,14 @@
 /* The client log (#textarea-log): a scrolling list of lines; a refused request is red and names the permission. */
+#client-log-window
+{
+    display: contents;
+}
+
+#client-log-titlebar
+{
+    display: none;
+}
+
 #textarea-log
 {
     box-sizing: border-box;
@@ -27,4 +37,89 @@
 {
     color: #e5484d;
     font-weight: bold;
+}
+
+/* Keep the title above the scrolling log and clear of the toolbar. */
+:root:has(:is(#style-theme-default, #style-theme-hybrid, #style-theme-hybrid-v2, #style-theme-aero, #style-theme-ozone, #style-theme-termix):not([media]))
+{
+    & #client-log-window
+    {
+        --dialog-top-inset: 56px;
+        position: fixed;
+        z-index: 5;
+        display: flex;
+        flex-direction: column;
+        box-sizing: border-box;
+        width: min(610px, calc(100dvw / var(--ui-display-scale, 1) - 24px));
+        height: min(340px, calc(100dvh / var(--ui-display-scale, 1) - 88px));
+        top: calc(var(--dialog-top-inset) + 8px);
+        left: max(12px, calc(50dvw / var(--ui-display-scale, 1) - 305px));
+        background: var(--set-panel);
+        color: var(--set-text);
+        border: 1px solid var(--set-line);
+        border-radius: var(--set-radius, 5px);
+        box-shadow: 0 6px 22px #0003;
+        overflow: hidden;
+    }
+
+    & #client-log-titlebar
+    {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex: 0 0 34px;
+        padding: 0 3px 0 10px;
+        font: 13px var(--set-font, sans-serif);
+        border-bottom: 1px solid var(--set-line);
+        user-select: none;
+        cursor: default;
+    }
+
+    & #client-log-titlebar #client-log-close-button
+    {
+        display: grid;
+        place-items: center;
+        box-sizing: border-box;
+        position: static;
+        transform: none;
+        margin: 0;
+        padding: 0;
+        width: 30px;
+        height: 30px;
+        color: inherit;
+        background: transparent;
+        border: none;
+        box-shadow: none;
+        cursor: default;
+    }
+
+    & #client-log-titlebar #client-log-close-button::before
+    {
+        content: "×";
+        position: static;
+        background: none;
+        transform: none;
+        width: auto;
+        height: auto;
+        font: 20px/1 sans-serif;
+    }
+
+    & #client-log-titlebar #client-log-close-button::after
+    {
+        content: none;
+    }
+
+    & #client-log-window #textarea-log
+    {
+        position: static;
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+        height: auto;
+        margin: 0;
+        opacity: 1;
+        border: none;
+        background: var(--set-field, transparent);
+        color: var(--set-field-text, var(--set-text));
+    }
 }

@@ -1,3 +1,5 @@
+// this file manages voice authentication and encrypted audio for a session
+
 #ifndef LEMON_DESKTOP_VOICE_H
 #define LEMON_DESKTOP_VOICE_H
 

@@ -360,7 +360,7 @@ function audio_transport__refresh_ui()
  */
 function audio_transport__report_audio_state()
 {
-    let value = 3;  // the microphone_usage values: 1 talking, 2 microphone ready, 3 listening only
+    let value = 3; // the microphone_usage values: 1 talking, 2 microphone ready, 3 listening only
 
     if (g_is_authenticated !== true || g_local_client_id < 0 || g_audio_transport.mode === "none")
     {
@@ -426,8 +426,13 @@ function audio_transport__ready()
 function audio_transport__drop_socket()
 {
     let socket = g_audio_transport.socket;
+    const was_ready = g_audio_transport.ready;
     g_audio_transport.socket = null;
     g_audio_transport.ready = false;
+    if (was_ready && typeof member_conversations !== "undefined" && member_conversations.inbox)
+    {
+        member_conversations__schedule_refresh();
+    }
     if (socket != null)
     {
         socket.onopen = null;
@@ -772,6 +777,11 @@ function audio_transport__session(message)
 function audio_transport__on_ready()
 {
     console.log("datachannelonopen");
+    audio__sync_local_mutes(true);
+    if (typeof member_conversations !== "undefined" && member_conversations.inbox)
+    {
+        member_conversations__schedule_refresh();
+    }
 
     let is_client_existing = channel_tree__get_client_index_in_array_by_client_id(g_local_client_id) != -1;
 
@@ -836,8 +846,9 @@ function audio_transport__receive(buffer)
     {
         return; // not found
     }
-    if (g_client_list[client_index].is_muted_by_local_client == true || g_client_list[client_index].is_ignored_by_local_client == true)
+    if (voice_channel_paused || g_client_list[client_index].is_muted_by_local_client == true || g_client_list[client_index].is_ignored_by_local_client == true)
     {
+        opened.inner.fill(0);
         return;
     }
     // audio from a channel we are not in is a stale straggler (e.g. after a switch): discard
@@ -872,7 +883,8 @@ function audio_transport__receive(buffer)
     let decoded = new Uint8Array(4 + content.length);
     new DataView(decoded.buffer).setInt32(0, opened.sender_id, true);
     decoded.set(content, 4);
-    g_opus_decoder_worker.postMessage({
+    g_opus_decoder_worker.postMessage(
+    {
         type: "mainthread__add_decrypted_data_to_opus_decoder",
         counter: packet_counter.toString(),
         value: decoded.buffer

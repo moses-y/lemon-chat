@@ -1989,7 +1989,7 @@ a-toast:hover {
 }
 /* the signature lemon close button on every dialog; the doubled class is needed because
    layout.style's plain cross loads after the themes and would win a specificity tie */
-:is(#server-settings-tab, #groups-dialog, #groups-log-dialog, #groups-icon-picker, #moderation-dialog, #server-info-dialog, #video-stream-popup) .close-button.close-button,
+:is(#local-settings-container, #server-settings-tab, #groups-dialog, #groups-log-dialog, #groups-icon-picker, #moderation-dialog, #server-info-dialog, #video-stream-popup) .close-button.close-button,
 #channel-properties-edit .close-button.close-button,
 #channel-password-enter .close-button.close-button,
 #musicbot-management-dialog .close-button.close-button,
@@ -2012,7 +2012,7 @@ a-toast:hover {
     background: transparent;
 }
 
-:is(#server-settings-tab, #groups-dialog, #groups-log-dialog, #groups-icon-picker, #moderation-dialog, #server-info-dialog, #video-stream-popup) .close-button.close-button::before,
+:is(#local-settings-container, #server-settings-tab, #groups-dialog, #groups-log-dialog, #groups-icon-picker, #moderation-dialog, #server-info-dialog, #video-stream-popup) .close-button.close-button::before,
 #channel-properties-edit .close-button.close-button::before,
 #channel-password-enter .close-button.close-button::before,
 #musicbot-management-dialog .close-button.close-button::before,
@@ -2028,7 +2028,7 @@ a-toast:hover {
     content: none;
 }
 
-:is(#server-settings-tab, #groups-dialog, #groups-log-dialog, #groups-icon-picker, #moderation-dialog, #server-info-dialog, #video-stream-popup) .close-button.close-button:hover,
+:is(#local-settings-container, #server-settings-tab, #groups-dialog, #groups-log-dialog, #groups-icon-picker, #moderation-dialog, #server-info-dialog, #video-stream-popup) .close-button.close-button:hover,
 #channel-properties-edit .close-button.close-button:hover,
 #channel-password-enter .close-button.close-button:hover,
 #musicbot-management-dialog .close-button.close-button:hover,

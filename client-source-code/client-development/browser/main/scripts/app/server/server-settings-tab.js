@@ -16,7 +16,6 @@ var SERVER_SETTINGS_FIELDS = [
         id: "server-encryption-dh_exchange_count",
         kind: "number",
         fallback: 1,
-        min: 1, max: 4,
         tab: "general"
     },
     {
@@ -24,7 +23,6 @@ var SERVER_SETTINGS_FIELDS = [
         id: "server-encryption-session_encryption_layer_count",
         kind: "number",
         fallback: 1,
-        min: 1, max: 8,
         tab: "general"
     },
     {
@@ -48,8 +46,6 @@ var SERVER_SETTINGS_FIELDS = [
         id: "server-settings-general-max-channel-count",
         kind: "number",
         fallback: 100,
-        min: 1,
-        max: 2147483647,
         tab: "general"
     },
     {
@@ -97,6 +93,7 @@ var SERVER_SETTINGS_FIELDS = [
     { key: "is_file_upload_allowed", id: "server-settings-general-allow-file-uploads-checkbox", kind: "bool", tab: "general" },
     { key: "file_upload_max_size_mb", id: "server-settings-general-file-upload-max-size-input", kind: "number", fallback: 10, tab: "general" },
     { key: "is_chat_picture_allowed", id: "server-settings-general-allow-pictures-checkbox", kind: "bool", tab: "general" },
+    { key: "chat_picture_scope", id: "server-settings-picture-scope", kind: "select", fallback: "all", tab: "general" },
     { key: "chat_picture_max_size_mb", id: "server-settings-general-picture-max-size-input", kind: "number", fallback: 4, tab: "general" },
     { key: "is_same_ip_address_allowed", id: "server-settings-general-allow-same-ip-checkbox", kind: "bool", tab: "general" },
     { key: "is_fast_reconnect_allowed", id: "server-settings-general-fast-reconnect-checkbox", kind: "bool", tab: "general" },
@@ -106,12 +103,12 @@ var SERVER_SETTINGS_FIELDS = [
     { key: "is_channel_key_reuse_enabled", id: "server-settings-channel-key-reuse-enabled", kind: "bool", fallback: true, tab: "general" },
     { key: "is_channel_key_reuse_on_join_allowed", id: "server-settings-channel-key-reuse-on-join", kind: "bool", fallback: true, tab: "general" },
     { key: "is_channel_key_reuse_on_leave_allowed", id: "server-settings-channel-key-reuse-on-leave", kind: "bool", fallback: true, tab: "general" },
-    { key: "channel_key_reuse_join_min_clients", id: "server-settings-channel-key-reuse-join-min-clients", kind: "number", fallback: 50, min: 30, max: 1000000, tab: "general" },
-    { key: "channel_key_reuse_leave_min_clients", id: "server-settings-channel-key-reuse-leave-min-clients", kind: "number", fallback: 100, min: 30, max: 1000000, tab: "general" },
+    { key: "channel_key_reuse_join_min_clients", id: "server-settings-channel-key-reuse-join-min-clients", kind: "number", fallback: 50, tab: "general" },
+    { key: "channel_key_reuse_leave_min_clients", id: "server-settings-channel-key-reuse-leave-min-clients", kind: "number", fallback: 100, tab: "general" },
     { key: "max_concurrent_logins", id: "server-settings-general-concurrent-logins-input", kind: "number", fallback: 4, tab: "general" },
     { key: "webrtc_datachannel_cooldown_seconds", id: "server-settings-general-datachannel-cooldown-input", kind: "number", fallback: 600, tab: "general" },
     { key: "icon_max_size_bytes", id: "server-settings-general-icon-max-size-input", kind: "number", fallback: 5000, tab: "general" },
-    { key: "avatar_max_size_kb", id: "server-settings-general-avatar-max-size-input", kind: "number", fallback: 50, min: 1, max: 90, tab: "general" },
+    { key: "avatar_max_size_kb", id: "server-settings-general-avatar-max-size-input", kind: "number", fallback: 50, tab: "general" },
     { key: "is_music_bot_marquee_visible_to_everyone", id: "server-settings-general-marquee-everyone-checkbox", kind: "bool", tab: "general" },
     { key: "minimum_rsa_key_bits", id: "server-settings-general-minimum-rsa-bits-input", kind: "number", fallback: 2048, tab: "general" },
     { key: "is_minimum_rsa_key_bits_announced", id: "server-settings-general-announce-rsa-bits-checkbox", kind: "bool", tab: "general" },
@@ -135,26 +132,95 @@ var country_display_names = null;
 
 var is_country_select_populated = false;
 
-var server_settings_drafts =
-{
+var server_settings_drafts = {
     general:
     {
         loaded: false,
         dirty: false,
-        revision: 0
+        revision: 0,
+        notice: ""
     },
     log:
     {
         loaded: false,
         dirty: false,
-        revision: 0
+        revision: 0,
+        notice: ""
     }
 };
 var server_settings_pending_save = null;
+var server_admin_password_login_enabled = null;
+var server_admin_password_editable = false;
+var server_admin_password_revision = 0;
+var server_settings_waiting_for_admin = false;
 var server_settings_password_revision = 0;
-var server_settings_save_notice = "";
 var server_settings_active_page = "general";
 var server_settings_page_scroll = {};
+
+/**
+ * @brief checks whether the current identity has a password permission
+ *
+ * @return boolean -> true when at least one control is available
+ */
+function server_settings_tab__can_edit_access()
+{
+    let access = groups_window.access;
+    return g_is_authenticated && (g_is_local_client_admin || (g_server_policy.is_permission_system_enabled &&
+        (access?.change_admin_password === true || access?.manage_admin_password_login === true)));
+}
+
+/**
+ * @brief updates the settings button when the server changes access
+ *
+ * @param object|null previous -> permissions before the update
+ *
+ * @return void
+ */
+function server_settings_tab__refresh_access(previous)
+{
+    let access = groups_window.access;
+    let allowed = server_settings_tab__can_edit_access();
+    let restricted = document.getElementById("server-settings-tab").classList.contains("admin-access-only");
+    document.getElementById("enter-server-settings").style.display = allowed ? "block" : "none";
+
+    // discard outdated controls
+    if (is_server_settings_tab_visible && (!allowed || restricted === g_is_local_client_admin ||
+            (restricted && (previous?.change_admin_password !== access?.change_admin_password ||
+                previous?.manage_admin_password_login !== access?.manage_admin_password_login))))
+    {
+        UI.close_button_server_settings_onclick();
+        server_settings_tab__reset_drafts();
+    }
+}
+
+/**
+ * @brief clears the two password fields without keeping a draft copy
+ *
+ * @return void
+ */
+function server_settings_tab__clear_admin_password()
+{
+    document.getElementById("server-admin-new-password").value = "";
+    document.getElementById("server-admin-confirm-password").value = "";
+    server_admin_password_revision++;
+}
+
+/**
+ * @brief hides the password fields until the saved login method is available
+ *
+ * @return void
+ */
+function server_settings_tab__refresh_admin_password()
+{
+    let login = document.getElementById("server-admin-password-login");
+    let editor = document.getElementById("server-admin-password-editor");
+    editor.hidden = !server_admin_password_editable || !server_admin_password_login_enabled || !login.checked;
+    document.getElementById("server-admin-password-off").hidden = !server_admin_password_editable || !!server_admin_password_login_enabled;
+    if (editor.hidden)
+    {
+        server_settings_tab__clear_admin_password();
+    }
+}
 
 /**
  * @brief prevents overlapping requests that share the server_settings_saved reply
@@ -177,7 +243,6 @@ function server_settings_tab__refresh_save_state()
     let fields = document.getElementById("server-settings-general-settings-container");
     let save = document.getElementById("save-server-settings-button");
     let log_save = document.getElementById("server-settings-log-save-button");
-    let status = document.getElementById("server-settings-save-status");
 
     if (fields)
     {
@@ -193,14 +258,32 @@ function server_settings_tab__refresh_save_state()
     if (save)
     {
         save.disabled = !server_settings_drafts.general.loaded || pending;
+        document.getElementById("server-save-music-bots").disabled = save.disabled;
     }
     if (log_save)
     {
         log_save.disabled = !server_settings_drafts.log.loaded || pending;
     }
-    if (status)
+    for (let tab of ["general", "log"])
     {
-        status.textContent = !server_settings_drafts.general.loaded ? "Loading settings..." : pending ? "Saving..." : server_settings_save_notice || (server_settings_drafts.general.dirty ? "Unsaved changes" : "");
+        let draft = server_settings_drafts[tab];
+        let status = document.getElementById(tab === "log" ? "server-settings-log-save-status" : "server-settings-save-status");
+        if (!status)
+        {
+            continue;
+        }
+        if (!draft.loaded)
+        {
+            status.textContent = "Loading settings...";
+        }
+        else if (server_settings_pending_save?.tab === tab)
+        {
+            status.textContent = "Saving...";
+        }
+        else
+        {
+            status.textContent = draft.notice || (draft.dirty ? "Unsaved changes" : "");
+        }
     }
     if (typeof server_emojis__render_admin === "function")
     {
@@ -225,7 +308,7 @@ function server_settings_tab__mark_dirty(tab, passwords = false)
     {
         server_settings_password_revision++;
     }
-    server_settings_save_notice = "";
+    draft.notice = "";
     server_settings_tab__refresh_save_state();
 }
 
@@ -244,14 +327,56 @@ function server_settings_tab__begin_save(tab, settings)
     {
         return false;
     }
-    server_settings_pending_save =
+    if (tab === "general" && server_admin_password_login_enabled !== null)
     {
+        let login = document.getElementById("server-admin-password-login");
+        let password = document.getElementById("server-admin-new-password");
+        let confirm = document.getElementById("server-admin-confirm-password");
+        if (!document.getElementById("server-admin-password-editor").hidden && (password.value || confirm.value))
+        {
+            let mismatch = password.value !== confirm.value;
+            if (mismatch || Array.from(password.value).length < 10 || new TextEncoder().encode(password.value).length > 50)
+            {
+                draft.notice = mismatch ? "The admin passwords do not match." : "Use at least 10 characters and at most 50 UTF-8 bytes.";
+                server_settings_tab__refresh_save_state();
+                (mismatch ? confirm : password).focus();
+                return false;
+            }
+            settings.new_admin_password = password.value;
+        }
+        if (!login.disabled && login.checked !== server_admin_password_login_enabled)
+        {
+            if (!login.checked)
+            {
+                if (!window.confirm("Disable admin password login? Only saved admin identities will be able to open server settings.") ||
+                    !window.confirm("Can you reconnect with a saved admin identity? Choose OK to disable password login."))
+                {
+                    login.checked = true;
+                    server_settings_tab__refresh_admin_password();
+                    return false;
+                }
+                settings.confirm_disable_admin_password_login = true;
+            }
+            settings.is_admin_password_login_enabled = login.checked;
+        }
+    }
+    if (settings.admin_access_only && !settings.new_admin_password && typeof settings.is_admin_password_login_enabled !== "boolean")
+    {
+        draft.notice = "No changes to save.";
+        server_settings_tab__refresh_save_state();
+        return false;
+    }
+    server_settings_pending_save = {
         tab: tab,
+        new_admin_password: !!settings.new_admin_password,
+        admin_password_revision: server_admin_password_revision,
+        admin_password_login: settings.is_admin_password_login_enabled,
         revision: draft.revision,
         password_revision: server_settings_password_revision,
+        include_music_bots: settings.include_music_bots === true,
         password_count: Array.isArray(settings.connection_passwords) ? settings.connection_passwords.length : null
     };
-    server_settings_save_notice = "";
+    draft.notice = "";
     server_settings_tab__refresh_save_state();
     return true;
 }
@@ -268,11 +393,17 @@ function server_settings_tab__reset_drafts()
         draft.loaded = false;
         draft.dirty = false;
         draft.revision = 0;
+        draft.notice = "";
     }
     server_settings_pending_save = null;
+    server_admin_password_login_enabled = null;
+    server_admin_password_editable = false;
+    server_settings_tab__clear_admin_password();
+    document.getElementById("server-admin-access").hidden = true;
+    document.getElementById("server-admin-password-login-row").hidden = true;
+    server_settings_waiting_for_admin = false;
     server_music_snapshot_action = null;
     server_settings_password_revision = 0;
-    server_settings_save_notice = "";
     for (let id of ["server-encryption-password-rows", "server-music-snapshot-key-rows"])
     {
         let rows = document.getElementById(id);
@@ -284,7 +415,6 @@ function server_settings_tab__reset_drafts()
     }
     document.getElementById("server-encryption-replace-passwords").checked = false;
     document.getElementById("server-encryption-password-editor").hidden = true;
-    document.getElementById("server-save-music-bots").checked = true;
     server_settings_tab__refresh_save_state();
 }
 
@@ -313,6 +443,12 @@ function server_settings_tab__setup()
         }
         server_settings_tab__mark_dirty("general", event.target.id === "server-encryption-replace-passwords" || event.target.closest("#server-encryption-password-rows") !== null);
     };
+    layout__init_window_resize(document.getElementById("server-settings-tab"));
+    document.getElementById("server-admin-password-login").addEventListener("change", server_settings_tab__refresh_admin_password);
+    document.getElementById("server-admin-password-editor").addEventListener("input", function()
+    {
+        server_admin_password_revision++;
+    });
     fields.addEventListener("input", edited);
     fields.addEventListener("change", edited);
     picker.addEventListener("change", function()
@@ -329,9 +465,9 @@ function server_settings_tab__setup()
     log.addEventListener("input", function(event)
     {
         if (SERVER_SETTINGS_FIELDS.some(function(field)
-        {
-            return field.tab === "log" && field.id === event.target.id;
-        }))
+            {
+                return field.tab === "log" && field.id === event.target.id;
+            }))
         {
             server_settings_tab__mark_dirty("log");
         }
@@ -339,9 +475,9 @@ function server_settings_tab__setup()
     log.addEventListener("change", function(event)
     {
         if (SERVER_SETTINGS_FIELDS.some(function(field)
-        {
-            return field.tab === "log" && field.id === event.target.id;
-        }))
+            {
+                return field.tab === "log" && field.id === event.target.id;
+            }))
         {
             server_settings_tab__mark_dirty("log");
         }
@@ -365,8 +501,7 @@ function server_settings_tab__setup()
  */
 function server_settings_tab__navigation_value(item)
 {
-    let management =
-    {
+    let management = {
         "1": "groups",
         "6": "emojis",
         "3": "bans",
@@ -461,11 +596,32 @@ function server_settings_tab__fill_theme_selects()
  */
 function server_settings_tab__apply_server_settings_values_to_tab(values)
 {
-    if (typeof server_info__apply_admin_settings === "function")
+    if (!values.admin_access_only && typeof server_info__apply_admin_settings === "function")
     {
         server_info__apply_admin_settings(values);
     }
     server_settings_tab__fill_theme_selects();
+    if (!server_settings_drafts.general.dirty && server_settings_pending_save?.tab !== "general")
+    {
+        let login = document.getElementById("server-admin-password-login");
+        let row = document.getElementById("server-admin-password-login-row");
+        let available = typeof values.is_admin_password_login_enabled === "boolean";
+        server_admin_password_login_enabled = available ? values.is_admin_password_login_enabled : null;
+        let may_toggle = available && values.can_manage_admin_password_login !== false;
+        server_admin_password_editable = values.can_change_admin_password === true;
+        document.getElementById("server-admin-access").hidden = !may_toggle && !server_admin_password_editable;
+        row.hidden = !may_toggle;
+        login.checked = server_admin_password_login_enabled !== false;
+        login.disabled = !may_toggle || (login.checked && values.can_restore_admin_identity === false);
+        row.title = login.disabled ? "Enable identity storage and server groups first." : "";
+        server_settings_tab__refresh_admin_password();
+    }
+    if (values.admin_access_only === true)
+    {
+        server_settings_drafts.general.loaded = true;
+        server_settings_tab__refresh_save_state();
+        return;
+    }
     for (let i = 0; i < SERVER_SETTINGS_FIELDS.length; i++)
     {
         let field = SERVER_SETTINGS_FIELDS[i];
@@ -486,7 +642,8 @@ function server_settings_tab__apply_server_settings_values_to_tab(values)
         }
         else if (field.kind == "select")
         {
-            element.value = (typeof values[field.key] === "string") ? values[field.key] : field.fallback;
+            let value = (typeof values[field.key] === "string") ? values[field.key] : field.fallback;
+            element.value = (field.key === "default_theme" || field.key === "default_mobile_theme") ? UI.resolve_theme_name(value) : value;
         }
         else
         {
@@ -515,13 +672,53 @@ function server_settings_tab__refresh_channel_key_reuse_options()
 }
 
 /**
+ * @brief shows the page and control that need a whole number before saving
+ *
+ * @param string tab -> draft containing the invalid value
+ * @param HTMLElement element -> control to focus
+ *
+ * @return void
+ */
+function server_settings_tab__show_number_error(tab, element)
+{
+    let page = element.closest(".server-settings-page");
+    let row = element.closest(".server-settings-general-row");
+    let options = element.closest("#server-settings-channel-key-reuse-options");
+
+    if (page && page.hidden)
+    {
+        document.querySelector('.server-settings-tab-li[data-settings-page="' + page.dataset.settingsPage + '"]').click();
+    }
+
+    // reveal a collapsed field without changing its checkbox
+    if (options)
+    {
+        options.hidden = false;
+    }
+    if (row && row.style.display === "none")
+    {
+        row.style.display = "";
+    }
+
+    let notice = "Enter a whole number.";
+    if (element.min)
+    {
+        notice = element.max ? "Enter a whole number from " + element.min + " to " + element.max + "." : "Enter a whole number of at least " + element.min + ".";
+    }
+    server_settings_drafts[tab].notice = notice;
+    server_settings_tab__refresh_save_state();
+    element.focus();
+}
+
+/**
  * @brief builds one tab's save request while preserving explicit zero values
  *
- * @param string tab -> "general" or "log", which fields to read
+ * @param string tab -> settings fields to read
+ * @param boolean include_music -> whether to save the playlists with general settings
  *
- * @return object the message body, type included
+ * @return object|null -> settings request or null when a field needs correction
  */
-function server_settings_tab__collect_server_settings_from_tab(tab)
+function server_settings_tab__collect_server_settings_from_tab(tab, include_music = false)
 {
     let settings = { type: "save_server_settings" };
 
@@ -550,24 +747,29 @@ function server_settings_tab__collect_server_settings_from_tab(tab)
         }
         else
         {
-            let number = parseInt(element.value);
-            number = isNaN(number) ? field.fallback : number;
-            if (field.min != null && field.max != null)
+            let number = element.type === "number" ? element.valueAsNumber : Number(element.value);
+            if (element.value === "" || !Number.isSafeInteger(number) || !element.validity.valid)
             {
-                number = Math.min(field.max, Math.max(field.min, number));
-                element.value = number;
+                server_settings_tab__show_number_error(tab, element);
+                return null;
             }
             settings[field.key] = number;
         }
     }
 
-    settings.include_music_bots = document.getElementById("server-save-music-bots").checked;
+    settings.include_music_bots = tab === "general" && include_music;
     if (tab === "general" && document.getElementById("server-encryption-replace-passwords").checked)
     {
         settings.connection_passwords = [];
         for (let row of document.getElementById("server-encryption-password-rows").children)
         {
             let password = row.querySelector("input").value;
+            if (password.length === 0)
+            {
+                document.getElementById("server-encryption-result").textContent = "Enter a connection password or remove the empty row.";
+                row.querySelector("input").focus();
+                return null;
+            }
             if (new TextEncoder().encode(password).length >= 256)
             {
                 document.getElementById("server-encryption-result").textContent = "Each password must fit in 255 UTF-8 bytes.";
@@ -618,6 +820,12 @@ function server_settings_tab__apply_server_policy_fields(data)
 
     for (let policy_field in g_server_policy)
     {
+        if (policy_field === "chat_picture_scope")
+        {
+            g_server_policy.chat_picture_scope = data.chat_picture_scope ?? "all";
+            continue;
+        }
+
         if (data[policy_field] === undefined)
         {
             continue;
@@ -705,7 +913,8 @@ function server_settings_tab__send_next_queued_icon_upload()
     g_icon_upload_in_flight_base64 = base64_icon;
 
     let message_object = {
-        message: {
+        message:
+        {
             type: "server_settings_icon_upload",
             base64_icon_value: base64_icon
         }
@@ -746,9 +955,7 @@ function server_settings_tab__get_country_display_name(code)
                 return name;
             }
         }
-        catch (lookup_error)
-        {
-        }
+        catch (lookup_error) {}
     }
 
     return code;
@@ -1146,13 +1353,45 @@ function server_settings_tab__encryption_save_result(message)
     let draft = server_settings_drafts[pending.tab];
     server_settings_pending_save = null;
     sounds__play(message.success === true ? "you_edited_the_server" : "error");
+    if (message.success === true && typeof pending.admin_password_login === "boolean")
+    {
+        server_admin_password_login_enabled = pending.admin_password_login;
+        server_settings_tab__refresh_admin_password();
+    }
+    if (message.success === true && pending.new_admin_password && pending.admin_password_revision === server_admin_password_revision)
+    {
+        server_settings_tab__clear_admin_password();
+    }
     if (message.success === true && draft.revision === pending.revision)
     {
         draft.dirty = false;
     }
+    if (message.success !== true)
+    {
+        draft.notice = pending.include_music_bots && message.music_bot_snapshot_error || "Settings could not be saved. Your edits are still here.";
+    }
+    else if (message.directory_sync_failed === true)
+    {
+        draft.notice = "Settings applied. The server could not confirm that the file will survive a power loss.";
+        if (draft.dirty)
+        {
+            draft.notice += " Newer edits are unsaved.";
+        }
+    }
+    else
+    {
+        draft.notice = draft.dirty ? "Settings saved. Newer edits are not saved yet." : "Settings saved.";
+    }
     if (pending.tab === "general")
     {
-        server_settings_save_notice = message.success !== true ? "Settings could not be saved; your edits are still here." : draft.dirty ? "Settings saved. Newer edits are not saved yet." : "Settings saved.";
+        if (message.success && !message.directory_sync_failed && pending.new_admin_password)
+        {
+            draft.notice = draft.dirty ? "Admin password changed. Newer edits are unsaved." : "Admin password changed.";
+        }
+        if (message.success !== true && pending.admin_password_login === false)
+        {
+            draft.notice = "Settings were not saved. Check that at least one identity belongs to the admin group.";
+        }
         document.getElementById("server-encryption-result").textContent = message.success === true ? "Settings saved. New connections use the new encryption settings; connected users keep their keys." : "Settings could not be saved; the previous settings remain in use.";
         if (message.success === true && pending.password_count !== null)
         {
@@ -1201,12 +1440,21 @@ function server_settings_tab__apply_music_snapshot_status(values)
         return;
     }
     let status = document.getElementById("server-music-snapshot-status");
-    status.textContent = values.music_bot_snapshot_error || (values.music_bot_snapshot_present ? "Saved songs and playlists remain on disk until replaced by another music save or cleared with Clear from disk." : "No saved music snapshot is on disk. Save server settings to save the songs and playlists.");
+    status.textContent = values.music_bot_snapshot_error || (values.music_bot_snapshot_present ? "Saved songs and playlists remain on disk until replaced by another music save or cleared with Clear from disk." : "No saved music snapshot is on disk. Choose Save settings and music to keep the current playlists.");
     status.className = values.music_bot_snapshot_error ? "server-settings-general-warning" : "server-settings-general-help";
     status.setAttribute("role", values.music_bot_snapshot_error ? "alert" : "status");
     document.getElementById("server-music-snapshot-recovery").hidden = !values.music_bot_snapshot_present;
     document.getElementById("server-music-snapshot-retry-controls").hidden = values.music_bot_snapshot_can_restore !== true;
     document.getElementById("server-music-snapshot-retry").disabled = values.music_bot_snapshot_can_restore !== true;
+    let importButton = document.getElementById("server-music-snapshot-import");
+    importButton.hidden = values.music_bot_snapshot_can_import !== true;
+    importButton.onclick = function()
+    {
+        if (window.confirm("The server cannot verify who saved this playlist. Import it only if you trust the file. Save settings and music afterwards to protect it with your current keys."))
+        {
+            server_settings_tab__music_snapshot_action("import_legacy");
+        }
+    };
     document.getElementById("server-music-snapshot-add-key").onclick = function()
     {
         server_settings_tab__add_password_row(document.getElementById("server-music-snapshot-key-rows"));
@@ -1227,7 +1475,7 @@ function server_settings_tab__apply_music_snapshot_status(values)
 /**
  * @brief sends a music restore or delete request and clears entered recovery passwords
  *
- * @param string action -> restore or delete operation
+ * @param string action -> restore, import or delete operation
  *
  * @return void
  */
@@ -1237,7 +1485,7 @@ function server_settings_tab__music_snapshot_action(action)
     {
         return;
     }
-    let message = {type: "save_server_settings", music_bot_snapshot_action: action};
+    let message = { type: "save_server_settings", music_bot_snapshot_action: action };
     let rows = document.getElementById("server-music-snapshot-key-rows");
     if (action === "restore" && rows.children.length !== 0)
     {
@@ -1245,17 +1493,17 @@ function server_settings_tab__music_snapshot_action(action)
         for (let row of rows.children)
         {
             let password = row.querySelector("input").value;
-            if (new TextEncoder().encode(password).length >= 256)
+            if (password.length === 0 || new TextEncoder().encode(password).length >= 256)
             {
-                document.getElementById("server-music-snapshot-status").textContent = "Each recovery password must fit in 255 UTF-8 bytes.";
+                document.getElementById("server-music-snapshot-status").textContent = "Each recovery password must contain 1 to 255 UTF-8 bytes.";
                 return;
             }
-            message.music_bot_snapshot_keys.push({type: row.querySelector("select").value, password: password});
+            message.music_bot_snapshot_keys.push({ type: row.querySelector("select").value, password: password });
         }
     }
     server_music_snapshot_action = action;
     server_settings_tab__refresh_save_state();
-    connection__send_message_object({message: message});
+    connection__send_message_object({ message: message });
     for (let input of rows.querySelectorAll("input"))
     {
         input.value = "";

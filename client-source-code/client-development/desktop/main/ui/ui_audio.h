@@ -1,8 +1,9 @@
+// this file declares the desktop audio controls
+
 #ifndef LEMON_DESKTOP_UI_AUDIO_H
 #define LEMON_DESKTOP_UI_AUDIO_H
 
 #include "../definitions.h"
-
 #include "session/session.h"
 #include "settings/settings.h"
 

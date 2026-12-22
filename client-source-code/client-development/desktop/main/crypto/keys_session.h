@@ -1,3 +1,5 @@
+// this file builds the session transcript and derives the negotiated keys
+
 #ifndef LEMON_KEYS_SESSION_H
 #define LEMON_KEYS_SESSION_H
 

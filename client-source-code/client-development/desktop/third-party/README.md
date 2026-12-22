@@ -11,7 +11,7 @@ library. Keep every library's license when distributing the client.
 - `minhook` installs the Direct3D 11 hooks used by the optional Windows overlay.
 - `dave-g-json` provides cJSON for reading and writing protocol data.
 - `libopus-1.5.2` encodes and decodes voice audio.
-- `mbedtls-3.6.6` provides the cryptographic operations used by identities and
+- `mbedtls-3.6.8` provides the cryptographic operations used by identities and
   encrypted sessions.
 - `libtomcrypt` provides the pinned Twofish and Serpent implementations. Its
   `SOURCE.md` records the upstream revision and source archive checksum.

@@ -1,4 +1,5 @@
-// validates received JSON envelopes before exposing their message type to the UI
+// this file checks received JSON envelopes and reads their message types
+
 #include "network/protocol.h"
 #include "clib.h"
 #include "cJSON.h"
@@ -11,7 +12,7 @@
  * @param uint64 limit -> caller's existing message size limit
  * @param uint64 maximum_depth -> caller's existing nesting limit
  *
- * @return struct cJSON* -> owned tree, or NULL for invalid or excessive input
+ * @return struct cJSON* -> owned tree, or NULL_POINTER for invalid or excessive input
  */
 struct cJSON *desktop_protocol__parse_json(const char *bytes, uint64 size, uint64 limit, uint64 maximum_depth)
 {
@@ -25,7 +26,7 @@ struct cJSON *desktop_protocol__parse_json(const char *bytes, uint64 size, uint6
     // check arguments
     if (!bytes || !size || size > limit || limit > 40ULL * 1024 * 1024 || !maximum_depth || maximum_depth > CJSON_NESTING_LIMIT)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // check the JSON structure
@@ -34,7 +35,7 @@ struct cJSON *desktop_protocol__parse_json(const char *bytes, uint64 size, uint6
         // refuse control characters
         if (!bytes[index] || ((ubyte)bytes[index] < 32 && (quoted || (bytes[index] != ' ' && bytes[index] != '\t' && bytes[index] != '\r' && bytes[index] != '\n'))))
         {
-            return NULL;
+            return NULL_POINTER;
         }
 
         // read one character
@@ -45,7 +46,7 @@ struct cJSON *desktop_protocol__parse_json(const char *bytes, uint64 size, uint6
                 // refuse escaped zero character
                 if (size - index >= 5 && clib__strncmp(bytes + index, "u0000", 5) == 0)
                 {
-                    return NULL;
+                    return NULL_POINTER;
                 }
                 escaped = FALSE;
             }
@@ -68,7 +69,7 @@ struct cJSON *desktop_protocol__parse_json(const char *bytes, uint64 size, uint6
             // limit the depth
             if (++depth > maximum_depth)
             {
-                return NULL;
+                return NULL_POINTER;
             }
         }
         else if (bytes[index] == '}' || bytes[index] == ']')
@@ -76,7 +77,7 @@ struct cJSON *desktop_protocol__parse_json(const char *bytes, uint64 size, uint6
             // refuse unmatched closing bracket
             if (!depth)
             {
-                return NULL;
+                return NULL_POINTER;
             }
             depth--;
         }
@@ -85,14 +86,14 @@ struct cJSON *desktop_protocol__parse_json(const char *bytes, uint64 size, uint6
     // refuse unclosed structure
     if (quoted || depth)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // read the JSON
     root = cJSON_ParseWithLengthOpts(bytes, size, &end, FALSE);
     if (!root)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // refuse trailing data
@@ -103,22 +104,11 @@ struct cJSON *desktop_protocol__parse_json(const char *bytes, uint64 size, uint6
     if (end != bytes + size)
     {
         cJSON_Delete(root);
-        return NULL;
+        return NULL_POINTER;
     }
     return root;
 }
 
-/**
- * @brief extracts a bounded message type from a complete JSON envelope
- *
- * @param const char* bytes -> message bytes
- * @param uint64 size -> message length in bytes
- * @param char* type -> destination for the parsed message type
- * @param uint64 capacity -> destination capacity including its terminator
- *
- * @return boole -> 1 when the type was copied. 0 for invalid data or an insufficient destination
- */
-/* Validates a complete, unencrypted Lemon Chat JSON envelope. */
 /**
  * @brief reads the message type from a bounded JSON envelope
  *
@@ -127,16 +117,16 @@ struct cJSON *desktop_protocol__parse_json(const char *bytes, uint64 size, uint6
  * @param char* type -> destination for the message type
  * @param uint64 capacity -> destination byte capacity
  *
- * @return boole -> true when a nonempty type fits in the output buffer
+ * @return boole -> TRUE when a nonempty type fits in the output buffer
  */
 boole desktop_protocol__message_type(const char *bytes, uint64 size, char *type, uint64 capacity)
 {
-    boole valid = 0;
+    boole valid = FALSE;
     cJSON *root = NULL_POINTER;
     cJSON *message = NULL_POINTER;
     cJSON *field = NULL_POINTER;
 
-    valid = 0;
+    valid = FALSE;
 
     // clear the output
     if (type && capacity)
@@ -147,7 +137,7 @@ boole desktop_protocol__message_type(const char *bytes, uint64 size, char *type,
     // check arguments
     if (!bytes || !size || size > DESKTOP_MESSAGE_LIMIT || !type || !capacity || clib__memchr(bytes, 0, size))
     {
-        return 0;
+        return FALSE;
     }
 
     // read the message type

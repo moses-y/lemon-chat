@@ -1,3 +1,5 @@
+// this file declares the font list and font lookup functions
+
 #ifndef LEMON_DESKTOP_UI_FONTS_H
 #define LEMON_DESKTOP_UI_FONTS_H
 

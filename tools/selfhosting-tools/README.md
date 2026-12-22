@@ -254,7 +254,7 @@ If you already pay for a VPS, you can just run Lemon Chat there. That is usually
 
 Use this if you want Lemon Chat to stay on your own computer. The VPS receives users' connections and sends them through WireGuard to your server. Lemon Chat itself does not run on the VPS. Both computers need to stay on.
 
-The Windows and Linux setup scripts are in [wireguard](wireguard/README.md). Choose **WireGuard through a VPS** in Lemon Chat setup. If you run Lemon Chat from the repository's `buildresult` directory, setup can offer to run these scripts after saving your settings.
+The Windows and Linux setup scripts are in [wireguard](wireguard/README.md). Choose **WireGuard through a VPS** in Lemon Chat setup. If you run Lemon Chat from the repository's `buildresult/server/<platform>-<architecture>` directory, setup can offer to run these scripts after saving your settings.
 
 If you already configured the VPS, answer no to that offer and enter its public address and forwarded UDP port range. You can also run the scripts yourself: `run_setup.bat` on Windows or `setup.sh` on Linux. This setup can forward both TCP and UDP. The saved answers, keys and SSH files are ignored by Git; keep them that way.
 

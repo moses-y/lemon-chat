@@ -1,3 +1,5 @@
+// this file declares file selection, reading and saving helpers
+
 #ifndef LEMON_DESKTOP_ATTACHMENT_FILE_H
 #define LEMON_DESKTOP_ATTACHMENT_FILE_H
 

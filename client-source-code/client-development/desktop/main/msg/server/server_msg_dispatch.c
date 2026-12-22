@@ -1,3 +1,5 @@
+// this file routes server messages and updates session state
+
 #include "clib.h"
 #include "attachments/attachments_internal.h"
 #include "session/session_internal.h"
@@ -9,14 +11,14 @@
 /**
  * @brief reads channel key reuse settings at login and when the operator changes them
  *
- * @param desktop_session_t* session -> worker-owned connection and policy
+ * @param desktop_session_t* session -> worker connection and policy
  * @param const cJSON* message -> authentication_status or server_policy message
  *
  * @return void
  */
 void server_msg__channel__read_key_policy(desktop_session_t *session, const cJSON *message)
 {
-    const char *type = server_msg__read_string(message, "type");
+    const char *type = NULL_POINTER;
     const char *flags[3] = { "is_channel_key_reuse_enabled", "is_channel_key_reuse_on_join_allowed", "is_channel_key_reuse_on_leave_allowed" };
     const char *limits[2] = { "channel_key_reuse_join_min_clients", "channel_key_reuse_leave_min_clients" };
     boole *values[3] = { &session->key_reuse_enabled, &session->key_reuse_on_join, &session->key_reuse_on_leave };
@@ -27,7 +29,10 @@ void server_msg__channel__read_key_policy(desktop_session_t *session, const cJSO
     int64 number = 0;
     int64 index = 0;
     boole changed = FALSE;
-    boole authentication = clib__strcmp(type, "authentication_status") == 0;
+    boole authentication = FALSE;
+
+    type = server_msg__read_string(message, "type");
+    authentication = clib__strcmp(type, "authentication_status") == 0;
 
     // check the message type
     if (!authentication && clib__strcmp(type, "server_policy") != 0)
@@ -70,37 +75,47 @@ void server_msg__channel__read_key_policy(desktop_session_t *session, const cJSO
     // apply changed rules to keys already in use
     if (changed)
     {
+        DBG_DESKTOP_LOG("Channel key policy changed");
+
         client_msg__channel__refresh_keys(session);
     }
 }
 
 /**
- * @brief updates worker-owned state from one authenticated server message
+ * @brief updates worker state from one authenticated server message
  *
- * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
+ * @param desktop_session_t* session -> session managed by the worker
  * @param const cJSON* message -> borrowed authenticated server message
  *
  * @return void
  */
 void server_msg__dispatch(desktop_session_t *session, const cJSON *message)
 {
-    const char *type = server_msg__read_string(message, "type");
+    const char *type = NULL_POINTER;
     char refusal[160] = { 0 };
     const cJSON *items = NULL_POINTER;
     const cJSON *item = NULL_POINTER;
-    int64 id = server_msg__read_number(message, "client_id");
-    int64 channel = server_msg__read_number(message, "channel_id");
-    int64 slot = desktop_session__client(session, id);
+    int64 id = 0;
+    int64 channel = 0;
+    int64 slot = 0;
     int64 index = 0;
     int64 audio = -1;
     int64 maintainer = -1;
     int64 generation = -1;
     desktop_client_t previous = { 0 };
-    boole had_client = slot >= 0;
+    boole had_client = FALSE;
     char *plaintext = NULL_POINTER;
     char *encrypted_body = NULL_POINTER;
-    boole valid = 1;
-    boole client_list = clib__strcmp(type, "client_list") == 0;
+    boole valid = TRUE;
+    boole client_list = FALSE;
+
+    // identify the message and client
+    type = server_msg__read_string(message, "type");
+    id = server_msg__read_number(message, "client_id");
+    channel = server_msg__read_number(message, "channel_id");
+    slot = desktop_session__client(session, id);
+    had_client = slot >= 0;
+    client_list = clib__strcmp(type, "client_list") == 0;
 
     // copy the previous client
     if (had_client)
@@ -154,7 +169,7 @@ void server_msg__dispatch(desktop_session_t *session, const cJSON *message)
         slot = desktop_session__client(session, id);
         if (valid && slot >= 0)
         {
-            client_msg__channel__member_changed(session, had_client ? &previous : NULL, &session->model.clients[slot]);
+            client_msg__channel__member_changed(session, had_client ? &previous : NULL_POINTER, &session->model.clients[slot]);
         }
     }
     else if (clib__strcmp(type, "client_disconnect") == 0 && slot >= 0)
@@ -173,7 +188,7 @@ void server_msg__dispatch(desktop_session_t *session, const cJSON *message)
         }
         else
         {
-            client_msg__channel__member_changed(session, &previous, NULL);
+            client_msg__channel__member_changed(session, &previous, NULL_POINTER);
         }
     }
     else if (clib__strcmp(type, "channel_join") == 0 && slot >= 0)
@@ -323,17 +338,17 @@ void server_msg__dispatch(desktop_session_t *session, const cJSON *message)
 
         // decrypt with current keys
         encrypted_body = crypto_session__channel_open(&session->keys, server_msg__read_string(message, "value"));
-        plaintext = encrypted_body ? crypto_session__content_decrypt(&session->keys, encrypted_body) : NULL;
+        plaintext = encrypted_body ? crypto_session__content_decrypt(&session->keys, encrypted_body) : NULL_POINTER;
         crypto_session__free_text(encrypted_body);
-        encrypted_body = NULL;
+        encrypted_body = NULL_POINTER;
 
         // try the previous keys
         if (!plaintext && session->have_previous)
         {
             encrypted_body = crypto_session__channel_open(&session->previous_keys, server_msg__read_string(message, "value"));
-            plaintext = encrypted_body ? crypto_session__content_decrypt(&session->previous_keys, encrypted_body) : NULL;
+            plaintext = encrypted_body ? crypto_session__content_decrypt(&session->previous_keys, encrypted_body) : NULL_POINTER;
             crypto_session__free_text(encrypted_body);
-            encrypted_body = NULL;
+            encrypted_body = NULL_POINTER;
         }
 
         // add the chat message
@@ -356,6 +371,8 @@ void server_msg__dispatch(desktop_session_t *session, const cJSON *message)
     }
     else if (clib__strcmp(type, "error") == 0 || clib__strcmp(type, "permission_denied") == 0)
     {
+        DBG_DESKTOP_LOG("Server rejected a request");
+
         // report the server error
         session->model.action_error_sequence++;
         desktop_session__detail(session, server_msg__read_string(message, "value")[0] ? server_msg__read_string(message, "value") : "The server rejected the action.", 0);
@@ -386,6 +403,8 @@ void server_msg__dispatch(desktop_session_t *session, const cJSON *message)
     // report invalid state
     if (!valid)
     {
+        DBG_DESKTOP_LOG("Invalid server state received");
+
         desktop_session__detail(session, "Server state exceeds the native client's limits or contains invalid fields.", 1);
     }
 }

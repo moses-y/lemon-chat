@@ -1,5 +1,5 @@
-// this file reads incoming message types and calls the matching request handlers
-// it also holds shared server state and checks clients, permissions and server limits
+// this file dispatches incoming messages to the appropriate handler
+
 #include "base.h"
 #include "core/channel.h"
 #include "crypto/auth_rsa.h"
@@ -19,13 +19,26 @@
 #include <stdatomic.h>
 #include <string.h>
 
-// when several locks are needed, take them in this order:
-// clients, WebRTC peers, channels, icons, groups, then bans
+// local defines
+#ifndef LEMON_32BIT_RAM_BUDGET_MB
+#define LEMON_32BIT_RAM_BUDGET_MB 1536U
+#endif
+
+// static function declarations
+static boole _base_internal__is_broadcast_request(const char *type);
+static boole _base_internal__is_urgent_request(const char *type, cJSON *root);
+static void _base_internal__dispatch_queued(ws_cli_conn_t *socket, uint64 id, uint64 received_ms, char *text);
+static boole _base_internal__is_message_correct_at_first_sight_and_get_message_type(cJSON *json_root, uint64 client_id, char **out_message_type);
+static void _base_internal__process_music_bot_key_request(cJSON *json_root, ws_cli_conn_t *websocket, uint64 client_index);
+static cJSON *_base_internal__parse_client_message(const char *text);
+
+// file globals
+// acquire locks in this order
 custom_rwlock_t g_clients_global_rwlock_guard;
 custom_rwlock_t g_channels_global_rwlock_guard;
+custom_rwlock_t g_webrtc_peers_rwlock_guard;
 custom_rwlock_t g_icons_global_rwlock_guard;
 custom_rwlock_t g_groups_global_rwlock_guard;
-custom_rwlock_t g_webrtc_peers_rwlock_guard;
 custom_rwlock_t g_bans_global_rwlock_guard;
 
 pthread_mutex_t g_chat_message_id_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -39,16 +52,21 @@ ban_entry_t *g_ban_array;
 server_settings_t g_server_settings;
 
 static _Thread_local client_request_context_t g_client_request_context;
+static _Thread_local uint64 g_request_arrival_ms = 0;
 
-// begin while the clients lock protects the socket/authentication snapshot. End
-// restores the prior thread-local scope, including when dispatch is nested
+static boole g_server_uptime_started = FALSE;
+static uint64 g_server_started_monotonic_ms = 0;
+
+static _Atomic(uint64) webrtc_received_bytes;
+static _Atomic(uint64) webrtc_sent_bytes;
+
 /**
  * @brief captures the connection owning the current request
  *
- * @param ws_cli_conn_t * socket -> request socket
+ * @param ws_cli_conn_t* socket -> request socket
  * @param uint64 client_id -> requesting client slot
  * @param boole authenticated -> authentication state at dispatch
- * @param client_request_context_t * previous -> receives the context to restore afterward
+ * @param client_request_context_t* previous -> receives the context to restore afterward
  *
  * @return void
  */
@@ -67,7 +85,7 @@ void base__begin_client_request(ws_cli_conn_t *socket, uint64 client_id, boole a
 /**
  * @brief restores the request context saved by the caller
  *
- * @param const client_request_context_t * previous -> context saved before dispatch
+ * @param const client_request_context_t* previous -> context saved before dispatch
  *
  * @return void
  */
@@ -76,8 +94,7 @@ void base__end_client_request(const client_request_context_t *previous)
     g_client_request_context = *previous;
 }
 
-// caller holds the clients lock. Internal calls without a request scope remain
-// allowed for a valid existing slot; WebSocket dispatch must establish a scope
+// check the current request
 /**
  * @brief checks that a live client slot still belongs to this request
  *
@@ -112,29 +129,13 @@ boole base__is_current_client_request(uint64 client_id)
     return (boole)(g_client_request_context.client_id == client_id && g_client_request_context.socket == client->p_ws_connection && g_client_request_context.authenticated == client->is_authenticated);
 }
 
-static boole g_server_uptime_started = FALSE;
-static uint64 g_server_started_monotonic_ms = 0;
-
-static _Atomic(uint64) webrtc_received_bytes;
-static _Atomic(uint64) webrtc_sent_bytes;
-
-#if SIZE_MAX <= UINT32_MAX
-// leave room for libraries and thread stacks in a 32-bit process
-#ifndef LEMON_32BIT_RAM_BUDGET_MB
-#define LEMON_32BIT_RAM_BUDGET_MB 1536U
-#endif
-#endif
-
-// declarations
-static boole _base_internal__is_message_correct_at_first_sight_and_get_message_type(cJSON *json_root, uint64 client_id, char **out_message_type);
-static void _base_internal__process_music_bot_key_request(cJSON *json_root, ws_cli_conn_t *websocket, uint64 client_index);
-
 /**
  * @brief checks the request cooldown and records an allowed action's time
  *
  * @param uint64 client_index -> requesting client's slot
  *
- * @return boole TRUE for a current request outside the cooldown, otherwise FALSE
+ * @return boole -> TRUE for a current request outside the cooldown, otherwise FALSE
+ *
  * @attention acquires the clients write lock
  */
 boole base__is_request_allowed_based_on_spam_protection(uint64 client_index)
@@ -153,7 +154,7 @@ boole base__is_request_allowed_based_on_spam_protection(uint64 client_index)
     }
 
     // check the cooldown time
-    timestamp_now = util__get_timestamp_ms();
+    timestamp_now = g_request_arrival_ms ? g_request_arrival_ms : util__get_timestamp_ms();
     if (timestamp_now < (g_clients_array[client_index].timestamp_last_action + TIMESTAMP_LAST_ACTION_COOLDOWN_MS))
     {
         DBG_CLIENT_MESSAGE log_info("%s", "client_msg__profile__process_change_client_username TIMESTAMP_LAST_ACTION_COOLDOWN_MS \n");
@@ -183,7 +184,7 @@ boole base__is_request_allowed_based_on_spam_protection(uint64 client_index)
 /**
  * @brief returns the current global chat message id (thread-safe)
  *
- * @return uint64 the current chat message id
+ * @return uint64 -> the current chat message id
  */
 uint64 base__get_chat_message_id(void)
 {
@@ -215,9 +216,10 @@ void base__increment_chat_message_id(void)
 /**
  * @brief checks that a client slot exists, is authenticated and has a WebSocket connection
  *
- * @param uint64 client_id -> index into g_clients_array; client id and client index are the same
+ * @param uint64 client_id -> index into g_clients_array. Client id and client index are the same
  *
  * @return boole -> TRUE when all checks pass; FALSE for an invalid or unused slot
+ *
  * @attention the caller holds the clients lock
  */
 boole base__is_client_valid(uint64 client_id)
@@ -238,6 +240,7 @@ boole base__is_client_valid(uint64 client_id)
  * @param uint64 client_id -> index into the clients array
  *
  * @return boole -> TRUE when the client passes these checks
+ *
  * @attention the caller holds the clients lock
  */
 boole base__is_client_valid_and_not_music_bot(uint64 client_id)
@@ -258,6 +261,7 @@ boole base__is_client_valid_and_not_music_bot(uint64 client_id)
  * @param uint64 client_id -> index into the clients array
  *
  * @return boole -> TRUE when the client passes these checks
+ *
  * @attention the caller holds the clients lock
  */
 boole base__is_client_valid_admin(uint64 client_id)
@@ -278,6 +282,7 @@ boole base__is_client_valid_admin(uint64 client_id)
  * @param uint64 client_id -> index into the clients array
  *
  * @return boole -> TRUE when the slot contains a music bot
+ *
  * @attention the caller holds the clients lock
  */
 boole base__is_client_valid_musicbot(uint64 client_id)
@@ -298,6 +303,7 @@ boole base__is_client_valid_musicbot(uint64 client_id)
  * @param uint64 client_id -> index into the clients array
  *
  * @return boole -> TRUE when the music bot has a free song slot
+ *
  * @attention the caller holds the clients lock
  */
 boole base__is_music_bot_and_song_slot_valid(uint64 client_id)
@@ -313,8 +319,7 @@ boole base__is_music_bot_and_song_slot_valid(uint64 client_id)
 }
 
 /**
- * @brief checks whether this user chose to block this kind of picture or file and the server allows
- *        it
+ * @brief checks whether the recipient blocks this transfer
  *
  * @param client_t* client -> recipient, protected by the clients lock
  * @param cstring receive_type -> direct_chat_picture, direct_chat_file, channel_chat_picture or channel_chat_file
@@ -346,8 +351,7 @@ boole base__is_attachment_blocked(client_t *client, cstring receive_type)
 }
 
 /**
- * @brief checks whether the 32-bit memory budget prevents a new login or upload. The 64-bit build
- *        always returns FALSE
+ * @brief checks the memory budget before accepting more work
  *
  * @return boole -> TRUE when the 32-bit budget is reached or usage cannot be read
  */
@@ -423,252 +427,16 @@ void base__start_server_uptime(void)
  */
 uint64 base__get_server_uptime_seconds(void)
 {
-    uint64 now = 0;
+    uint64 now_ms = 0;
 
     // check the clock
-    if (g_server_uptime_started == FALSE || util__get_monotonic_ms(&now) == FALSE || now < g_server_started_monotonic_ms)
+    if (g_server_uptime_started == FALSE || util__get_monotonic_ms(&now_ms) == FALSE || now_ms < g_server_started_monotonic_ms)
     {
         return 0;
     }
 
     // convert to seconds
-    return (now - g_server_started_monotonic_ms) / 1000;
-}
-
-/**
- * @brief checks the message object and reads its type before choosing a request handler
- *
- * @param cJSON* json_root -> the parsed client request
- * @param uint64 client_id -> id of the client
- * @param char** out_message_type -> receives a pointer to the message type string parsed from the json
- *
- * @return boole -> TRUE when the message contains a nonempty type string
- */
-static boole _base_internal__is_message_correct_at_first_sight_and_get_message_type(cJSON *json_root, uint64 client_id, char **out_message_type)
-{
-    cJSON *json_message_type = NULL_POINTER;
-    cJSON *json_message_object = NULL_POINTER;
-    int64 objectCount = 0;
-
-    // check the root size
-    objectCount = cJSON_GetArraySize(json_root);
-
-    if (objectCount != 1)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " objectCount = cJSON_GetArraySize(json_root) is not 1");
-        return FALSE;
-    }
-
-    // find the message object
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    if (json_message_object == 0)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_message_object is null\n");
-        return FALSE;
-    }
-
-    // check the object type
-    if (cJSON_IsObject(json_message_object) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsObject(json_message_object) == false\n");
-        return FALSE;
-    }
-
-    // json_message_object exists, continue validating received json
-    json_message_type = cJSON_GetObjectItemCaseSensitive(json_message_object, "type");
-    if (cJSON_IsString(json_message_type) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(json_message_type) \n");
-        return FALSE;
-    }
-
-    // check the type text
-    if (json_message_type->valuestring == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_message_type->valuestring == NULL \n");
-        return FALSE;
-    }
-
-    // refuse an empty type
-    if (clib__utf8_string_length(json_message_type->valuestring) == 0)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " clib__utf8_string_length(json_message_type->valuestring) \n");
-        return FALSE;
-    }
-
-    // return the type
-    *out_message_type = json_message_type->valuestring;
-    return TRUE;
-}
-
-/**
- * @brief sends a bot key after checking the requesting session and channel
- *
- * @param cJSON* json_root -> parsed key request containing the bot ID
- * @param ws_cli_conn_t* websocket -> socket that sent the request
- * @param uint64 client_index -> requesting client's slot
- * @attention acquires the clients write lock and enforces the request cooldown
- */
-static void _base_internal__process_music_bot_key_request(cJSON *json_root, ws_cli_conn_t *websocket, uint64 client_index)
-{
-    cJSON *message = NULL_POINTER;
-    cJSON *bot_id = NULL_POINTER;
-    client_t *client = NULL_POINTER;
-    client_t *bot = NULL_POINTER;
-    uint64 now = 0;
-
-    // read the request fields
-    message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    bot_id = cJSON_GetObjectItemCaseSensitive(message, "client_id");
-    now = util__get_timestamp_ms();
-
-    // lock the clients
-    clib__write_lock(&g_clients_global_rwlock_guard);
-
-    // check the request context
-    if (base__is_current_client_request(client_index) == FALSE)
-    {
-        goto end;
-    }
-
-    // check the client socket
-    client = &g_clients_array[client_index];
-    if (client->is_existing != TRUE || client->is_authenticated != TRUE || client->p_ws_connection != websocket)
-    {
-        goto end;
-    }
-
-    // check the id type
-    if ((boole)cJSON_IsNumber(bot_id) == FALSE)
-    {
-        goto end;
-    }
-
-    // check the id range
-    if (!(bot_id->valuedouble >= 0) || !(bot_id->valuedouble < g_server_settings.max_client_count) || bot_id->valuedouble != bot_id->valueint)
-    {
-        goto end;
-    }
-
-    // limit the request rate
-    if (!(now - client->timestamp_last_music_bot_key_request >= 250))
-    {
-        goto end;
-    }
-    client->timestamp_last_music_bot_key_request = now;
-
-    // the key goes only to a non-idle client in the bot's channel
-    bot = &g_clients_array[bot_id->valueint];
-    if (bot->is_existing == TRUE && bot->is_music_bot == TRUE && client->is_idle == FALSE && client->channel_id == bot->channel_id)
-    {
-        server_msg__musicbot__send_key(client, bot);
-    }
-
-end:
-    // unlock the clients
-    clib__unlock(&g_clients_global_rwlock_guard);
-}
-
-/**
- * @brief checks JSON complexity and text validity before parsing a client command
- *
- * @param const char* text -> complete command text ending in a zero byte
- *
- * @return cJSON* -> parsed tree for the caller to free, or NULL if invalid or allocation fails
- */
-static cJSON *_base_internal__parse_client_message(const char *text)
-{
-    const char *cursor = NULL_POINTER;
-    ubyte value = 0;
-
-    // existing requests are shallow objects; large chat/file bodies are strings
-    // this conservative structural count bounds tree nodes even for unused fields
-    const uint64 maximum_depth = 32;
-    const uint64 maximum_complexity = 4096;
-    uint64 depth = 0;
-    uint64 complexity = 0;
-    boole quoted = FALSE;
-    boole escaped = FALSE;
-
-    // check the text
-    if (text == NULL_POINTER)
-    {
-        return NULL_POINTER;
-    }
-
-    // check every character
-    for (cursor = text; *cursor != 0; cursor++)
-    {
-        // refuse control characters
-        value = (ubyte)*cursor;
-        if (value < 32 && (quoted || (value != '\t' && value != '\r' && value != '\n')))
-        {
-            return NULL_POINTER;
-        }
-
-        // update flags and counters
-        if (quoted)
-        {
-            // check escape and quote
-            if (escaped)
-            {
-                if (strncmp(cursor, "u0000", 5) == 0)
-                {
-                    return NULL_POINTER;
-                }
-                escaped = FALSE;
-            }
-            else if (value == '\\')
-            {
-                escaped = TRUE;
-            }
-            else if (value == '"')
-            {
-                quoted = FALSE;
-            }
-        }
-        else if (value == '"')
-        {
-            quoted = TRUE;
-        }
-        else if (value == '{' || value == '[')
-        {
-            // count depth and complexity
-            if (++depth > maximum_depth)
-            {
-                return NULL_POINTER;
-            }
-            complexity += value == '[' ? 2 : 1;
-        }
-        else if (value == '}' || value == ']')
-        {
-            // decrease the depth
-            if (depth == 0)
-            {
-                return NULL_POINTER;
-            }
-            depth--;
-        }
-        else if (value == ':' || value == ',')
-        {
-            complexity++;
-        }
-
-        // check the complexity limit
-        if (complexity > maximum_complexity)
-        {
-            return NULL_POINTER;
-        }
-    }
-
-    // check everything is closed
-    if (quoted || depth != 0)
-    {
-        return NULL_POINTER;
-    }
-
-    // parse the JSON
-    return cJSON_ParseWithOpts(text, NULL_POINTER, TRUE);
+    return (now_ms - g_server_started_monotonic_ms) / 1000;
 }
 
 /**
@@ -683,12 +451,16 @@ static cJSON *_base_internal__parse_client_message(const char *text)
 void base__process_authenticated_client_message(ws_cli_conn_t *websocket, uint64 client_index, char *decrypted_metadata_cstring)
 {
     cJSON *json_root = NULL_POINTER;
-    boole status0 = FALSE;
-    boole status1 = FALSE;
-    boole status2 = FALSE;
+    boole is_current_request = FALSE;
+    boole has_same_socket = FALSE;
+    boole is_authenticated = FALSE;
+    boole is_existing = FALSE;
     char *message_type = NULL_POINTER;
     client_t *client = NULL_POINTER;
     boole is_sender_idle = FALSE;
+    boole reserved = FALSE;
+    boole broadcast = FALSE;
+    uint64 received_ms = 0;
 
     // DBG_CLIENT_MESSAGE_MAIN_FUNCTION log_info("%s %s %s", "base__process_authenticated_client_message message : ", decrypted_metadata_cstring, "\n");
     json_root = _base_internal__parse_client_message(decrypted_metadata_cstring);
@@ -719,30 +491,42 @@ void base__process_authenticated_client_message(ws_cli_conn_t *websocket, uint64
 
     // check the client socket
     clib__write_lock(&g_clients_global_rwlock_guard);
-    status0 = base__is_current_client_request(client_index);
-    if (status0 == TRUE)
+    is_current_request = base__is_current_client_request(client_index);
+    if (is_current_request == TRUE)
     {
-        status1 = (boole)(g_clients_array[client_index].p_ws_connection == websocket);
-        status2 = g_clients_array[client_index].is_authenticated;
+        has_same_socket = (boole)(g_clients_array[client_index].p_ws_connection == websocket);
+        is_authenticated = g_clients_array[client_index].is_authenticated;
     }
-    if (status0 == FALSE || status1 == FALSE || status2 == FALSE)
+    if (is_current_request == FALSE || has_same_socket == FALSE || is_authenticated == FALSE)
     {
         clib__unlock(&g_clients_global_rwlock_guard);
-        util__json_delete_secure(json_root);
-        return;
+        goto finish_request;
     }
 
-    // a decrypted, well-formed message from this authenticated socket proves
-    // liveness even when its action is later refused by permissions or policy
-    // never refresh a replacement session or accept malformed JSON as activity
-    g_clients_array[client_index].timestamp_last_maintain_connection_message_received = util__get_timestamp_ms();
+    // record receipt before queuing
+    received_ms = g_request_arrival_ms;
+    if (!received_ms)
+    {
+        received_ms = util__get_timestamp_ms();
+        g_clients_array[client_index].timestamp_last_maintain_connection_message_received = received_ms;
+    }
     is_sender_idle = g_clients_array[client_index].is_idle;
     clib__unlock(&g_clients_global_rwlock_guard);
 
+    // let keys and heartbeats pass
+    if (!g_request_arrival_ms && !_base_internal__is_urgent_request(message_type, json_root))
+    {
+        broadcast = _base_internal__is_broadcast_request(message_type);
+        if (!ws_chat_begin_request(websocket, client_index, received_ms, decrypted_metadata_cstring, broadcast, _base_internal__dispatch_queued))
+        {
+            goto finish_request;
+        }
+        reserved = broadcast;
+    }
+
     // todo, ignore audio related messages if audio is completely disabled by server
 
-    // idle-exempt messages: the heartbeat plus the whole webrtc handshake - the server offers
-    // to idle clients (create is allowed while idle), so their answers and candidates must pass too
+    // allow idle protocol messages
     if (clib__is_string_equal(message_type, "client_connection_check"))
     {
         client_msg__connection__process_connection_check(json_root, client_index);
@@ -783,18 +567,18 @@ void base__process_authenticated_client_message(ws_cli_conn_t *websocket, uint64
     {
         // check client and socket
         clib__write_lock(&g_clients_global_rwlock_guard);
-        status0 = base__is_current_client_request(client_index);
-        status1 = FALSE;
-        status2 = FALSE;
-        if (status0 == TRUE)
+        is_current_request = base__is_current_client_request(client_index);
+        is_existing = FALSE;
+        has_same_socket = FALSE;
+        if (is_current_request == TRUE)
         {
             client = &g_clients_array[client_index];
-            status1 = client->is_existing;
-            status2 = (boole)(client->p_ws_connection == websocket);
+            is_existing = client->is_existing;
+            has_same_socket = (boole)(client->p_ws_connection == websocket);
         }
 
         // create the audio session
-        if (status0 == TRUE && status1 == TRUE && status2 == TRUE)
+        if (is_current_request == TRUE && is_existing == TRUE && has_same_socket == TRUE)
         {
             audio_websocket__request(client);
         }
@@ -804,22 +588,26 @@ void base__process_authenticated_client_message(ws_cli_conn_t *websocket, uint64
     {
         // check client and socket
         clib__write_lock(&g_clients_global_rwlock_guard);
-        status0 = base__is_current_client_request(client_index);
-        status1 = FALSE;
-        status2 = FALSE;
-        if (status0 == TRUE)
+        is_current_request = base__is_current_client_request(client_index);
+        is_existing = FALSE;
+        has_same_socket = FALSE;
+        if (is_current_request == TRUE)
         {
             client = &g_clients_array[client_index];
-            status1 = client->is_existing;
-            status2 = (boole)(client->p_ws_connection == websocket);
+            is_existing = client->is_existing;
+            has_same_socket = (boole)(client->p_ws_connection == websocket);
         }
 
         // create the video session
-        if (status0 == TRUE && status1 == TRUE && status2 == TRUE)
+        if (is_current_request == TRUE && is_existing == TRUE && has_same_socket == TRUE)
         {
             video_websocket__request(client);
         }
         clib__unlock(&g_clients_global_rwlock_guard);
+    }
+    else if (clib__is_string_equal(message_type, "set_local_audio_mutes"))
+    {
+        client_msg__audio__process_local_mutes(json_root, client_index);
     }
     else if (clib__is_string_equal(message_type, "request_music_bot_key"))
     {
@@ -946,6 +734,10 @@ void base__process_authenticated_client_message(ws_cli_conn_t *websocket, uint64
             else if (clib__is_string_equal(message_type, "video_stream_allow_viewer"))
             {
                 client_msg__video__process_allow_viewer(json_root, client_index);
+            }
+            else if (clib__is_string_equal(message_type, "video_stream_viewer_feedback"))
+            {
+                client_msg__video__process_viewer_feedback(json_root, client_index);
             }
             else if (clib__is_string_equal(message_type, "video_stream_keyframe_request"))
             {
@@ -1103,10 +895,7 @@ void base__process_authenticated_client_message(ws_cli_conn_t *websocket, uint64
             }
             else if (clib__is_string_equal(message_type, "file_send_completed"))
             {
-                // file_transfer__process_direct_chat_picture
-                // and
-                // file_transfer__process_channel_chat_picture
-                // gets called by client_msg__attachments__process_file_send_completed_request if needed
+                // apply attachment receive limits
 
                 client_msg__attachments__process_file_send_completed_request(json_root, client_index);
             }
@@ -1125,6 +914,12 @@ void base__process_authenticated_client_message(ws_cli_conn_t *websocket, uint64
         }
     }
 
+finish_request:
+    if (reserved)
+    {
+        ws_chat_end_broadcast();
+    }
+
     // print the allocation count
     DBG_DBG_MEMORY_ALLOCATIONS memorymanager__print_allocations_count();
 
@@ -1134,8 +929,7 @@ void base__process_authenticated_client_message(ws_cli_conn_t *websocket, uint64
 }
 
 /**
- * @brief routes a not-yet-authenticated client's message (key exchange / challenge) to the matching
- *        handler
+ * @brief handles requests received before login
  *
  * @param ws_cli_conn_t* websocket -> the client's websocket connection
  * @param uint64 index -> id of the client
@@ -1152,9 +946,7 @@ void base__process_not_authenticated_client_message(ws_cli_conn_t *websocket, ui
     // log the client socket
     DBG_AUTHENTICATION log_info("%s %p %s", "[i] authenticating client ", websocket, "\n");
 
-    // drop oversized unauth messages. the cap must hold public_key_info: the 8192-bit DH public mix
-    // (< SHARED_SECRET_LENGTH digits) + the RSA public key (< MAX_PUBLIC_KEY_LENGTH) + JSON scaffolding,
-    // so it is derived from those constants rather than hardcoded, to survive future modulus/key bumps
+    // limit messages before login
     checked_message_length = clib__utf8_string_length_check_max_length(decrypted_metadata_cstring, UNAUTH_HANDSHAKE_MAX_LENGTH);
 
     // refuse a long message
@@ -1210,4 +1002,297 @@ void base__process_not_authenticated_client_message(ws_cli_conn_t *websocket, ui
     // delete the JSON
     util__json_delete_secure(json_root);
     json_root = 0;
+}
+
+/**
+ * @brief checks the message object and reads its type before choosing a request handler
+ *
+ * @param cJSON* json_root -> the parsed client request
+ * @param uint64 client_id -> id of the client
+ * @param char** out_message_type -> receives a pointer to the message type string parsed from the json
+ *
+ * @return boole -> TRUE when the message contains a nonempty type string
+ */
+static boole _base_internal__is_message_correct_at_first_sight_and_get_message_type(cJSON *json_root, uint64 client_id, char **out_message_type)
+{
+    cJSON *json_message_type = NULL_POINTER;
+    cJSON *json_message_object = NULL_POINTER;
+    int64 objectCount = 0;
+
+    // check the root size
+    objectCount = cJSON_GetArraySize(json_root);
+
+    if (objectCount != 1)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " objectCount = cJSON_GetArraySize(json_root) is not 1");
+        return FALSE;
+    }
+
+    // find the message object
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    if (json_message_object == 0)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_message_object is null\n");
+        return FALSE;
+    }
+
+    // check the object type
+    if (cJSON_IsObject(json_message_object) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsObject(json_message_object) == false\n");
+        return FALSE;
+    }
+
+    // json_message_object exists, continue validating received json
+    json_message_type = cJSON_GetObjectItemCaseSensitive(json_message_object, "type");
+    if (cJSON_IsString(json_message_type) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(json_message_type) \n");
+        return FALSE;
+    }
+
+    // check the type text
+    if (json_message_type->valuestring == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_message_type->valuestring == NULL \n");
+        return FALSE;
+    }
+
+    // refuse an empty type
+    if (clib__utf8_string_length(json_message_type->valuestring) == 0)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " clib__utf8_string_length(json_message_type->valuestring) \n");
+        return FALSE;
+    }
+
+    // return the type
+    *out_message_type = json_message_type->valuestring;
+    return TRUE;
+}
+
+/**
+ * @brief sends a bot key after checking the requesting session and channel
+ *
+ * @param cJSON* json_root -> parsed key request containing the bot ID
+ * @param ws_cli_conn_t* websocket -> socket that sent the request
+ * @param uint64 client_index -> requesting client's slot
+ *
+ * @attention acquires the clients write lock and enforces the request cooldown
+ *
+ * @return void
+ */
+static void _base_internal__process_music_bot_key_request(cJSON *json_root, ws_cli_conn_t *websocket, uint64 client_index)
+{
+    cJSON *message = NULL_POINTER;
+    cJSON *bot_id = NULL_POINTER;
+    client_t *client = NULL_POINTER;
+    client_t *bot = NULL_POINTER;
+    uint64 now_ms = 0;
+
+    // read the request fields
+    message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    bot_id = cJSON_GetObjectItemCaseSensitive(message, "client_id");
+    now_ms = util__get_timestamp_ms();
+
+    // lock the clients
+    clib__write_lock(&g_clients_global_rwlock_guard);
+
+    // check the request context
+    if (base__is_current_client_request(client_index) == FALSE)
+    {
+        goto end;
+    }
+
+    // check the client socket
+    client = &g_clients_array[client_index];
+    if (client->is_existing != TRUE || client->is_authenticated != TRUE || client->p_ws_connection != websocket)
+    {
+        goto end;
+    }
+
+    // check the id type
+    if ((boole)cJSON_IsNumber(bot_id) == FALSE)
+    {
+        goto end;
+    }
+
+    // check the id range
+    if (!(bot_id->valuedouble >= 0) || !(bot_id->valuedouble < g_server_settings.max_client_count) || bot_id->valuedouble != bot_id->valueint)
+    {
+        goto end;
+    }
+
+    // limit the request rate
+    if (!(now_ms - client->timestamp_last_music_bot_key_request >= 250))
+    {
+        goto end;
+    }
+    client->timestamp_last_music_bot_key_request = now_ms;
+
+    // the key goes only to a non-idle client in the bot's channel
+    bot = &g_clients_array[bot_id->valueint];
+    if (bot->is_existing == TRUE && bot->is_music_bot == TRUE && client->is_idle == FALSE && client->channel_id == bot->channel_id)
+    {
+        server_msg__musicbot__send_key(client, bot);
+    }
+
+end:
+    // unlock the clients
+    clib__unlock(&g_clients_global_rwlock_guard);
+}
+
+/**
+ * @brief checks JSON complexity and text validity before parsing a client command
+ *
+ * @param const char* text -> complete command text ending in a zero byte
+ *
+ * @return cJSON* -> parsed tree for the caller to free, or NULL if invalid or allocation fails
+ */
+static cJSON *_base_internal__parse_client_message(const char *text)
+{
+    const char *cursor = NULL_POINTER;
+    uint8 value = 0;
+
+    // limit JSON nesting
+    const uint64 maximum_depth = 32;
+    const uint64 maximum_complexity = 4096;
+    uint64 depth = 0;
+    uint64 complexity = 0;
+    boole quoted = FALSE;
+    boole escaped = FALSE;
+
+    // check the text
+    if (text == NULL_POINTER)
+    {
+        return NULL_POINTER;
+    }
+
+    // check every character
+    for (cursor = text; *cursor != 0; cursor++)
+    {
+        // refuse control characters
+        value = (uint8)*cursor;
+        if (value < 32 && (quoted || (value != '\t' && value != '\r' && value != '\n')))
+        {
+            return NULL_POINTER;
+        }
+
+        // update flags and counters
+        if (quoted)
+        {
+            // check escape and quote
+            if (escaped)
+            {
+                if (strncmp(cursor, "u0000", 5) == 0)
+                {
+                    return NULL_POINTER;
+                }
+                escaped = FALSE;
+            }
+            else if (value == '\\')
+            {
+                escaped = TRUE;
+            }
+            else if (value == '"')
+            {
+                quoted = FALSE;
+            }
+        }
+        else if (value == '"')
+        {
+            quoted = TRUE;
+        }
+        else if (value == '{' || value == '[')
+        {
+            // count depth and complexity
+            if (++depth > maximum_depth)
+            {
+                return NULL_POINTER;
+            }
+            complexity += value == '[' ? 2 : 1;
+        }
+        else if (value == '}' || value == ']')
+        {
+            // decrease the depth
+            if (depth == 0)
+            {
+                return NULL_POINTER;
+            }
+            depth--;
+        }
+        else if (value == ':' || value == ',')
+        {
+            complexity++;
+        }
+
+        // check the complexity limit
+        if (complexity > maximum_complexity)
+        {
+            return NULL_POINTER;
+        }
+    }
+
+    // check everything is closed
+    if (quoted || depth != 0)
+    {
+        return NULL_POINTER;
+    }
+
+    // parse the JSON
+    return cJSON_ParseWithOpts(text, NULL_POINTER, TRUE);
+}
+
+/**
+ * @brief dispatches a queued request under its original connection identity
+ *
+ * @param ws_cli_conn_t* socket -> original socket held by the dispatcher
+ * @param uint64 id -> client slot to recheck
+ * @param uint64 received_ms -> original arrival time
+ * @param char* text -> decrypted request owned by the queue
+ *
+ * @return void
+ */
+static void _base_internal__dispatch_queued(ws_cli_conn_t *socket, uint64 id, uint64 received_ms, char *text)
+{
+    client_request_context_t previous = { 0 };
+
+    base__begin_client_request(socket, id, TRUE, &previous);
+    g_request_arrival_ms = received_ms;
+    base__process_authenticated_client_message(socket, id, text);
+    g_request_arrival_ms = 0;
+    base__end_client_request(&previous);
+}
+
+/**
+ * @brief identifies requests that maintain an active connection
+ *
+ * @param const char* type -> validated request name
+ * @param cJSON* root -> parsed request
+ *
+ * @return boole -> TRUE to process before pending broadcasts
+ */
+static boole _base_internal__is_urgent_request(const char *type, cJSON *root)
+{
+    cJSON *message = NULL_POINTER;
+    char *purpose = NULL_POINTER;
+
+    if (clib__is_string_equal(type, "direct_chat_message"))
+    {
+        message = cJSON_GetObjectItemCaseSensitive(root, "message");
+        purpose = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(message, "purpose"));
+        return purpose && clib__is_string_equal(purpose, "channel_keys");
+    }
+    return clib__is_string_equal(type, "client_connection_check") || clib__is_string_equal(type, "request_audio_websocket") || clib__is_string_equal(type, "request_video_websocket") || clib__is_string_equal(type, "create_new_webrtc_datachannel_connection") || clib__is_string_equal(type, "sdp_answer") || clib__is_string_equal(type, "ice_candidate") || clib__is_string_equal(type, "set_local_audio_mutes") || clib__is_string_equal(type, "request_music_bot_key") || clib__is_string_equal(type, "reset_channel_maintainer");
+}
+
+/**
+ * @brief identifies requests that can send a message to every member
+ *
+ * @param const char* type -> validated request name
+ *
+ * @return boole -> TRUE for requests subject to broadcast pacing
+ */
+static boole _base_internal__is_broadcast_request(const char *type)
+{
+    return clib__is_string_equal(type, "channel_chat_message") || clib__is_string_equal(type, "typing_indicator_request") || clib__is_string_equal(type, "edit_chat_message_request") || clib__is_string_equal(type, "delete_chat_message_request") || clib__is_string_equal(type, "change_client_username") || clib__is_string_equal(type, "avatar_upload") || clib__is_string_equal(type, "delete_avatar") || clib__is_string_equal(type, "create_channel_request") || clib__is_string_equal(type, "edit_channel_request") || clib__is_string_equal(type, "delete_channel_request") || clib__is_string_equal(type, "join_channel_request") || clib__is_string_equal(type, "go_to_idle_mode_request");
 }

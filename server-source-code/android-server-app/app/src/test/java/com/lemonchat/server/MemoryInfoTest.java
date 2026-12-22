@@ -5,7 +5,8 @@ import static org.junit.Assert.*;
 
 public class MemoryInfoTest
 {
-    @Test public void ImportedChannelCapacityChangesTheEstimate()
+    @Test
+    public void ImportedChannelCapacityChangesTheEstimate()
     {
         long previousFixed = MemoryInfo.fixedBytes;
         long previousSlot = MemoryInfo.slotBytes;

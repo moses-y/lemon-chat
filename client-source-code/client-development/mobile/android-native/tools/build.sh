@@ -130,7 +130,7 @@ case "$TOOL_ROOT" in
     *) TOOL_ROOT="$PWD/$TOOL_ROOT" ;;
 esac
 REPOSITORY_DIR="$(cd -- "$PROJECT_DIR/../../../.." && pwd -P)"
-for required_source in client-source-code/client-development/desktop/main/crypto/crypto_session.c server-source-code/main-server/third-party/libopus-1.6.1/CMakeLists.txt server-source-code/main-server/third-party/libdatachannel-0.24.2/CMakeLists.txt client-source-code/client-development/browser/main/scripts/app/audio/sounds.js; do
+for required_source in client-source-code/client-development/desktop/main/crypto/crypto_session.c server-source-code/main-server/third-party/libopus-1.6.1/CMakeLists.txt server-source-code/main-server/third-party/libdatachannel-0.25.0/CMakeLists.txt client-source-code/client-development/browser/main/scripts/app/audio/sounds.js; do
     [ -f "$REPOSITORY_DIR/$required_source" ] || fail "Missing shared source: $required_source. Clone the complete lemon-chat repository"
 done
 [ -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.jar" ] && [ -f "$PROJECT_DIR/gradlew" ] || fail 'The Gradle wrapper is missing. Restore the complete project from Git'
@@ -575,23 +575,19 @@ if confirm "Write or replace $TOOL_ROOT/env.sh for future shells? Your shell pro
     printf 'To load it in a shell, run . %s\n' "$(shell_quote "$TOOL_ROOT/env.sh")"
 fi
 
-BUILD_ROOT="$PROJECT_DIR/build-output/$ABI/$VARIANT"
+OUTPUT="$(cd "$PROJECT_DIR/../../../.." && pwd)/buildresult/android/client"
 TASK=assembleDebug
-APK_NAME=app-debug.apk
 if [ "$VARIANT" = release ]; then
     TASK=assembleRelease
-    APK_NAME=app-release-unsigned.apk
     printf '\nRelease output is unsigned. Sign it with your own key before installation.\n'
 fi
 printf '\nBuilding %s for %s\n' "$VARIANT" "$ABI_LIST"
 export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$TOOL_ROOT/gradle}"
 export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
 cd -- "$PROJECT_DIR"
-sh "$PROJECT_DIR/gradlew" --console=plain --max-workers=2 "-PnativeAbis=$ABI_LIST" "-PnativeBuildRoot=$BUILD_ROOT" -Pandroid.builder.sdkDownload=false "$TASK"
-APK_PATH="$BUILD_ROOT/app/outputs/apk/$VARIANT/$APK_NAME"
-[ -f "$APK_PATH" ] || fail "Gradle finished but the expected APK was not found: $APK_PATH"
-FINAL_APK="$BUILD_ROOT/lemon-native-$ABI-$VARIANT.apk"
-cp -- "$APK_PATH" "$FINAL_APK"
+sh "$PROJECT_DIR/gradlew" --console=plain --max-workers=2 "-PnativeAbis=$ABI_LIST" -Pandroid.builder.sdkDownload=false "$TASK"
+FINAL_APK="$OUTPUT/lemon-native-$ABI-$VARIANT.apk"
+[ -f "$FINAL_APK" ] || fail "Gradle did not publish $FINAL_APK"
 printf '\nAPK: %s\n' "$FINAL_APK"
 if [ "$VARIANT" = debug ]; then
     printf 'This debug APK can be installed on Android 8.0 or newer with a matching architecture.\n'

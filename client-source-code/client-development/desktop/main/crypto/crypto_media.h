@@ -1,3 +1,5 @@
+// this file authenticates and encrypts voice packets for the media protocol
+
 #ifndef LEMON_DESKTOP_CRYPTO_MEDIA_H
 #define LEMON_DESKTOP_CRYPTO_MEDIA_H
 

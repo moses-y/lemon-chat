@@ -130,7 +130,7 @@ Clone the complete repository, then open `client-source-code/client-development/
 
 On Windows, **double-click `build-windows.bat`**. Choose a number for **Testing APK**, **Release APK**, **Check installed build tools only**, or **Exit**. For a build, the next menu asks which architecture to include. There are no command-line arguments to remember. The window stays open when the build finishes or encounters an error.
 
-For example, choose **1** for a testing APK, then **2** for ARMv8 / ARM64. The builder checks your tools and offers to install anything missing. After the build, it prints the full path to `build-output/arm64-v8a/debug/lemon-native-arm64-v8a-debug.apk`. This APK is signed with your local debug key and can be installed on a matching Android device. Choose **All supported architectures** if you want one APK for all three targets.
+For example, choose **1** for a testing APK, then **2** for ARMv8 / ARM64. The builder checks your tools and offers to install anything missing. After the build, it prints the full path to `buildresult/android/client/lemon-native-arm64-v8a-debug.apk`. This APK is signed with your local debug key and can be installed on a matching Android device. Choose **All supported architectures** if you want one APK for all three targets.
 
 On Linux or macOS, open a terminal in this project directory and run:
 
@@ -156,7 +156,7 @@ Tools install in a user-owned directory. Windows defaults to `%LOCALAPPDATA%\Lem
 
 Each script sets Java and Android environment variables for its build. Windows separately offers to save those variables and tool PATH entries for future terminals. The shell builder offers an `env.sh` file you can source later. On Linux and macOS, missing Python 3 and curl can be installed through a supported package manager after confirmation. If Homebrew is missing on macOS, the script offers its official installer. These system package installers can request an administrator password. Apple Silicon may also need Rosetta for the pinned Android host tools.
 
-**Release APK** produces an unsigned APK. It needs your own signing key before installation or distribution. The builder does not create or change a release signing identity. Final APKs are copied into `build-output/<architecture>/<debug-or-release>/`, with separate build caches for architecture selections.
+**Release APK** produces an unsigned APK. It needs your own signing key before installation or distribution. The builder does not create or change a release signing identity. Final APKs are copied into `buildresult/android/client/`, with separate build caches for architecture selections.
 
 Windows builds require 64-bit Intel/AMD Windows and its included PowerShell. The shell script supports Linux x86_64 and macOS Intel/Apple Silicon. Its optional `--help` explains automation and read-only prerequisite checks.
 
@@ -182,7 +182,7 @@ Or on Linux or macOS:
 ./gradlew :app:assembleDebug
 ```
 
-The default APK includes `arm64-v8a`, `armeabi-v7a` and `x86_64`, so it also runs on the usual Android Studio emulator without changing the build settings. It is produced at `app/build/outputs/apk/debug/app-debug.apk`.
+The default APK includes `arm64-v8a`, `armeabi-v7a` and `x86_64`, so it also runs on the usual Android Studio emulator without changing the build settings. It is produced at `buildresult/android/client/lemon-native-all-debug.apk`.
 
 Normal Android Studio builds need no custom properties. To deliberately limit the APK to selected architectures, use `-PnativeAbis=arm64-v8a,armeabi-v7a` or `-PnativeAbis=x86_64`. `-PnativeBuildRoot=<absolute-output-directory>` is available when you want build outputs elsewhere. Use a separate output directory for each ABI selection.
 

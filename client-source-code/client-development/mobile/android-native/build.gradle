@@ -3,10 +3,6 @@ plugins
     id 'com.android.application' version '8.11.1' apply false
 }
 
-subprojects
-{
-    if (providers.gradleProperty('nativeBuildRoot').isPresent())
-    {
-        layout.buildDirectory.set(file(providers.gradleProperty('nativeBuildRoot').get() + '/' + project.name))
-    }
-}
+ext.lemonOutput = file('../../../../buildresult')
+ext.lemonApplication = 'native'
+apply from: new File(lemonOutput.parentFile, 'tools/android-output.gradle')

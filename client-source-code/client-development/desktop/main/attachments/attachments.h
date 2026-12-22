@@ -1,10 +1,15 @@
+// this file defines transfer states and the attachment controls available to the desktop UI
+
 #ifndef LEMON_DESKTOP_ATTACHMENTS_H
 #define LEMON_DESKTOP_ATTACHMENTS_H
 
 #include "clib.h"
 
+// transfer slots and path capacity
 #define DESKTOP_ATTACHMENT_COUNT 16
 #define DESKTOP_ATTACHMENT_PATH 1024
+
+// transfer and cache limits in bytes
 #define DESKTOP_ATTACHMENT_RAW_LIMIT (20ULL * 1024 * 1024)
 #define DESKTOP_ATTACHMENT_IMAGE_LIMIT (4ULL * 1024 * 1024)
 #define DESKTOP_ATTACHMENT_WIRE_LIMIT (40ULL * 1024 * 1024)

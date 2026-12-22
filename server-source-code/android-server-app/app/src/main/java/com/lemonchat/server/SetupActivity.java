@@ -87,8 +87,7 @@ public final class SetupActivity extends Activity
         root.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         LinearLayout page = Column();
         root.addView(page, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER_HORIZONTAL));
-        root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
-        {
+        root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int width = Math.min(right - left, Dp(560));
             if (width > 0 && page.getLayoutParams().width != width)
             {
@@ -234,8 +233,7 @@ public final class SetupActivity extends Activity
             password.setVisibility(draft.requireJoin ? View.VISIBLE : View.GONE);
             TextView open = Label(body, "Without a join password, anyone who can reach the server can connect.", 15, false);
             open.setVisibility(draft.requireJoin ? View.GONE : View.VISIBLE);
-            required.setOnCheckedChangeListener((button, checked) ->
-            {
+            required.setOnCheckedChangeListener((button, checked) -> {
                 draft.requireJoin = checked;
                 password.setVisibility(checked ? View.VISIBLE : View.GONE);
                 open.setVisibility(checked ? View.GONE : View.VISIBLE);
@@ -287,8 +285,7 @@ public final class SetupActivity extends Activity
             Label(review, FeatureSummary(draft.features), 15, false);
             Label(review, WebPageSummary(draft), 15, false);
             TextView voice = Label(review, "", 15, false);
-            Runnable mediaSummary = () -> voice.setText(!draft.features.IsEnabled("is_voice_chat_active") ? "Voice chat off"
-                : draft.transport.equals("disabled") ? "Voice connections disabled" : "Voice chat available");
+            Runnable mediaSummary = () -> voice.setText(!draft.features.IsEnabled("is_voice_chat_active") ? "Voice chat off" : draft.transport.equals("disabled") ? "Voice connections disabled" : "Voice chat available");
             mediaSummary.run();
             Advanced(body, draft, mediaSummary);
             Label(body, "Keep the server running while friends are connected. Android will show a hosting notification.", 14, false);
@@ -320,8 +317,7 @@ public final class SetupActivity extends Activity
         Label(parent, "AES-256 is the default. This choice encrypts the connection with your join password. It does not change the admin password.", 14, false);
         TextView compatibility = Label(parent, "Trivium-80 is a compatibility option with an 80-bit key and a fixed IV.", 14, false);
         compatibility.setVisibility(draft.joinCipher.equals("trivium80") ? View.VISIBLE : View.GONE);
-        types.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener()
-        {
+        types.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> source, View view, int position, long identifier)
             {
@@ -341,17 +337,14 @@ public final class SetupActivity extends Activity
 
     private void Advanced(LinearLayout parent, SetupDraft draft, Runnable changed)
     {
-        Button expand = Button(draft.advanced ? "Hide advanced settings" : "Advanced settings", false, () ->
-        {
-        });
+        Button expand = Button(draft.advanced ? "Hide advanced settings" : "Advanced settings", false, () -> {});
         LinearLayout.LayoutParams spacing = new LinearLayout.LayoutParams(-1, Dp(48));
         spacing.topMargin = Dp(16);
         parent.addView(expand, spacing);
         LinearLayout advanced = Column();
         parent.addView(advanced);
         advanced.setVisibility(draft.advanced ? View.VISIBLE : View.GONE);
-        expand.setOnClickListener(view ->
-        {
+        expand.setOnClickListener(view -> {
             draft.advanced = !draft.advanced;
             advanced.setVisibility(draft.advanced ? View.VISIBLE : View.GONE);
             expand.setText(draft.advanced ? "Hide advanced settings" : "Advanced settings");
@@ -376,8 +369,7 @@ public final class SetupActivity extends Activity
             modes.addView(mode);
             mode.setChecked(values[index].equals(draft.transport));
         }
-        modes.setOnCheckedChangeListener((group, selected) ->
-        {
+        modes.setOnCheckedChangeListener((group, selected) -> {
             View selectedMode = group.findViewById(selected);
             if (selectedMode != null)
             {
@@ -432,8 +424,7 @@ public final class SetupActivity extends Activity
             choices.addView(choice);
             choice.setChecked(values[index].equals(draft.webPage));
         }
-        choices.setOnCheckedChangeListener((group, selected) ->
-        {
+        choices.setOnCheckedChangeListener((group, selected) -> {
             View chosen = group.findViewById(selected);
             if (chosen != null)
             {
@@ -640,12 +631,11 @@ public final class SetupActivity extends Activity
         field.setPadding(Dp(14), Dp(12), Dp(14), Dp(12));
         field.setBackground(Background(Color.WHITE, Color.rgb(205, 214, 192)));
         field.setInputType(numeric ? InputType.TYPE_CLASS_NUMBER : InputType.TYPE_CLASS_TEXT | (password ? InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));
-        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(numeric ? 6 : 255)});
+        field.setFilters(new InputFilter[] {new InputFilter.LengthFilter(numeric ? 6 : 255)});
         field.setSaveEnabled(false);
         field.setText(value);
         field.setContentDescription(label);
-        field.addTextChangedListener(new TextWatcher()
-        {
+        field.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence text, int start, int count, int after)
             {
@@ -671,8 +661,7 @@ public final class SetupActivity extends Activity
     private void ShowPasswords(LinearLayout parent, EditText... fields)
     {
         CheckBox show = Check(parent, "Show passwords", false);
-        show.setOnCheckedChangeListener((button, checked) ->
-        {
+        show.setOnCheckedChangeListener((button, checked) -> {
             for (EditText field : fields)
             {
                 field.setTransformationMethod(checked ? null : PasswordTransformationMethod.getInstance());
@@ -714,8 +703,7 @@ public final class SetupActivity extends Activity
             }
             busy = true;
             SetupDraft pending = draft.Copy();
-            new Thread(() ->
-            {
+            new Thread(() -> {
                 String error = null;
                 try
                 {
@@ -735,8 +723,7 @@ public final class SetupActivity extends Activity
                     pending.ClearPasswords();
                 }
                 String result = error;
-                new Handler(Looper.getMainLooper()).post(() ->
-                {
+                new Handler(Looper.getMainLooper()).post(() -> {
                     busy = false;
                     saved = result == null;
                     failure = result;

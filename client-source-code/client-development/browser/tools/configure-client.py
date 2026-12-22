@@ -8,7 +8,7 @@ import re
 import sys
 import uuid
 
-DEFAULT_INPUT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "client.html"))
+DEFAULT_INPUT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../..", "buildresult", "browser", "client.html"))
 CIPHERS = ["aes256", "chacha20", "camellia256", "twofish256", "serpent256", "trivium80"]
 CONFIG_SCRIPT = re.compile(rb"<script\b[^>]*\bid\s*=\s*[\"']lemon-cfg[\"'][^>]*>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
 THEME_BUTTON = re.compile(rb"<button\b[^>]*\bclass\s*=\s*[\"']choose-theme-item[\"'][^>]*>", re.IGNORECASE)
@@ -64,7 +64,7 @@ def read_options(arguments):
     parser = argparse.ArgumentParser(
         description="Writes page options into a copy of a built client.html. Without options the script asks for every value.",
         epilog="The connection passwords are readable by everybody who gets the file.")
-    parser.add_argument("--input", default=DEFAULT_INPUT, help="a built client.html (default: client-source-code/client.html)")
+    parser.add_argument("--input", default=DEFAULT_INPUT, help="a built client.html (default: buildresult/browser/client.html)")
     parser.add_argument("--output", default=None, help="the file to write (default: client-configured.html next to the input)")
     parser.add_argument("--host", default="", help="the server address written into the page; without it the page shows the connect window")
     parser.add_argument("--port", type=read_port, default=0, help="the server's WebSocket port")

@@ -1,3 +1,5 @@
+// this file queues WebSocket messages and discards expired media
+
 #ifndef LEMON_DESKTOP_MESSAGE_QUEUE_H
 #define LEMON_DESKTOP_MESSAGE_QUEUE_H
 

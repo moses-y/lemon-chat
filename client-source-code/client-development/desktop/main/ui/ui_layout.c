@@ -1,19 +1,35 @@
+// this file arranges the desktop window, panels and conversation tabs
+
 #include "ui/ui_layout.h"
 #include "ui/ui_headers.h"
 #include "widget_registry.h"
 
-static widget_vtable_t g_layout_div;
-static widget_vtable_t g_layout_original_div;
-static widget_vtable_t g_layout_window;
-static widget_vtable_t g_layout_original_window;
-static widget_vtable_t g_layout_button;
-static widget_vtable_t g_layout_original_button;
 typedef enum
 {
     DESKTOP_LAYOUT_LEFT,
     DESKTOP_LAYOUT_RIGHT,
     DESKTOP_LAYOUT_TOP
 } desktop_layout_mode_t;
+
+// static function declarations
+static void _ui_layout_internal__pointer(gui_node_t *node, int64 x, int64 y, int64 button);
+static void _ui_layout_internal__composer(float scale);
+static void _ui_layout_internal__workspace(gui_node_t *node, float x, float y, float width, float height, float scale);
+static void _ui_layout_internal__window(gui_node_t *node, float x, float y, float width, float height, float scale);
+static void _ui_layout_internal__tabs(gui_node_t *node, float x, float y, float width, float height, float scale);
+static void _ui_layout_internal__scroll_tabs(gui_event_t *event);
+static void _ui_layout_internal__down(gui_node_t *node, int64 x, int64 y, int64 button);
+static boole _ui_layout_internal__drag(gui_node_t *node, int64 x, int64 y);
+static void _ui_layout_internal__key(gui_node_t *node, int64 key, boole down);
+static void _ui_layout_internal__div(gui_node_t *node, float x, float y, float width, float height, float scale);
+
+// file globals
+static widget_vtable_t g_layout_div;
+static widget_vtable_t g_layout_original_div;
+static widget_vtable_t g_layout_window;
+static widget_vtable_t g_layout_original_window;
+static widget_vtable_t g_layout_button;
+static widget_vtable_t g_layout_original_button;
 
 static desktop_layout_mode_t g_layout_mode = DESKTOP_LAYOUT_LEFT;
 static float g_layout_sidebar_width = 220;
@@ -22,22 +38,10 @@ static float g_layout_sidebar_grab;
 static widget_vtable_t g_layout_pointer[GUI_NODE_TYPE__COUNT];
 static void (*g_layout_pointer_down[GUI_NODE_TYPE__COUNT])(gui_node_t *, int64, int64, int64);
 
-// declarations
-static void _ui_layout_internal__div(gui_node_t *node, float x, float y, float width, float height, float scale);
-static void _ui_layout_internal__window(gui_node_t *node, float x, float y, float width, float height, float scale);
-static void _ui_layout_internal__tabs(gui_node_t *node, float x, float y, float width, float height, float scale);
-static void _ui_layout_internal__down(gui_node_t *node, int64 x, int64 y, int64 button);
-static boole _ui_layout_internal__drag(gui_node_t *node, int64 x, int64 y);
-static void _ui_layout_internal__key(gui_node_t *node, int64 key, boole down);
-static void _ui_layout_internal__scroll_tabs(gui_event_t *event);
-static void _ui_layout_internal__pointer(gui_node_t *node, int64 x, int64 y, int64 button);
-static void _ui_layout_internal__composer(float scale);
-static void _ui_layout_internal__workspace(gui_node_t *node, float x, float y, float width, float height, float scale);
-
 /**
  * @brief selects a preset arrangement while custom styles keep the usual left hand channel pane
  *
- * @param const char* name -> loaded theme filename, or NULL for the default arrangement
+ * @param const char* name -> loaded theme filename, or NULL_POINTER for the default arrangement
  *
  * @return void
  */
@@ -70,10 +74,12 @@ void desktop_ui_layout__theme(const char *name)
  */
 void desktop_ui_layout__raise(gui_node_t *node)
 {
-    gui_node_t *root = scene__root();
+    gui_node_t *root = NULL_POINTER;
     gui_node_t *previous = NULL_POINTER;
     gui_node_t *child = NULL_POINTER;
     int64 order = 10;
+
+    root = scene__root();
 
     // find the outer panel
     while (node && node->parent != root)
@@ -106,7 +112,7 @@ void desktop_ui_layout__raise(gui_node_t *node)
         }
         root->last_child->next_sibling = node;
         root->last_child = node;
-        node->next_sibling = NULL;
+        node->next_sibling = NULL_POINTER;
     }
 
     // set the panel order
@@ -120,6 +126,70 @@ void desktop_ui_layout__raise(gui_node_t *node)
 
     // discard the stored layout
     root->layout_memo_frame = ~(uint64)0;
+}
+
+/**
+ * @brief extends the public widget API while leaving vendored Meek UI sources unchanged
+ *
+ * @return void
+ */
+void desktop_ui_layout__register(void)
+{
+    const widget_vtable_t *original = NULL_POINTER;
+    int64 type = 0;
+
+    original = widget_registry__get(GUI_NODE_TYPE__DIV);
+
+    // check the div widget
+    if (!original || !original->layout || original == &g_layout_div)
+    {
+        return;
+    }
+
+    // replace the div layout
+    g_layout_original_div = *original;
+    g_layout_div = *original;
+    g_layout_div.layout = _ui_layout_internal__div;
+    widget_registry__register(GUI_NODE_TYPE__DIV, &g_layout_div);
+    DBG_DESKTOP_LOG("Desktop layout handler registered.");
+
+    // replace the window layout
+    original = widget_registry__get(GUI_NODE_TYPE__WINDOW);
+    if (original && original->layout)
+    {
+        g_layout_original_window = *original;
+        g_layout_window = *original;
+        g_layout_window.layout = _ui_layout_internal__window;
+        widget_registry__register(GUI_NODE_TYPE__WINDOW, &g_layout_window);
+    }
+
+    // replace the button functions
+    original = widget_registry__get(GUI_NODE_TYPE__BUTTON);
+    if (original)
+    {
+        g_layout_original_button = *original;
+        g_layout_button = *original;
+        g_layout_button.on_mouse_down = _ui_layout_internal__down;
+        g_layout_button.on_mouse_drag = _ui_layout_internal__drag;
+        g_layout_button.on_key = _ui_layout_internal__key;
+        widget_registry__register(GUI_NODE_TYPE__BUTTON, &g_layout_button);
+    }
+
+    // register the scroll handler
+    scene__register_handler("on_scroll_tabs", _ui_layout_internal__scroll_tabs);
+
+    // replace all press functions
+    for (type = 0; type < GUI_NODE_TYPE__COUNT; type++)
+    {
+        original = widget_registry__get((gui_node_type_e)type);
+        if (original && original->on_mouse_down != _ui_layout_internal__pointer)
+        {
+            g_layout_pointer[type] = *original;
+            g_layout_pointer_down[type] = original->on_mouse_down;
+            g_layout_pointer[type].on_mouse_down = _ui_layout_internal__pointer;
+            widget_registry__register((gui_node_type_e)type, &g_layout_pointer[type]);
+        }
+    }
 }
 
 /**
@@ -150,12 +220,12 @@ static void _ui_layout_internal__pointer(gui_node_t *node, int64 x, int64 y, int
  */
 static void _ui_layout_internal__composer(float scale)
 {
-    gui_node_t *composer = scene__find_by_id("composer");
-    gui_node_t *row = scene__find_by_id("composer-input-row");
-    gui_node_t *input = scene__find_by_id("message-input");
-    gui_node_t *send = scene__find_by_id("send-button");
-    gui_node_t *actions = scene__find_by_id("composer-actions");
-    gui_node_t *controls = scene__find_by_id("chat-format-controls");
+    gui_node_t *composer = NULL_POINTER;
+    gui_node_t *row = NULL_POINTER;
+    gui_node_t *input = NULL_POINTER;
+    gui_node_t *send = NULL_POINTER;
+    gui_node_t *actions = NULL_POINTER;
+    gui_node_t *controls = NULL_POINTER;
     gui_font_t *font = NULL_POINTER;
     float chat_scale = 1;
     float line_height = 0;
@@ -164,6 +234,14 @@ static void _ui_layout_internal__composer(float scale)
     float content_height = 0;
     float minimum_height = 0;
     boole expanded = FALSE;
+
+    // find the controls
+    composer = scene__find_by_id("composer");
+    row = scene__find_by_id("composer-input-row");
+    input = scene__find_by_id("message-input");
+    send = scene__find_by_id("send-button");
+    actions = scene__find_by_id("composer-actions");
+    controls = scene__find_by_id("chat-format-controls");
 
     // check the controls
     if (!composer || !row || !input || !send || !actions || !controls || scale <= 0)
@@ -216,24 +294,44 @@ static void _ui_layout_internal__composer(float scale)
  */
 static void _ui_layout_internal__workspace(gui_node_t *node, float x, float y, float width, float height, float scale)
 {
-    gui_node_t *sidebar = scene__find_by_id("sidebar");
-    gui_node_t *divider = scene__find_by_id("sidebar-divider");
-    gui_node_t *conversation = scene__find_by_id("conversation");
-    gui_node_t *composer = scene__find_by_id("composer");
-    gui_node_t *tabs = scene__find_by_id("chat-tabs");
-    gui_node_t *caption = scene__find_by_id("view-caption");
-    gui_node_t *regions[3] = { sidebar, divider, conversation };
+    gui_node_t *sidebar = NULL_POINTER;
+    gui_node_t *divider = NULL_POINTER;
+    gui_node_t *conversation = NULL_POINTER;
+    gui_node_t *composer = NULL_POINTER;
+    gui_node_t *tabs = NULL_POINTER;
+    gui_node_t *caption = NULL_POINTER;
+    gui_node_t *regions[3] = { 0 };
     gui_rect_t rectangles[3] = { 0 };
-    float border = scene__border_width(node, scale);
-    float left = x + node->resolved.pad_l * scale + border;
-    float top = y + node->resolved.pad_t * scale + border;
-    float inner_w = clib__fmaxf(0, width - (node->resolved.pad_l + node->resolved.pad_r) * scale - 2 * border);
-    float inner_h = clib__fmaxf(0, height - (node->resolved.pad_t + node->resolved.pad_b) * scale - 2 * border);
-    float gap = node->resolved.gap * scale;
-    float divider_size = 6 * scale;
+    float border = 0;
+    float left = 0;
+    float top = 0;
+    float inner_w = 0;
+    float inner_h = 0;
+    float gap = 0;
+    float divider_size = 0;
     float pane_size = 0;
     float chat_minimum = 0;
     int64 index = 0;
+
+    // find the workspace controls
+    sidebar = scene__find_by_id("sidebar");
+    divider = scene__find_by_id("sidebar-divider");
+    conversation = scene__find_by_id("conversation");
+    composer = scene__find_by_id("composer");
+    tabs = scene__find_by_id("chat-tabs");
+    caption = scene__find_by_id("view-caption");
+    regions[0] = sidebar;
+    regions[1] = divider;
+    regions[2] = conversation;
+
+    // calculate the available space
+    border = scene__border_width(node, scale);
+    left = x + node->resolved.pad_l * scale + border;
+    top = y + node->resolved.pad_t * scale + border;
+    inner_w = clib__fmaxf(0, width - (node->resolved.pad_l + node->resolved.pad_r) * scale - 2 * border);
+    inner_h = clib__fmaxf(0, height - (node->resolved.pad_t + node->resolved.pad_b) * scale - 2 * border);
+    gap = node->resolved.gap * scale;
+    divider_size = 6 * scale;
 
     // use the original layout
     if (!sidebar || !divider || !conversation || sidebar->parent != node || divider->parent != node || conversation->parent != node || node->child_count != 3 || scale <= 0)
@@ -258,7 +356,7 @@ static void _ui_layout_internal__workspace(gui_node_t *node, float x, float y, f
     node->last_child = g_layout_mode == DESKTOP_LAYOUT_RIGHT ? sidebar : conversation;
     node->first_child->next_sibling = divider;
     divider->next_sibling = node->last_child;
-    node->last_child->next_sibling = NULL;
+    node->last_child->next_sibling = NULL_POINTER;
 
     // calculate the three rectangles
     if (g_layout_mode == DESKTOP_LAYOUT_TOP)
@@ -316,15 +414,19 @@ static void _ui_layout_internal__workspace(gui_node_t *node, float x, float y, f
 static void _ui_layout_internal__window(gui_node_t *node, float x, float y, float width, float height, float scale)
 {
     gui_node_t *child = NULL_POINTER;
-    gui_node_t *editor = scene__find_by_id("channel-editor-sidebar");
-    float available_w = width / scale;
-    float available_h = height / scale;
+    gui_node_t *editor = NULL_POINTER;
+    float available_w = 0;
+    float available_h = 0;
     float panel_w = 0;
     float panel_h = 0;
     float left = 0;
     float top = 0;
     float placed = 0;
     int64 order = 10;
+
+    editor = scene__find_by_id("channel-editor-sidebar");
+    available_w = width / scale;
+    available_h = height / scale;
 
     // set the composer size
     _ui_layout_internal__composer(scale);
@@ -341,6 +443,7 @@ static void _ui_layout_internal__window(gui_node_t *node, float x, float y, floa
         // set order and width
         child->resolved.z_index = (int)order++;
         panel_w = clib__fminf(child->resolved.size_w, clib__fmaxf(1, available_w - 16));
+
         // these forms hug their visible fields, then scroll if the window is too small
         if ((clib__strcmp(child->id, "connection-panel") == 0 || clib__strcmp(child->id, "identity-panel") == 0) && child->resolved.display != GUI_DISPLAY__NONE)
         {
@@ -395,14 +498,19 @@ static void _ui_layout_internal__window(gui_node_t *node, float x, float y, floa
 static void _ui_layout_internal__tabs(gui_node_t *node, float x, float y, float width, float height, float scale)
 {
     gui_node_t *child = NULL_POINTER;
-    gui_node_t *previous = scene__find_by_id("tabs-previous");
-    gui_node_t *next = scene__find_by_id("tabs-next");
+    gui_node_t *previous = NULL_POINTER;
+    gui_node_t *next = NULL_POINTER;
     float cursor = 0;
     float selected_left = 0;
     float selected_right = 0;
     float maximum = 0;
-    float tab_width = 144 * scale;
-    boole committed = width > 0 && height > 0 && !scene__layout_is_measuring();
+    float tab_width = 0;
+    boole committed = FALSE;
+
+    previous = scene__find_by_id("tabs-previous");
+    next = scene__find_by_id("tabs-next");
+    tab_width = 144 * scale;
+    committed = width > 0 && height > 0 && !scene__layout_is_measuring();
 
     // set the node bounds
     node->bounds = (gui_rect_t){ x, y, clib__fmaxf(0, width), node->resolved.size_h * scale };
@@ -434,7 +542,7 @@ static void _ui_layout_internal__tabs(gui_node_t *node, float x, float y, float 
         {
             node->scroll_x = selected_left;
         }
-        node->user_data = NULL;
+        node->user_data = NULL_POINTER;
     }
 
     // limit the scroll position
@@ -473,8 +581,10 @@ static void _ui_layout_internal__tabs(gui_node_t *node, float x, float y, float 
  */
 static void _ui_layout_internal__scroll_tabs(gui_event_t *event)
 {
-    gui_node_t *tabs = scene__find_by_id("conversation-tabs");
+    gui_node_t *tabs = NULL_POINTER;
     float direction = 1;
+
+    tabs = scene__find_by_id("conversation-tabs");
 
     // scroll the conversation tabs
     if (tabs && event && event->sender)
@@ -482,7 +592,7 @@ static void _ui_layout_internal__scroll_tabs(gui_event_t *event)
         direction = clib__strcmp(event->sender->id, "tabs-previous") == 0 ? -1 : 1;
         tabs->scroll_x = clib__fmaxf(0, clib__fminf(tabs->scroll_x + direction * tabs->bounds.w * 0.75f, clib__fmaxf(0, tabs->content_w - tabs->bounds.w)));
         tabs->scroll_x_target = tabs->scroll_x;
-        tabs->user_data = NULL;
+        tabs->user_data = NULL_POINTER;
     }
 }
 
@@ -521,11 +631,14 @@ static void _ui_layout_internal__down(gui_node_t *node, int64 x, int64 y, int64 
  */
 static boole _ui_layout_internal__drag(gui_node_t *node, int64 x, int64 y)
 {
-    gui_node_t *workspace = scene__find_by_id("workspace");
-    float scale = scene__scale();
+    gui_node_t *workspace = NULL_POINTER;
+    float scale = 0;
     float border = 0;
     float origin = 0;
     float extent = 0;
+
+    workspace = scene__find_by_id("workspace");
+    scale = scene__scale();
 
     // resize the sidebar
     if (workspace && clib__strcmp(node->id, "sidebar-divider") == 0)
@@ -619,7 +732,9 @@ static void _ui_layout_internal__div(gui_node_t *node, float x, float y, float w
     float audio_width = 0;
     gui_node_t *members = NULL_POINTER;
     gui_node_t *audio = NULL_POINTER;
-    int64 count = node->child_count;
+    int64 count = 0;
+
+    count = node->child_count;
 
     // arrange the workspace
     if (clib__strcmp(node->id, "workspace") == 0)
@@ -709,66 +824,5 @@ static void _ui_layout_internal__div(gui_node_t *node, float x, float y, float w
     if (clib__strcmp(node->id, "input-meter-fill") == 0 && width > 0 && height > 0)
     {
         node->bounds.w *= clib__fmaxf(0, clib__fminf(1, node->value));
-    }
-}
-
-/**
- * @brief extends the public widget API while leaving vendored Meek UI sources unchanged
- *
- * @return void
- */
-void desktop_ui_layout__register(void)
-{
-    const widget_vtable_t *original = widget_registry__get(GUI_NODE_TYPE__DIV);
-    int64 type = 0;
-
-    // check the div widget
-    if (!original || !original->layout || original == &g_layout_div)
-    {
-        return;
-    }
-
-    // replace the div layout
-    g_layout_original_div = *original;
-    g_layout_div = *original;
-    g_layout_div.layout = _ui_layout_internal__div;
-    widget_registry__register(GUI_NODE_TYPE__DIV, &g_layout_div);
-
-    // replace the window layout
-    original = widget_registry__get(GUI_NODE_TYPE__WINDOW);
-    if (original && original->layout)
-    {
-        g_layout_original_window = *original;
-        g_layout_window = *original;
-        g_layout_window.layout = _ui_layout_internal__window;
-        widget_registry__register(GUI_NODE_TYPE__WINDOW, &g_layout_window);
-    }
-
-    // replace the button functions
-    original = widget_registry__get(GUI_NODE_TYPE__BUTTON);
-    if (original)
-    {
-        g_layout_original_button = *original;
-        g_layout_button = *original;
-        g_layout_button.on_mouse_down = _ui_layout_internal__down;
-        g_layout_button.on_mouse_drag = _ui_layout_internal__drag;
-        g_layout_button.on_key = _ui_layout_internal__key;
-        widget_registry__register(GUI_NODE_TYPE__BUTTON, &g_layout_button);
-    }
-
-    // register the scroll handler
-    scene__register_handler("on_scroll_tabs", _ui_layout_internal__scroll_tabs);
-
-    // replace all press functions
-    for (type = 0; type < GUI_NODE_TYPE__COUNT; type++)
-    {
-        original = widget_registry__get((gui_node_type_e)type);
-        if (original && original->on_mouse_down != _ui_layout_internal__pointer)
-        {
-            g_layout_pointer[type] = *original;
-            g_layout_pointer_down[type] = original->on_mouse_down;
-            g_layout_pointer[type].on_mouse_down = _ui_layout_internal__pointer;
-            widget_registry__register((gui_node_type_e)type, &g_layout_pointer[type]);
-        }
     }
 }

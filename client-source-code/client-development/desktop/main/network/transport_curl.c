@@ -1,6 +1,8 @@
-#include "platform/memory.h"
-// Linux/macOS TCP WebSockets. One worker owns every libcurl operation for a connection
+// this file runs a WebSocket connection on a dedicated libcurl worker
+
 #define _POSIX_C_SOURCE 200809L
+
+#include "platform/memory.h"
 #include <curl/curl.h>
 #include <pthread.h>
 #include <poll.h>
@@ -11,6 +13,7 @@
 #include "platform/system.h"
 #include "clib.h"
 
+// local structs
 struct desktop_transport_t
 {
     pthread_mutex_t lock;
@@ -24,16 +27,263 @@ struct desktop_transport_t
     desktop_message_queue_t outgoing;
 };
 
-static pthread_once_t g_curl_once = PTHREAD_ONCE_INIT;
-static boole g_curl_ready = FALSE;
-
-// declarations
+// static function declarations
 static void _transport_internal__initialize(void);
 static void _transport_internal__status(desktop_transport_t *transport, desktop_transport_state_t state, const char *detail);
 static boole _transport_internal__stopping(desktop_transport_t *transport);
 static int _transport_internal__progress(void *context, curl_off_t total_down, curl_off_t down, curl_off_t total_up, curl_off_t up);
 static void *_transport_internal__worker(void *context);
 static boole _transport_internal__send(desktop_transport_t *transport, const char *bytes, uint64 size, boole binary, uint64 expires);
+
+// file globals
+static pthread_once_t g_curl_once = PTHREAD_ONCE_INIT;
+static boole g_curl_ready = FALSE;
+
+/**
+ * @brief creates a transport with bounded pending message storage
+ *
+ * @return desktop_transport_t* -> owned transport, or NULL_POINTER on allocation/lock failure
+ */
+desktop_transport_t *desktop_transport__create(void)
+{
+    desktop_transport_t *transport = NULL_POINTER;
+
+    // initialize libcurl once
+    pthread_once(&g_curl_once, _transport_internal__initialize);
+
+    // allocate the transport
+    transport = calloc(1, sizeof(*transport));
+    if (!transport)
+    {
+        return NULL_POINTER;
+    }
+
+    // create the lock
+    if (pthread_mutex_init(&transport->lock, NULL_POINTER) != 0)
+    {
+        desktop_memory__erase(transport, sizeof(*transport));
+        free(transport);
+        return NULL_POINTER;
+    }
+
+    // set the ready status
+    _transport_internal__status(transport, DESKTOP_TRANSPORT_DISCONNECTED, "Ready to connect");
+    return transport;
+}
+
+/**
+ * @brief requests that the connection worker stop
+ *
+ * @param desktop_transport_t* transport -> transport to stop, or null
+ *
+ * @return void
+ */
+void desktop_transport__disconnect(desktop_transport_t *transport)
+{
+    // nothing to disconnect
+    if (!transport)
+    {
+        return;
+    }
+
+    // set the stop flag
+    pthread_mutex_lock(&transport->lock);
+    transport->stopping = 1;
+    pthread_mutex_unlock(&transport->lock);
+}
+
+/**
+ * @brief cancels and joins the worker before releasing its buffers and lock
+ *
+ * @param desktop_transport_t* transport -> owned transport
+ *
+ * @return void
+ */
+void desktop_transport__destroy(desktop_transport_t *transport)
+{
+    // nothing to destroy
+    if (!transport)
+    {
+        return;
+    }
+
+    // stop the worker thread
+    desktop_transport__disconnect(transport);
+    if (transport->started)
+    {
+        pthread_join(transport->worker, NULL_POINTER);
+    }
+
+    // free the transport
+    pthread_mutex_destroy(&transport->lock);
+    desktop_message_queue__clear(&transport->incoming);
+    desktop_message_queue__clear(&transport->outgoing);
+    desktop_memory__erase(transport, sizeof(*transport));
+    free(transport);
+}
+
+/**
+ * @brief validates the address and starts a connection worker
+ *
+ * @param desktop_transport_t* transport -> transport with no active worker
+ * @param const char* url -> ws or wss address
+ *
+ * @return boole -> TRUE when the worker starts, before connection success is known
+ */
+boole desktop_transport__connect(desktop_transport_t *transport, const char *url)
+{
+    desktop_endpoint_t endpoint = { 0 };
+    boole busy = FALSE;
+
+    // check the transport
+    if (!transport)
+    {
+        return FALSE;
+    }
+
+    // refuse while worker runs
+    pthread_mutex_lock(&transport->lock);
+    busy = transport->started && !transport->finished;
+    pthread_mutex_unlock(&transport->lock);
+    if (busy)
+    {
+        return FALSE;
+    }
+
+    // wait for finished worker
+    if (transport->started)
+    {
+        pthread_join(transport->worker, NULL_POINTER);
+        transport->started = 0;
+    }
+
+    // check libcurl support
+    if (!g_curl_ready)
+    {
+        _transport_internal__status(transport, DESKTOP_TRANSPORT_FAILED, "Install a libcurl build with ws and wss support.");
+        return FALSE;
+    }
+
+    // check the address
+    if (!desktop_endpoint__parse(url, &endpoint) || !clib__string_copy(transport->url, sizeof(transport->url), url))
+    {
+        _transport_internal__status(transport, DESKTOP_TRANSPORT_FAILED, "Enter a ws:// or wss:// address with a valid host and port.");
+        return FALSE;
+    }
+
+    // reset the transport state
+    pthread_mutex_lock(&transport->lock);
+    transport->stopping = 0;
+    desktop_message_queue__clear(&transport->incoming);
+    desktop_message_queue__clear(&transport->outgoing);
+    transport->finished = 0;
+    clib__null_memory(&transport->status, sizeof(transport->status));
+    pthread_mutex_unlock(&transport->lock);
+
+    // start the worker thread
+    _transport_internal__status(transport, DESKTOP_TRANSPORT_CONNECTING, "Connecting...");
+    if (pthread_create(&transport->worker, NULL_POINTER, _transport_internal__worker, transport) != 0)
+    {
+        _transport_internal__status(transport, DESKTOP_TRANSPORT_FAILED, "Could not start the connection worker.");
+        return FALSE;
+    }
+    transport->started = 1;
+    return TRUE;
+}
+
+/**
+ * @brief copies the current status under the transport lock
+ *
+ * @param desktop_transport_t* transport -> owned transport
+ * @param desktop_transport_status_t* status -> destination status
+ *
+ * @return void
+ */
+void desktop_transport__status(desktop_transport_t *transport, desktop_transport_status_t *status)
+{
+    // copy the status
+    pthread_mutex_lock(&transport->lock);
+    *status = transport->status;
+    status->finished = !transport->started || transport->finished;
+    pthread_mutex_unlock(&transport->lock);
+}
+
+/**
+ * @brief queues a text frame for the connection worker
+ *
+ * @param desktop_transport_t* transport -> transport that owns the output queue
+ * @param const char* bytes -> frame bytes to copy
+ * @param uint64 size -> frame byte count
+ *
+ * @return boole -> TRUE when the queue accepts the frame
+ */
+boole desktop_transport__send(desktop_transport_t *transport, const char *bytes, uint64 size)
+{
+    return _transport_internal__send(transport, bytes, size, FALSE, 0);
+}
+
+/**
+ * @brief queues a binary media frame or empty keepalive for the sole socket worker
+ *
+ * @param desktop_transport_t* transport -> owned transport
+ * @param const ubyte* bytes -> readable bytes. May be NULL_POINTER for an empty frame
+ * @param uint64 size -> bounded byte count
+ *
+ * @return boole -> TRUE when queued
+ */
+boole desktop_transport__send_binary(desktop_transport_t *transport, const ubyte *bytes, uint64 size)
+{
+    return _transport_internal__send(transport, (const char *)bytes, size, TRUE, 0);
+}
+
+/**
+ * @brief queues one live frame with a deadline shared with the Windows transport
+ *
+ * @param desktop_transport_t* transport -> connected audio transport
+ * @param const ubyte* bytes -> encrypted voice frame
+ * @param uint64 size -> frame size
+ * @param uint64 expires -> nonzero monotonic expiry
+ *
+ * @return boole -> TRUE when queued
+ */
+boole desktop_transport__send_media(desktop_transport_t *transport, const ubyte *bytes, uint64 size, uint64 expires)
+{
+    return expires && _transport_internal__send(transport, (const char *)bytes, size, TRUE, expires);
+}
+
+/**
+ * @brief drops unsent live frames while retaining reliable attachment messages
+ *
+ * @param desktop_transport_t* transport -> owned audio transport
+ *
+ * @return void
+ */
+void desktop_transport__discard_media(desktop_transport_t *transport)
+{
+    // discard unsent media
+    pthread_mutex_lock(&transport->lock);
+    desktop_message_queue__expire(&transport->outgoing, 0);
+    pthread_mutex_unlock(&transport->lock);
+}
+
+/**
+ * @brief transfers the next received message to the protocol worker
+ *
+ * @param desktop_transport_t* transport -> connected transport
+ * @param desktop_message_t* message -> caller owned output, released with desktop_message__release
+ *
+ * @return boole -> TRUE when available
+ */
+boole desktop_transport__receive(desktop_transport_t *transport, desktop_message_t *message)
+{
+    boole received = FALSE;
+
+    // take the next message
+    pthread_mutex_lock(&transport->lock);
+    received = desktop_message_queue__pop(&transport->incoming, message);
+    pthread_mutex_unlock(&transport->lock);
+    return received;
+}
 
 /**
  * @brief initializes libcurl once and verifies that this build supports WebSockets
@@ -43,9 +293,9 @@ static boole _transport_internal__send(desktop_transport_t *transport, const cha
 static void _transport_internal__initialize(void)
 {
     const curl_version_info_data *information = NULL_POINTER;
-    const char *const *protocol = NULL;
-    boole ws = 0;
-    boole wss = 0;
+    const char *const *protocol = NULL_POINTER;
+    boole ws = FALSE;
+    boole wss = FALSE;
 
     // initialize libcurl
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)
@@ -91,11 +341,11 @@ static void _transport_internal__status(desktop_transport_t *transport, desktop_
  *
  * @param desktop_transport_t* transport -> owned transport
  *
- * @return boole -> nonzero when cancellation was requested
+ * @return boole -> TRUE when cancellation was requested
  */
 static boole _transport_internal__stopping(desktop_transport_t *transport)
 {
-    boole stopping = 0;
+    boole stopping = FALSE;
 
     // read the stop flag
     pthread_mutex_lock(&transport->lock);
@@ -132,11 +382,11 @@ static int _transport_internal__progress(void *context, curl_off_t total_down, c
  *
  * @param void* context -> transport that owns this worker
  *
- * @return void* -> NULL after cleanup
+ * @return void* -> NULL_POINTER after cleanup
  */
 static void *_transport_internal__worker(void *context)
 {
-    desktop_transport_t *transport = context;
+    desktop_transport_t *transport = NULL_POINTER;
     CURL *connection = NULL_POINTER;
     CURLcode result = CURLE_OK;
     CURLcode received_result = CURLE_OK;
@@ -155,12 +405,16 @@ static void *_transport_internal__worker(void *context)
     uint64 outgoing_used = 0;
     size_t sent = 0;
     uint64 send_deadline = 0;
-    boole binary = 0;
-    boole envelope = 0;
-    boole progress = 0;
-    boole stopped = 0;
-    boole outgoing_ready = 0;
+    boole binary = FALSE;
+    boole envelope = FALSE;
+    boole progress = FALSE;
+    boole stopped = FALSE;
+    boole outgoing_ready = FALSE;
     boole incoming_pending = FALSE;
+
+    transport = context;
+
+    DBG_DESKTOP_LOG("WebSocket worker started.");
 
     // allocate connection and buffer
     connection = curl_easy_init();
@@ -170,7 +424,7 @@ static void *_transport_internal__worker(void *context)
         result = CURLE_OUT_OF_MEMORY;
         goto label_finished;
     }
-    // TLS verification remains enabled. only HTTP/1 WebSocket upgrades over TCP are used
+    // use HTTP/1 WebSocket upgrades with TLS verification enabled
     curl_easy_setopt(connection, CURLOPT_URL, transport->url);
     curl_easy_setopt(connection, CURLOPT_PROTOCOLS_STR, "ws,wss");
     curl_easy_setopt(connection, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
@@ -206,7 +460,7 @@ static void *_transport_internal__worker(void *context)
     while (!_transport_internal__stopping(transport))
     {
         // reset the progress flag
-        progress = 0;
+        progress = FALSE;
         // pause further reads while the session drains its bounded queue
         if (incoming_pending)
         {
@@ -273,8 +527,8 @@ static void *_transport_internal__worker(void *context)
             if (result == CURLE_OK && outgoing_used == outgoing.size)
             {
                 desktop_message__release(&outgoing);
-                outgoing_ready = 0;
-                progress = 1;
+                outgoing_ready = FALSE;
+                progress = TRUE;
             }
             else if (desktop_system__milliseconds() >= send_deadline)
             {
@@ -286,7 +540,7 @@ static void *_transport_internal__worker(void *context)
         // receive the next chunk
         clib__null_memory(chunk, sizeof(chunk));
         received = 0;
-        frame = NULL;
+        frame = NULL_POINTER;
         received_result = incoming_pending ? CURLE_AGAIN : curl_ws_recv(connection, chunk, sizeof(chunk), &received, &frame);
         if (received_result != CURLE_OK && received_result != CURLE_AGAIN)
         {
@@ -297,7 +551,7 @@ static void *_transport_internal__worker(void *context)
         // read the received frame
         if (received_result == CURLE_OK && frame)
         {
-            progress = 1;
+            progress = TRUE;
 
             // read a close frame
             if (frame->flags & CURLWS_CLOSE)
@@ -327,7 +581,7 @@ static void *_transport_internal__worker(void *context)
                 result = CURLE_OK;
                 break;
             }
-            // control frames can occur between data fragments. They never enter message storage
+            // keep control frames out of fragmented messages
             if (frame->flags & (CURLWS_TEXT | CURLWS_BINARY))
             {
                 // check the message limit
@@ -396,253 +650,31 @@ label_finished:
     desktop_message_queue__clear(&transport->outgoing);
     transport->finished = 1;
     pthread_mutex_unlock(&transport->lock);
-    return NULL;
-}
-
-/**
- * @brief creates a transport with bounded pending message storage
- *
- * @return desktop_transport_t* -> owned transport, or NULL on allocation/lock failure
- */
-desktop_transport_t *desktop_transport__create(void)
-{
-    desktop_transport_t *transport = NULL_POINTER;
-
-    // initialize libcurl once
-    pthread_once(&g_curl_once, _transport_internal__initialize);
-
-    // allocate the transport
-    transport = calloc(1, sizeof(*transport));
-    if (!transport)
-    {
-        return NULL;
-    }
-
-    // create the lock
-    if (pthread_mutex_init(&transport->lock, NULL) != 0)
-    {
-        desktop_memory__erase(transport, sizeof(*transport));
-        free(transport);
-        return NULL;
-    }
-
-    // set the ready status
-    _transport_internal__status(transport, DESKTOP_TRANSPORT_DISCONNECTED, "Ready to connect");
-    return transport;
-}
-
-/**
- * @brief requests cancellation without accessing libcurl from the calling thread
- *
- * @param desktop_transport_t* transport -> owned transport
- *
- * @return void
- */
-/* Requests cancellation without waiting. Destroy joins before releasing storage. */
-/**
- * @brief requests that the connection worker stop
- *
- * @param desktop_transport_t* transport -> transport to stop, or null
- *
- * @return void
- */
-void desktop_transport__disconnect(desktop_transport_t *transport)
-{
-    // nothing to disconnect
-    if (!transport)
-    {
-        return;
-    }
-
-    // set the stop flag
-    pthread_mutex_lock(&transport->lock);
-    transport->stopping = 1;
-    pthread_mutex_unlock(&transport->lock);
-}
-
-/**
- * @brief cancels and joins the worker before releasing its buffers and lock
- *
- * @param desktop_transport_t* transport -> owned transport
- *
- * @return void
- */
-void desktop_transport__destroy(desktop_transport_t *transport)
-{
-    // nothing to destroy
-    if (!transport)
-    {
-        return;
-    }
-
-    // stop the worker thread
-    desktop_transport__disconnect(transport);
-    if (transport->started)
-    {
-        pthread_join(transport->worker, NULL);
-    }
-
-    // free the transport
-    pthread_mutex_destroy(&transport->lock);
-    desktop_message_queue__clear(&transport->incoming);
-    desktop_message_queue__clear(&transport->outgoing);
-    desktop_memory__erase(transport, sizeof(*transport));
-    free(transport);
-}
-
-/**
- * @brief starts a validated TCP WebSocket connection when no worker is still running
- *
- * @param desktop_transport_t* transport -> owned transport. One caller controls connect/destroy
- * @param const char* url -> ws:// or wss:// endpoint
- *
- * @return boole -> 1 when started. 0 on invalid input or a startup failure
- */
-/* Starts a worker. The GUI thread never performs a connection or receive. */
-/**
- * @brief validates the address and starts a connection worker
- *
- * @param desktop_transport_t* transport -> transport with no active worker
- * @param const char* url -> ws or wss address
- *
- * @return boole -> true when the worker starts, before connection success is known
- */
-boole desktop_transport__connect(desktop_transport_t *transport, const char *url)
-{
-    desktop_endpoint_t endpoint = { 0 };
-    boole busy = 0;
-
-    // check the transport
-    if (!transport)
-    {
-        return 0;
-    }
-
-    // refuse while worker runs
-    pthread_mutex_lock(&transport->lock);
-    busy = transport->started && !transport->finished;
-    pthread_mutex_unlock(&transport->lock);
-    if (busy)
-    {
-        return 0;
-    }
-
-    // wait for finished worker
-    if (transport->started)
-    {
-        pthread_join(transport->worker, NULL);
-        transport->started = 0;
-    }
-
-    // check libcurl support
-    if (!g_curl_ready)
-    {
-        _transport_internal__status(transport, DESKTOP_TRANSPORT_FAILED, "Install a libcurl build with ws and wss support.");
-        return 0;
-    }
-
-    // check the address
-    if (!desktop_endpoint__parse(url, &endpoint) || !clib__string_copy(transport->url, sizeof(transport->url), url))
-    {
-        _transport_internal__status(transport, DESKTOP_TRANSPORT_FAILED, "Enter a ws:// or wss:// address with a valid host and port.");
-        return 0;
-    }
-
-    // reset the transport state
-    pthread_mutex_lock(&transport->lock);
-    transport->stopping = 0;
-    desktop_message_queue__clear(&transport->incoming);
-    desktop_message_queue__clear(&transport->outgoing);
-    transport->finished = 0;
-    clib__null_memory(&transport->status, sizeof(transport->status));
-    pthread_mutex_unlock(&transport->lock);
-
-    // start the worker thread
-    _transport_internal__status(transport, DESKTOP_TRANSPORT_CONNECTING, "Connecting...");
-    if (pthread_create(&transport->worker, NULL, _transport_internal__worker, transport) != 0)
-    {
-        _transport_internal__status(transport, DESKTOP_TRANSPORT_FAILED, "Could not start the connection worker.");
-        return 0;
-    }
-    transport->started = 1;
-    return 1;
-}
-
-/**
- * @brief copies the current status under the transport lock
- *
- * @param desktop_transport_t* transport -> owned transport
- * @param desktop_transport_status_t* status -> destination status
- *
- * @return void
- */
-void desktop_transport__status(desktop_transport_t *transport, desktop_transport_status_t *status)
-{
-    // copy the status
-    pthread_mutex_lock(&transport->lock);
-    *status = transport->status;
-    status->finished = !transport->started || transport->finished;
-    pthread_mutex_unlock(&transport->lock);
-}
-
-/**
- * @brief queues one bounded text message for the connection worker
- *
- * @param desktop_transport_t* transport -> owned transport
- * @param const char* bytes -> message bytes
- * @param uint64 size -> message length
- *
- * @return boole -> 1 when queued. 0 if disconnected, invalid or the queue is full
- */
-/* Copies into a bounded queue. The connection worker owns all network operations. */
-/**
- * @brief queues a text frame for the connection worker
- *
- * @param desktop_transport_t* transport -> transport that owns the output queue
- * @param const char* bytes -> frame bytes to copy
- * @param uint64 size -> frame byte count
- *
- * @return boole -> true when the queue accepts the frame
- */
-boole desktop_transport__send(desktop_transport_t *transport, const char *bytes, uint64 size)
-{
-    return _transport_internal__send(transport, bytes, size, FALSE, 0);
-}
-
-/**
- * @brief queues a binary media frame or empty keepalive for the sole socket worker
- *
- * @param desktop_transport_t* transport -> owned transport
- * @param const ubyte* bytes -> readable bytes. May be NULL for an empty frame
- * @param uint64 size -> bounded byte count
- *
- * @return boole -> 1 when queued
- */
-boole desktop_transport__send_binary(desktop_transport_t *transport, const ubyte *bytes, uint64 size)
-{
-    return _transport_internal__send(transport, (const char *)bytes, size, TRUE, 0);
+    return NULL_POINTER;
 }
 
 /**
  * @brief copies a complete message into the bounded outgoing queue
  *
  * @param desktop_transport_t* transport -> owned transport
- * @param const char* bytes -> readable message data, or NULL for an empty binary frame
+ * @param const char* bytes -> readable message data, or NULL_POINTER for an empty binary frame
  * @param uint64 size -> byte count
  * @param boole binary -> nonzero for binary framing
  * @param uint64 expires -> monotonic expiry, or zero for reliable delivery
  *
- * @return boole -> 1 when the queue accepted the message
+ * @return boole -> TRUE when the queue accepted the message
  */
 static boole _transport_internal__send(desktop_transport_t *transport, const char *bytes, uint64 size, boole binary, uint64 expires)
 {
-    boole accepted = 0;
-    uint64 now = desktop_system__milliseconds();
+    boole accepted = FALSE;
+    uint64 now = 0;
+
+    now = desktop_system__milliseconds();
 
     // check arguments
     if (!transport || (!bytes && size) || (!binary && !size) || size > DESKTOP_MESSAGE_LIMIT || (expires && now >= expires))
     {
-        return 0;
+        return FALSE;
     }
 
     // queue when connected
@@ -654,53 +686,4 @@ static boole _transport_internal__send(desktop_transport_t *transport, const cha
     }
     pthread_mutex_unlock(&transport->lock);
     return accepted;
-}
-
-/**
- * @brief queues one live frame with a deadline shared with the Windows transport
- *
- * @param desktop_transport_t* transport -> connected audio transport
- * @param const ubyte* bytes -> encrypted voice frame
- * @param uint64 size -> frame size
- * @param uint64 expires -> nonzero monotonic expiry
- *
- * @return boole -> TRUE when queued
- */
-boole desktop_transport__send_media(desktop_transport_t *transport, const ubyte *bytes, uint64 size, uint64 expires)
-{
-    return expires && _transport_internal__send(transport, (const char *)bytes, size, TRUE, expires);
-}
-
-/**
- * @brief drops unsent live frames while retaining reliable attachment messages
- *
- * @param desktop_transport_t* transport -> owned audio transport
- *
- * @return void
- */
-void desktop_transport__discard_media(desktop_transport_t *transport)
-{
-    // discard unsent media
-    pthread_mutex_lock(&transport->lock);
-    desktop_message_queue__expire(&transport->outgoing, 0);
-    pthread_mutex_unlock(&transport->lock);
-}
-
-/**
- * @brief transfers the next received message to the protocol worker
- *
- * @param desktop_transport_t* transport -> connected transport
- * @param desktop_message_t* message -> caller owned output, released with desktop_message__release
- *
- * @return boole -> 1 when available
- */
-boole desktop_transport__receive(desktop_transport_t *transport, desktop_message_t *message)
-{
-    boole received = 0;
-
-    // take the next message
-    pthread_mutex_lock(&transport->lock);
-    received = desktop_message_queue__pop(&transport->incoming, message);
-    pthread_mutex_unlock(&transport->lock);
-    return received;
 }

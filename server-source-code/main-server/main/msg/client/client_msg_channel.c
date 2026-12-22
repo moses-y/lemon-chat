@@ -1,8 +1,10 @@
-#include "../../clib/clib_vector.h"
 // this file checks requests to create, edit, join or leave channels and to choose a new channel maintainer
+
+#include "../../clib/clib_vector.h"
 #include "client_msg.h"
 #include "../../core/permissions.h"
 #include "../../core/channel.h"
+#include "../../core/attachments.h"
 #include "../../core/channel_groups.h"
 #include "../server/server_msg.h"
 #include "../../core/audio_channel.h"
@@ -15,144 +17,19 @@
 #include "../../../third-party/rxi-log/log.h"
 #include "../../../third-party/eteran-cvector/cvector.h"
 
-// declarations
+// static function declarations
+static boole _client_msg_channel_internal__is_channel_id_valid(cJSON *value);
+static boole _client_msg_channel_internal__read_optional_options(cJSON *message, channel_t *channel);
+static boole _client_msg_channel_internal__can_edit(client_t *sender, channel_t *channel, cJSON *message);
 static boole _client_msg_channel_internal__is_json_create_channel_request_valid(cJSON *json_root, uint64 client_id);
 static boole _client_msg_channel_internal__is_json_edit_channel_request_valid(cJSON *json_root, uint64 client_id);
 static boole _client_msg_channel_internal__is_json_join_channel_request_format_valid(cJSON *json_root, uint64 client_id);
 static boole _client_msg_channel_internal__is_json_delete_request_format_valid(cJSON *json_root, uint64 client_id);
 static boole _client_msg_channel_internal__is_go_to_idle_mode_request_valid(cJSON *json_root);
 static boole _client_msg_channel_internal__is_process_come_back_from_idle_mode_request_valid(cJSON *json_root);
-static boole _client_msg_channel_internal__can_edit(client_t *sender, channel_t *channel, cJSON *message);
 
 /**
- * @brief checks that a channel identifier is a whole number within the channel limit
- *
- * @param cJSON* value -> channel identifier to check
- *
- * @return boole -> TRUE if the identifier is valid
- */
-static boole _client_msg_channel_internal__is_channel_id_valid(cJSON *value)
-{
-    uint64 channel_id = 0;
-
-    return (boole)(g_server_settings.max_channel_count > 0 && util__json_read_uint64(value, g_server_settings.max_channel_count - 1, &channel_id) == TRUE);
-}
-
-/**
- * @brief validates optional channel settings and preserves omitted capacity fields
- *
- * @param message Channel settings from the request
- * @param channel Receives the capacity settings, or NULL to validate only
- *
- * @return TRUE if every supplied option has a valid type and range
- */
-static boole _client_msg_channel_internal__read_optional_options(cJSON *message, channel_t *channel)
-{
-    cJSON *limit = cJSON_GetObjectItemCaseSensitive(message, "is_client_limit_active");
-    cJSON *capacity = cJSON_GetObjectItemCaseSensitive(message, "max_client_count");
-    cJSON *video = cJSON_GetObjectItemCaseSensitive(message, "is_video_stream_enabled");
-    cJSON *temporary = cJSON_GetObjectItemCaseSensitive(message, "is_temp_channel");
-    uint64 maximum_clients = 0;
-
-    // check the option types
-    if (limit != NULL_POINTER && cJSON_IsBool(limit) == FALSE || video != NULL_POINTER && cJSON_IsBool(video) == FALSE || temporary != NULL_POINTER && cJSON_IsBool(temporary) == FALSE || capacity != NULL_POINTER && util__json_read_uint64(capacity, g_server_settings.max_client_count, &maximum_clients) == FALSE)
-    {
-        return FALSE;
-    }
-
-    // store the client limit
-    if (channel != NULL_POINTER)
-    {
-        if (channel->is_root_channel == TRUE)
-        {
-            channel->is_client_limit_active = FALSE;
-            channel->max_client_count = 0;
-        }
-        else
-        {
-            if (limit != NULL_POINTER)
-            {
-                channel->is_client_limit_active = (boole)cJSON_IsTrue(limit);
-            }
-            if (capacity != NULL_POINTER)
-            {
-                channel->max_client_count = maximum_clients;
-            }
-        }
-    }
-    return TRUE;
-}
-
-/**
- * @brief checks every changed field before applying a channel edit
- *
- * @param sender Authenticated sender with the clients lock held
- * @param channel Existing channel with the channels lock held
- * @param message Validated edit request
- *
- * @return TRUE if the sender may change every supplied field
- */
-static boole _client_msg_channel_internal__can_edit(client_t *sender, channel_t *channel, cJSON *message)
-{
-    boole status0 = FALSE;
-    cJSON *value = NULL_POINTER;
-    channel_t proposed = *channel;
-
-    // check a name change
-    value = cJSON_GetObjectItemCaseSensitive(message, "channel_name");
-    if (clib__strcmp(value->valuestring, channel->name) != 0 && !channel_groups__is_allowed(sender, channel, PERMISSION_EDIT_CHANNEL_NAME))
-    {
-        return FALSE;
-    }
-
-    // check a description change
-    value = cJSON_GetObjectItemCaseSensitive(message, "channel_description");
-    if (clib__strcmp(value->valuestring, channel->description) != 0 && !channel_groups__is_allowed(sender, channel, PERMISSION_EDIT_CHANNEL_DESCRIPTION))
-    {
-        return FALSE;
-    }
-
-    // check a password change
-    value = cJSON_GetObjectItemCaseSensitive(message, "channel_password");
-    status0 = ((value != NULL_POINTER) && (!channel->is_root_channel)) && (!channel_groups__is_allowed(sender, channel, PERMISSION_EDIT_CHANNEL_PASSWORD));
-    if (status0 == TRUE)
-    {
-        return FALSE;
-    }
-
-    // check a powers change
-    channel__read_required_powers(message, &proposed);
-    status0 = (channel__has_same_required_powers(&proposed, channel) == FALSE) && (!channel_groups__is_allowed(sender, channel, PERMISSION_EDIT_CHANNEL_POWERS));
-    if (status0 == TRUE)
-    {
-        return FALSE;
-    }
-
-    // read the proposed options
-    value = cJSON_GetObjectItemCaseSensitive(message, "is_audio_enabled");
-    proposed.is_audio_enabled = (boole)cJSON_IsTrue(value);
-    value = cJSON_GetObjectItemCaseSensitive(message, "is_video_stream_enabled");
-    if (cJSON_IsBool(value))
-    {
-        proposed.is_video_stream_enabled = (boole)cJSON_IsTrue(value);
-    }
-    if (_client_msg_channel_internal__read_optional_options(message, &proposed) == FALSE)
-    {
-        return FALSE;
-    }
-
-    // check an options change
-    status0 = (proposed.is_audio_enabled != channel->is_audio_enabled || proposed.is_video_stream_enabled != channel->is_video_stream_enabled || proposed.is_client_limit_active != channel->is_client_limit_active || proposed.max_client_count != channel->max_client_count) && (!channel_groups__is_allowed(sender, channel, PERMISSION_EDIT_CHANNEL_OPTIONS));
-    if (status0 == TRUE)
-    {
-        return FALSE;
-    }
-    return TRUE;
-}
-
-/**
- * @brief sets an existing channel icon or clears it when icon_id is omitted
- *        requires channel options permission. The change is broadcast to all clients
+ * @brief checks channel permissions and broadcasts the selected icon or clears it
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 sender_client_id -> id of the client that sent the request
@@ -180,14 +57,14 @@ void client_msg__channel__process_set_icon(cJSON *json_root, uint64 sender_clien
         return;
     }
 
-    // omission explicitly clears the icon; a malformed supplied value never does
+    // clear the icon only when the field is omitted
     wants_icon = (boole)(json_icon_id != NULL_POINTER);
     if (wants_icon == TRUE && util__json_read_uint64(json_icon_id, MAX_ICONS - 1, &icon_id) == FALSE)
     {
         return;
     }
 
-    // lock order: clients -> channels -> icons
+    // lock clients first, then channels and icons
     clib__write_lock(&g_clients_global_rwlock_guard);
     if (base__is_current_client_request(sender_client_id) == FALSE)
     {
@@ -243,12 +120,13 @@ void client_msg__channel__process_set_icon(cJSON *json_root, uint64 sender_clien
     }
     else
     {
-        // no icon_id in the request -> clear the channel's icon
+        // clear the omitted icon
         g_channel_array[channel_id].has_channel_icon = FALSE;
         g_channel_array[channel_id].icon_id = 0;
     }
 
     // send the icon change
+    DBG_CLIENT_MESSAGE log_info("Channel icon changed");
     server_msg__channel__send_icon_changed_event_to_all_clients(channel_id, g_channel_array[channel_id].has_channel_icon, g_channel_array[channel_id].icon_id);
 
 label_client_msg__process_set_channel_icon_end:
@@ -259,137 +137,12 @@ label_client_msg__process_set_channel_icon_end:
 }
 
 /**
- * @brief verifies if received json has needed keys and values
- *
- * @param cJSON* json_root -> the parsed client request
- * @param uint64 client_id -> id of the client
- *
- * @attention
- *
- * @return boole
- */
-static boole _client_msg_channel_internal__is_json_create_channel_request_valid(cJSON *json_root, uint64 client_id)
-{
-    cJSON *json_parent_channel_id = NULL_POINTER;
-    cJSON *json_channel_name = NULL_POINTER;
-    cJSON *json_channel_description = NULL_POINTER;
-    cJSON *json_channel_password = NULL_POINTER;
-    cJSON *json_is_audio_enabled = NULL_POINTER;
-    cJSON *json_message_object = NULL_POINTER;
-    int64 status = 0;
-
-    // existence of "message" already checked before
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    if (channel__read_required_powers(json_message_object, NULL_POINTER) == FALSE || _client_msg_channel_internal__read_optional_options(json_message_object, NULL_POINTER) == FALSE)
-    {
-        return FALSE;
-    }
-
-    // json_message_object exists, continue validating received json
-    json_parent_channel_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "parent_channel_id");
-    if (_client_msg_channel_internal__is_channel_id_valid(json_parent_channel_id) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsNumber(json_parent_channel_id) \n");
-        return FALSE;
-    }
-
-    // check the name field
-    json_channel_name = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_name");
-    if (cJSON_IsString(json_channel_name) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(channel_name) \n");
-        return FALSE;
-    }
-
-    // refuse a null name
-    if (json_channel_name->valuestring == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " channel_name->valuestring == NULL \n");
-        return FALSE;
-    }
-
-    // refuse an empty name
-    if (clib__utf8_string_length(json_channel_name->valuestring) == 0)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " clib__utf8_string_length(channel_name->valuestring) \n");
-        return FALSE;
-    }
-
-    // check the description field
-    json_channel_description = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_description");
-    if (cJSON_IsString(json_channel_description) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(channel_description) \n");
-        return FALSE;
-    }
-
-    // refuse a null description
-    if (json_channel_description->valuestring == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " channel_description->valuestring == NULL \n");
-        return FALSE;
-    }
-
-    // check the password field
-    json_channel_password = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_password");
-    if (cJSON_IsString(json_channel_password) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(json_channel_password) \n");
-        return FALSE;
-    }
-
-    // refuse a null password
-    if (json_channel_password->valuestring == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_channel_password->valuestring == NULL \n");
-        return FALSE;
-    }
-
-    // check the audio flag
-    json_is_audio_enabled = cJSON_GetObjectItemCaseSensitive(json_message_object, "is_audio_enabled");
-    if (cJSON_IsBool(json_is_audio_enabled) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsBool(json_is_audio_enabled) \n");
-        return FALSE;
-    }
-
-    // check the name length
-    status = clib__utf8_string_length_check_max_length(json_channel_name->valuestring, 50);
-
-    if (status == -1)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "clib__utf8_string_length_check_max_length(json_channel_name->valuestring, 50); \n");
-        return FALSE;
-    }
-
-    // check the description length
-    status = clib__utf8_string_length_check_max_length(json_channel_description->valuestring, CHANNEL_DESCRIPTION_MAX_LENGTH - 1);
-
-    if (status == -1)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "clib__utf8_string_length_check_max_length(json_channel_description->valuestring, CHANNEL_DESCRIPTION_MAX_LENGTH - 1); \n");
-        return FALSE;
-    }
-
-    // check the password length
-    status = clib__utf8_string_length_check_max_length(json_channel_password->valuestring, 30);
-
-    if (status == -1)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "clib__utf8_string_length_check_max_length(json_channel_password->valuestring, 30); \n");
-        return FALSE;
-    }
-
-    return TRUE;
-}
-
-/**
- * @brief this function processes create channel request message
+ * @brief creates a channel after checking the parent and the sender's permissions
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 sender_client_id -> id of the client that sent the request
  *
- * @attention this function aquires read and write locks for channel_array and clients_array
+ * @attention this function takes the clients and channels locks
  *
  * @return void
  */
@@ -416,11 +169,7 @@ void client_msg__channel__process_create_request(cJSON *json_root, uint64 sender
     char creator_identity[IDENTITY_HASH_MAX_LENGTH] = { 0 };
     channel_t *channel = NULL_POINTER;
 
-    // check timestamp first
-    // check if json is valid
-    // check access rights
-    // check if parent channel id is valid, if parent channel is is_existing
-    // finally, create channel
+    // check the request rate before validating the channel
     if (base__is_request_allowed_based_on_spam_protection(sender_client_id) == FALSE)
     {
         DBG_CLIENT_MESSAGE log_info("%s", "client_msg__channel__process_create_request base__is_request_allowed_based_on_spam_protection == FALSE \n");
@@ -461,13 +210,10 @@ void client_msg__channel__process_create_request(cJSON *json_root, uint64 sender
     if (is_channel_create_allowed == TRUE)
     {
         // what is done here:
-        // checking if parent channel exists,
-        // creating the child channel
-        // both need to be wrapper within same write lock because they are tied to one another,
+        // check the parent and create its child under the same lock
         clib__write_lock(&g_channels_global_rwlock_guard);
 
-        // count occupied channels, not their IDs: deleting a channel leaves a reusable hole
-        // the clients and channels locks also serialize this check with creates and admin saves
+        // count occupied channels because deleted IDs can be reused
         for (i = 0; i < g_server_settings.max_channel_count; i++)
         {
             if (g_channel_array[i].is_existing == TRUE)
@@ -534,7 +280,8 @@ void client_msg__channel__process_create_request(cJSON *json_root, uint64 sender
                 {
                     // create the channel and mark it for the later broadcast
                     channel->is_existing = TRUE;
-                    channel->channel_id = i; // a channel's id is its index in the channel array
+                    // a channel's id is its index in the channel array
+                    channel->channel_id = i;
                     channel->parent_channel_id = (int64)json_parent_channel_id->valuedouble;
                     channel->is_root_channel = FALSE;
                     clib__string_copy(channel->name, sizeof(channel->name), json_channel_name->valuestring);
@@ -601,8 +348,7 @@ void client_msg__channel__process_create_request(cJSON *json_root, uint64 sender
         // okay, channel created successfully, acquire read lock for channels and clients
         if (is_channel_created_successfully == TRUE)
         {
-            // announce the new channel to everyone first, so it exists in every client's UI before the
-            // temp creator is moved into it below
+            // announce the channel before moving its creator
             clib__read_lock(&g_channels_global_rwlock_guard);
 
             server_msg__channel__send_create_message_to_all_clients(&g_channel_array[created_channel_index], &g_clients_array[channel_creator_client_id]);
@@ -638,154 +384,12 @@ void client_msg__channel__process_create_request(cJSON *json_root, uint64 sender
 }
 
 /**
- * @brief verifies if received json has needed keys and values
- *
- * @param cJSON* json_root -> the parsed client request
- * @param uint64 client_id -> id of the client
- *
- * @attention
- *
- * @return boole
- */
-static boole _client_msg_channel_internal__is_json_edit_channel_request_valid(cJSON *json_root, uint64 client_id)
-{
-    cJSON *json_channel_id = NULL_POINTER;
-    cJSON *json_channel_name = NULL_POINTER;
-    cJSON *json_channel_description = NULL_POINTER;
-    cJSON *json_channel_password = NULL_POINTER;
-    cJSON *json_message_object = NULL_POINTER;
-    cJSON *json_is_audio_enabled = NULL_POINTER;
-    cJSON *json_type = NULL_POINTER;
-    int64 status = 0;
-
-    // existence of "message" already checked before
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    if (channel__read_required_powers(json_message_object, NULL_POINTER) == FALSE || _client_msg_channel_internal__read_optional_options(json_message_object, NULL_POINTER) == FALSE)
-    {
-        return FALSE;
-    }
-
-    // check the temporary flag
-    json_type = cJSON_GetObjectItemCaseSensitive(json_message_object, "is_temp_channel");
-    if (json_type != NULL_POINTER && !cJSON_IsBool(json_type))
-    {
-        return FALSE;
-    }
-
-    // json_message_object exists, continue validating received json
-    json_channel_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_id");
-    if (_client_msg_channel_internal__is_channel_id_valid(json_channel_id) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsNumber(channel_id) \n");
-        return FALSE;
-    }
-
-    // the root channel IS editable (renaming it, description, audio): only deleting it is
-    // forbidden, and that goes through a different request
-    if (!(json_channel_id->valuedouble >= 0 && json_channel_id->valuedouble < g_server_settings.max_channel_count) || json_channel_id->valuedouble != json_channel_id->valueint)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_channel_id->valueint < 0 || (json_channel_id->valueint >= (g_server_settings.max_channel_count - 1)) \n");
-        return FALSE;
-    }
-
-    // check the name field
-    json_channel_name = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_name");
-    if (cJSON_IsString(json_channel_name) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(channel_name) \n");
-        return FALSE;
-    }
-
-    // refuse a null name
-    if (json_channel_name->valuestring == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " channel_name->valuestring == NULL \n");
-        return FALSE;
-    }
-
-    // refuse an empty name
-    if (clib__utf8_string_length(json_channel_name->valuestring) == 0)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " clib__utf8_string_length(channel_name->valuestring) \n");
-        return FALSE;
-    }
-
-    // check the description field
-    json_channel_description = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_description");
-    if (cJSON_IsString(json_channel_description) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(channel_description) \n");
-        return FALSE;
-    }
-
-    // refuse a null description
-    if (json_channel_description->valuestring == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " channel_description->valuestring == NULL \n");
-        return FALSE;
-    }
-
-    // check the optional password
-    json_channel_password = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_password");
-    if (json_channel_password != NULL_POINTER && cJSON_IsString(json_channel_password) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(json_channel_password) \n");
-        return FALSE;
-    }
-
-    // refuse a null password
-    if (json_channel_password != NULL_POINTER && json_channel_password->valuestring == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_channel_password->valuestring == NULL \n");
-        return FALSE;
-    }
-
-    // check the audio flag
-    json_is_audio_enabled = cJSON_GetObjectItemCaseSensitive(json_message_object, "is_audio_enabled");
-    if (cJSON_IsBool(json_is_audio_enabled) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsBool(json_is_audio_enabled) \n");
-        return FALSE;
-    }
-
-    // check the name length
-    status = clib__utf8_string_length_check_max_length(json_channel_name->valuestring, 50);
-
-    if (status == -1)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "clib__utf8_string_length_check_max_length(json_channel_name->valuestring, 50); \n");
-        return FALSE;
-    }
-
-    // check the description length
-    status = clib__utf8_string_length_check_max_length(json_channel_description->valuestring, CHANNEL_DESCRIPTION_MAX_LENGTH - 1);
-
-    if (status == -1)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "clib__utf8_string_length_check_max_length(json_channel_description->valuestring, CHANNEL_DESCRIPTION_MAX_LENGTH - 1); \n");
-        return FALSE;
-    }
-
-    // check the password length
-    if (json_channel_password != NULL_POINTER)
-    {
-        status = clib__utf8_string_length_check_max_length(json_channel_password->valuestring, 30);
-        if (status == -1)
-        {
-            return FALSE;
-        }
-    }
-
-    return TRUE;
-}
-
-/**
- * @brief this function processes edit channel request message
+ * @brief checks the requested changes and updates a channel
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 sender_client_id -> id of the client that sent the request
  *
- * @attention this function aquires read and write locks for channel_array and clients_array
+ * @attention this function takes the clients and channels locks
  *
  * @return void
  */
@@ -916,8 +520,7 @@ void client_msg__channel__process_edit_request(cJSON *json_root, uint64 sender_c
             channel->is_audio_enabled = (boole)cJSON_IsTrue(json_is_audio_enabled);
             channel__read_required_powers(json_message_object, channel);
 
-            // the video toggle is optional in the message (older clients never send it) and then keeps its
-            // value. switching it off under a running stream ends that stream, after the locks below
+            // preserve the video setting when omitted and stop active streams after disabling it
             json_is_video_stream_enabled = cJSON_GetObjectItemCaseSensitive(json_message_object, "is_video_stream_enabled");
             if (cJSON_IsBool(json_is_video_stream_enabled))
             {
@@ -925,8 +528,7 @@ void client_msg__channel__process_edit_request(cJSON *json_root, uint64 sender_c
                 should_stop_video_stream = (boole)(channel->is_video_stream_enabled == FALSE && channel->is_video_stream_active == TRUE);
             }
 
-            // the root channel is always unlimited: every client starts there on login, and a
-            // capacity (like a password) would leave people with nowhere to go
+            // keep the root channel open to every new login
             if (channel->is_root_channel == TRUE)
             {
                 channel->is_client_limit_active = FALSE;
@@ -1008,50 +610,7 @@ void client_msg__channel__process_edit_request(cJSON *json_root, uint64 sender_c
 }
 
 /**
- * @brief verifies if received json has needed keys and values
- *
- * @param cJSON* json_root -> the parsed client request
- * @param uint64 client_id -> id of the client
- *
- * @return boole
- */
-static boole _client_msg_channel_internal__is_json_join_channel_request_format_valid(cJSON *json_root, uint64 client_id)
-{
-    cJSON *json_channel_id = NULL_POINTER;
-    cJSON *json_channel_password = NULL_POINTER;
-    cJSON *json_message_object = NULL_POINTER;
-
-    // existence of "message" has already been checked at this point
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-
-    // json_message_object exists, continue validating received json
-    json_channel_password = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_password");
-    if (cJSON_IsString(json_channel_password) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(json_channel_password) \n");
-        return FALSE;
-    }
-
-    // refuse a null password
-    if (json_channel_password->valuestring == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_channel_password->valuestring == NULL \n");
-        return FALSE;
-    }
-
-    // check the channel id
-    json_channel_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_id");
-    if (_client_msg_channel_internal__is_channel_id_valid(json_channel_id) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsNumber(json_channel_id) \n");
-        return FALSE;
-    }
-
-    return TRUE;
-}
-
-/**
- * @brief this function processes join channel request
+ * @brief processes join channel request
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 sender_client_id -> id of the client that sent the request
@@ -1148,11 +707,13 @@ void client_msg__channel__process_join_request(cJSON *json_root, uint64 sender_c
     DBG_CLIENT_MESSAGE log_info("%s", "client_msg__process_join_channel_request_continue  \n");
 
     // a streamer leaving ends its stream in the old channel, a viewer leaving drops off the streamer's count
+    file_transfer__cancel_channel_upload(client_that_is_joining_channel);
     video_channel__process_client_leaving_channel(client_that_is_joining_channel, old_channel->channel_id);
 
     // change channel in client struct
     client_that_is_joining_channel->channel_id = json_channel_id->valueint;
-    client_that_is_joining_channel->has_pending_maintainer_reset_vote = FALSE; // channel changed - a pending reset vote belongs to the old channel
+    // discard votes tied to the previous channel
+    client_that_is_joining_channel->has_pending_maintainer_reset_vote = FALSE;
 
     // delete the owner's temporary channel and move remaining members to root
     // clear old_channel so the maintainer code does not reuse the deleted channel
@@ -1218,46 +779,10 @@ client_msg__process_join_channel_request_end:
 }
 
 /**
- * @brief verifies if received json has needed keys and values
- *
- * @param cJSON* json_root -> the parsed client request
- * @param uint64 client_id -> id of the client
- *
- * @return boole
- */
-static boole _client_msg_channel_internal__is_json_delete_request_format_valid(cJSON *json_root, uint64 client_id)
-{
-    cJSON *json_channel_id = NULL_POINTER;
-    cJSON *json_message_object = NULL_POINTER;
-
-    // existence of "message" has already been checked at this point
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-
-    // json_message_object exists, continue validating received json
-    json_channel_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_id");
-    if (_client_msg_channel_internal__is_channel_id_valid(json_channel_id) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsNumber(json_channel_id) \n");
-        return FALSE;
-    }
-
-    // refuse the root channel
-    if (json_channel_id->valueint == 0)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " root channel cannot be deleted \n");
-        return FALSE;
-    }
-
-    return TRUE;
-}
-
-/**
- * @brief this function processes delete channel request
+ * @brief removes a channel after checking the sender's permissions
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 sender_client_id -> id of the client that sent the request
- *
- * @note hmmm
  *
  * @return void
  */
@@ -1369,7 +894,7 @@ void client_msg__channel__process_delete_request(cJSON *json_root, uint64 sender
             goto label_client_msg__process_delete_channel_request_end;
         }
 
-        // at this point the channels are marked, loop through marked channel ids, but do not delete them yet, just find out if there are clients there
+        // check marked channels for clients before deleting them
         for (marked_channel_index = 0; marked_channel_index < channels_to_delete_count; marked_channel_index++)
         {
             // count the channel clients
@@ -1413,14 +938,15 @@ void client_msg__channel__process_delete_request(cJSON *json_root, uint64 sender
                 DBG_CLIENT_MESSAGE log_info("%s %lld %s", "client_msg__channel__process_delete_request moving client ", client_to_move_maybe->client_id, "to root channel \n");
 
                 // remove from video stream
+                file_transfer__cancel_channel_upload(client_to_move_maybe);
                 video_channel__process_client_leaving_channel(client_to_move_maybe, client_to_move_maybe->channel_id);
 
                 // move client to root
                 client_to_move_maybe->channel_id = ROOT_CHANNEL_ID;
-                client_to_move_maybe->has_pending_maintainer_reset_vote = FALSE; // channel changed - a pending reset vote belongs to the old channel
+                // discard votes tied to the previous channel
+                client_to_move_maybe->has_pending_maintainer_reset_vote = FALSE;
 
-                // keep the webrtc peer's channel in sync, otherwise the audio relay keeps skipping this
-                // client on the channel-mismatch check after the move to root
+                // update the audio peer after moving the client to the root channel
                 audio_channel__process_client_channel_join(client_to_move_maybe);
                 video_channel__process_client_joined_channel(client_to_move_maybe);
 
@@ -1491,18 +1017,16 @@ label_client_msg__process_delete_channel_request_end:
 }
 
 /**
- * @brief records a vote to replace the current channel key maintainer
- *        replacement requires more than half the eligible members. Votes belong to the
- *        current channel and maintainer generation. Music bots neither vote nor count
+ * @brief records a vote to replace the channel key maintainer when a majority of eligible members agree
  *
- * @param cJSON* json_root -> the parsed client request (unused beyond the already-checked type)
+ * @param cJSON* json_root -> the parsed client request (unused beyond the already checked type)
  * @param uint64 sender_client_id -> id of the client that sent the request
  *
  * @return void
  */
 void client_msg__channel__process_reset_maintainer_request(cJSON *json_root, uint64 sender_client_id)
 {
-    boole status0 = FALSE;
+    boole has_current_vote = FALSE;
     uint64 channel_id = 0;
     channel_t *channel = NULL_POINTER;
     client_t *sender = NULL_POINTER;
@@ -1514,8 +1038,7 @@ void client_msg__channel__process_reset_maintainer_request(cJSON *json_root, uin
     boole is_maintainer_found = FALSE;
     uint64 i = 0;
 
-    // same per-client cooldown gate as every other request. the client re-votes every few seconds
-    // for as long as it stays keyless, so a vote swallowed by the cooldown is simply retried
+    // limit repeated votes while a client waits for keys
     if (base__is_request_allowed_based_on_spam_protection(sender_client_id) == FALSE)
     {
         DBG_CLIENT_MESSAGE log_info("%s", "client_msg__channel__process_reset_maintainer_request base__is_request_allowed_based_on_spam_protection == FALSE \n");
@@ -1543,8 +1066,7 @@ void client_msg__channel__process_reset_maintainer_request(cJSON *json_root, uin
         goto label_reset_channel_maintainer_end;
     }
 
-    // the vote always applies to the channel the sender is CURRENTLY in on the server's books;
-    // the request carries no channel id, so a modified client cannot vote into someone else's channel
+    // use only the sender's current channel for voting
     channel_id = sender->channel_id;
     if (channel_id >= (uint64)g_server_settings.max_channel_count)
     {
@@ -1574,8 +1096,7 @@ void client_msg__channel__process_reset_maintainer_request(cJSON *json_root, uin
         goto label_reset_channel_maintainer_end;
     }
 
-    // record the vote, stamped with the CURRENT generation - re-voting just overwrites the same
-    // values. if the maintainer changes before quorum, the stamp stops matching and the vote no longer counts
+    // replace any earlier vote and ignore votes for previous maintainer generations
     sender->has_pending_maintainer_reset_vote = TRUE;
     sender->maintainer_reset_vote_channel_id = channel_id;
     sender->maintainer_reset_vote_generation = channel->maintainer_generation;
@@ -1613,8 +1134,8 @@ void client_msg__channel__process_reset_maintainer_request(cJSON *json_root, uin
         channel_member_count++;
 
         // count a valid vote
-        status0 = client_in_loop->has_pending_maintainer_reset_vote == TRUE && client_in_loop->maintainer_reset_vote_channel_id == channel_id && client_in_loop->maintainer_reset_vote_generation == channel->maintainer_generation;
-        if (status0 == TRUE)
+        has_current_vote = client_in_loop->has_pending_maintainer_reset_vote == TRUE && client_in_loop->maintainer_reset_vote_channel_id == channel_id && client_in_loop->maintainer_reset_vote_generation == channel->maintainer_generation;
+        if (has_current_vote == TRUE)
         {
             vote_count++;
         }
@@ -1655,11 +1176,10 @@ void client_msg__channel__process_reset_maintainer_request(cJSON *json_root, uin
     // set the new maintainer
     channel__set_maintainer(channel, new_maintainer_index);
 
-    // always-on log: a majority of a channel just declared its maintainer broken - the operator should see that
+    // report a majority vote to the operator
     log_info("%s %llu %s %llu %s %llu %s", "channel ", channel_id, ": maintainer reset by vote, deposed client ", deposed_maintainer_id, ", new maintainer client ", new_maintainer_index, "\n");
 
-    // same announcement as any other maintainer change; the new maintainer's client reacts to it
-    // by generating and distributing fresh channel keys to everyone in the channel
+    // notify the new maintainer to distribute fresh channel keys
     server_msg__channel__send_maintainer_id_to_clients_in_same_channel(channel, channel->maintainer_id);
 
 label_reset_channel_maintainer_end:
@@ -1669,20 +1189,7 @@ label_reset_channel_maintainer_end:
 }
 
 /**
- * @brief validates a go-to-idle-mode request: there are no fields to check, so it always succeeds
- *
- * @param cJSON* json_root -> the parsed client request
- *
- * @return boole -> always TRUE
- */
-static boole _client_msg_channel_internal__is_go_to_idle_mode_request_valid(cJSON *json_root)
-{
-    return TRUE;
-}
-
-/**
- * @brief this function processes go to idle more request, its modified version of join channel
- *        request
+ * @brief moves the sender out of its channel and into idle mode
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 sender_client_id -> id of the client that sent the request
@@ -1698,8 +1205,7 @@ void client_msg__channel__process_go_to_idle_mode_request(cJSON *json_root, uint
     boole is_existing = FALSE;
     boole is_idle = FALSE;
 
-    // this is modified version of join channel request
-    // no password verification, no checking if idle channel has maintainer (it's not a channel really)
+    // idle mode has no channel password or maintainer
     if (base__is_request_allowed_based_on_spam_protection(sender_client_id) == FALSE)
     {
         DBG_CLIENT_MESSAGE log_info("%s", "client_msg__channel__process_go_to_idle_mode_request base__is_request_allowed_based_on_spam_protection == FALSE \n");
@@ -1745,15 +1251,18 @@ void client_msg__channel__process_go_to_idle_mode_request(cJSON *json_root, uint
     old_channel = &g_channel_array[client->channel_id];
 
     // idle leaves the channel for video purposes: a streamer's stream ends, a viewer drops off
+    file_transfer__cancel_channel_upload(client);
     video_channel__process_client_leaving_channel(client, client->channel_id);
 
     // change channel id and idle state at this
     client->idle_return_channel_id = client->channel_id;
     clib__copy_memory(old_channel->password, client->idle_return_channel_password, sizeof(client->idle_return_channel_password), sizeof(client->idle_return_channel_password));
     client->is_idle = TRUE;
-    client->channel_id = -2; // -2 marks the client as being in idle mode rather than in a real channel
+    // mark the client as idle
+    client->channel_id = -2;
     channel_groups__refresh(client);
-    client->has_pending_maintainer_reset_vote = FALSE; // channel changed - a pending reset vote belongs to the old channel
+    // discard votes tied to the previous channel
+    client->has_pending_maintainer_reset_vote = FALSE;
 
     // replace the departed maintainer
     is_maintainer_found = channel__replace_departed_maintainer(old_channel, sender_client_id);
@@ -1774,7 +1283,7 @@ void client_msg__channel__process_go_to_idle_mode_request(cJSON *json_root, uint
     audio_channel__process_client_disconnect(client);
     video_websocket__disconnect(client);
 
-    // the transport is gone, say so; the fresh peer built on resume re-announces the real state
+    // reset audio state until the new peer reports it
     client->audio_state = AUDIO_STATE__AUDIO_COMPLETELY_DISABLED;
     server_msg__audio__send_state_of_client_to_all_clients(client, AUDIO_STATE__AUDIO_COMPLETELY_DISABLED);
 
@@ -1782,34 +1291,6 @@ label_go_to_idle_mode_request_end:
     // unlock channels and clients
     clib__unlock(&g_channels_global_rwlock_guard);
     clib__unlock(&g_clients_global_rwlock_guard);
-}
-
-/**
- * @brief validates a remembered channel ID; a removed destination is resolved to root under the
- *        locks
- *
- * @param cJSON* json_root -> the parsed client request
- *
- * @return boole -> TRUE when the request is valid, FALSE otherwise
- */
-static boole _client_msg_channel_internal__is_process_come_back_from_idle_mode_request_valid(cJSON *json_root)
-{
-    cJSON *json_message_object = NULL_POINTER;
-    cJSON *json_channel_id = NULL_POINTER;
-    uint64 channel_id = 0;
-
-    // read the message field
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-
-    // check the channel id
-    json_channel_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_id");
-    if (util__json_read_uint64(json_channel_id, MAX_CHANNEL_COUNT - 1, &channel_id) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_channel_internal__is_process_come_back_from_idle_mode_request_valid cJSON_IsNumber(json_channel_id)");
-        return FALSE;
-    }
-
-    return TRUE;
 }
 
 /**
@@ -1851,8 +1332,7 @@ void client_msg__channel__process_come_back_from_idle_mode_request(cJSON *json_r
     // lock the channels
     clib__write_lock(&g_channels_global_rwlock_guard);
 
-    // check if the client that sent the message is valid: connected and existing
-    // this was checked before but not within write lock like here
+    // recheck the sender under the write lock
     client = &g_clients_array[sender_client_id];
 
     // sender must be idle
@@ -1861,8 +1341,7 @@ void client_msg__channel__process_come_back_from_idle_mode_request(cJSON *json_r
         goto label_client_msg__process_come_back_from_idle_mode_request_end;
     }
 
-    // a channel may have been deleted and the allocation shrunk while the
-    // client was idle or this request waited for the lock. resume in the lobby
+    // resume in the lobby if the saved channel disappeared while waiting
     channel_to_join = _client_msg_channel_internal__is_channel_id_valid(json_channel_id) ? &g_channel_array[json_channel_id->valueint] : &g_channel_array[ROOT_CHANNEL_ID];
 
     // compare the stored password
@@ -1872,8 +1351,7 @@ void client_msg__channel__process_come_back_from_idle_mode_request(cJSON *json_r
     // use root when refused
     if (channel_to_join->is_existing == FALSE || channel__check_channel_access(client, channel_to_join, cJSON_IsString(json_channel_password) ? json_channel_password->valuestring : NULL_POINTER, password_already_proven) == FALSE)
     {
-        /* Older clients send no password on resume. Return to the lobby on
-         * refusal so they can use the normal channel/password UI. */
+        // let older clients enter the password from the lobby after a refused resume
         channel_to_join = &g_channel_array[ROOT_CHANNEL_ID];
     }
 
@@ -1882,10 +1360,10 @@ void client_msg__channel__process_come_back_from_idle_mode_request(cJSON *json_r
     clib__null_memory(client->idle_return_channel_password, sizeof(client->idle_return_channel_password));
     client->is_idle = FALSE;
     client->channel_id = channel_to_join->channel_id;
-    client->has_pending_maintainer_reset_vote = FALSE; // channel changed - a pending reset vote belongs to the old channel
+    // discard votes tied to the previous channel
+    client->has_pending_maintainer_reset_vote = FALSE;
 
-    // keep the webrtc peer's channel in sync, otherwise the audio relay keeps skipping this client on the
-    // channel-mismatch check after it returns from idle
+    // update the audio peer after resuming from idle
     audio_channel__process_client_channel_join(client);
     video_channel__process_client_joined_channel(client);
 
@@ -1912,4 +1390,519 @@ label_client_msg__process_come_back_from_idle_mode_request_end:
 
     // unlock the clients
     clib__unlock(&g_clients_global_rwlock_guard);
+}
+
+/**
+ * @brief checks that a channel identifier is a whole number within the channel limit
+ *
+ * @param cJSON* value -> channel identifier to check
+ *
+ * @return boole -> TRUE if the identifier is valid
+ */
+static boole _client_msg_channel_internal__is_channel_id_valid(cJSON *value)
+{
+    uint64 channel_id = 0;
+
+    return (boole)(g_server_settings.max_channel_count > 0 && util__json_read_uint64(value, g_server_settings.max_channel_count - 1, &channel_id) == TRUE);
+}
+
+/**
+ * @brief validates optional channel settings and preserves omitted capacity fields
+ *
+ * @param cJSON* message -> Channel settings from the request
+ * @param channel_t* channel -> Receives the capacity settings, or NULL to validate only
+ *
+ * @return boole -> TRUE if every supplied option has a valid type and range
+ */
+static boole _client_msg_channel_internal__read_optional_options(cJSON *message, channel_t *channel)
+{
+    cJSON *limit = NULL_POINTER;
+    cJSON *capacity = NULL_POINTER;
+    cJSON *video = NULL_POINTER;
+    cJSON *temporary = NULL_POINTER;
+    uint64 maximum_clients = 0;
+
+    limit = cJSON_GetObjectItemCaseSensitive(message, "is_client_limit_active");
+    capacity = cJSON_GetObjectItemCaseSensitive(message, "max_client_count");
+    video = cJSON_GetObjectItemCaseSensitive(message, "is_video_stream_enabled");
+    temporary = cJSON_GetObjectItemCaseSensitive(message, "is_temp_channel");
+
+    // check the option types
+    if (limit != NULL_POINTER && cJSON_IsBool(limit) == FALSE || video != NULL_POINTER && cJSON_IsBool(video) == FALSE || temporary != NULL_POINTER && cJSON_IsBool(temporary) == FALSE || capacity != NULL_POINTER && util__json_read_uint64(capacity, g_server_settings.max_client_count, &maximum_clients) == FALSE)
+    {
+        return FALSE;
+    }
+
+    // store the client limit
+    if (channel != NULL_POINTER)
+    {
+        if (channel->is_root_channel == TRUE)
+        {
+            channel->is_client_limit_active = FALSE;
+            channel->max_client_count = 0;
+        }
+        else
+        {
+            if (limit != NULL_POINTER)
+            {
+                channel->is_client_limit_active = (boole)cJSON_IsTrue(limit);
+            }
+            if (capacity != NULL_POINTER)
+            {
+                channel->max_client_count = maximum_clients;
+            }
+        }
+    }
+    return TRUE;
+}
+
+/**
+ * @brief checks every changed field before applying a channel edit
+ *
+ * @param client_t* sender -> authenticated sender
+ * @param channel_t* channel -> existing channel
+ * @param cJSON* message -> Validated edit request
+ *
+ * @attention the caller holds the clients lock
+ *
+ * @attention the caller holds the channels lock
+ *
+ * @return boole -> TRUE if the sender may change every supplied field
+ */
+static boole _client_msg_channel_internal__can_edit(client_t *sender, channel_t *channel, cJSON *message)
+{
+    boole changes_password = FALSE;
+    boole changes_powers = FALSE;
+    boole changes_options = FALSE;
+    cJSON *value = NULL_POINTER;
+    channel_t proposed = *channel;
+
+    // check a name change
+    value = cJSON_GetObjectItemCaseSensitive(message, "channel_name");
+    if (clib__strcmp(value->valuestring, channel->name) != 0 && !channel_groups__is_allowed(sender, channel, PERMISSION_EDIT_CHANNEL_NAME))
+    {
+        return FALSE;
+    }
+
+    // check a description change
+    value = cJSON_GetObjectItemCaseSensitive(message, "channel_description");
+    if (clib__strcmp(value->valuestring, channel->description) != 0 && !channel_groups__is_allowed(sender, channel, PERMISSION_EDIT_CHANNEL_DESCRIPTION))
+    {
+        return FALSE;
+    }
+
+    // check a password change
+    value = cJSON_GetObjectItemCaseSensitive(message, "channel_password");
+    changes_password = value != NULL_POINTER && !channel->is_root_channel;
+    if (changes_password && !channel_groups__is_allowed(sender, channel, PERMISSION_EDIT_CHANNEL_PASSWORD))
+    {
+        return FALSE;
+    }
+
+    // check required powers
+    channel__read_required_powers(message, &proposed);
+    changes_powers = !channel__has_same_required_powers(&proposed, channel);
+    if (changes_powers && !channel_groups__is_allowed(sender, channel, PERMISSION_EDIT_CHANNEL_POWERS))
+    {
+        return FALSE;
+    }
+
+    // read the proposed options
+    value = cJSON_GetObjectItemCaseSensitive(message, "is_audio_enabled");
+    proposed.is_audio_enabled = (boole)cJSON_IsTrue(value);
+    value = cJSON_GetObjectItemCaseSensitive(message, "is_video_stream_enabled");
+    if (cJSON_IsBool(value))
+    {
+        proposed.is_video_stream_enabled = (boole)cJSON_IsTrue(value);
+    }
+    if (_client_msg_channel_internal__read_optional_options(message, &proposed) == FALSE)
+    {
+        return FALSE;
+    }
+
+    // check an options change
+    changes_options = proposed.is_audio_enabled != channel->is_audio_enabled || proposed.is_video_stream_enabled != channel->is_video_stream_enabled || proposed.is_client_limit_active != channel->is_client_limit_active || proposed.max_client_count != channel->max_client_count;
+    if (changes_options && !channel_groups__is_allowed(sender, channel, PERMISSION_EDIT_CHANNEL_OPTIONS))
+    {
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/**
+ * @brief checks the request fields and values
+ *
+ * @param cJSON* json_root -> the parsed client request
+ * @param uint64 client_id -> id of the client
+ *
+ * @return boole -> TRUE when the request fields are valid, otherwise FALSE
+ */
+static boole _client_msg_channel_internal__is_json_create_channel_request_valid(cJSON *json_root, uint64 client_id)
+{
+    cJSON *json_parent_channel_id = NULL_POINTER;
+    cJSON *json_channel_name = NULL_POINTER;
+    cJSON *json_channel_description = NULL_POINTER;
+    cJSON *json_channel_password = NULL_POINTER;
+    cJSON *json_is_audio_enabled = NULL_POINTER;
+    cJSON *json_message_object = NULL_POINTER;
+    int64 status = 0;
+
+    // existence of "message" already checked before
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    if (channel__read_required_powers(json_message_object, NULL_POINTER) == FALSE || _client_msg_channel_internal__read_optional_options(json_message_object, NULL_POINTER) == FALSE)
+    {
+        return FALSE;
+    }
+
+    // json_message_object exists, continue validating received json
+    json_parent_channel_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "parent_channel_id");
+    if (_client_msg_channel_internal__is_channel_id_valid(json_parent_channel_id) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsNumber(json_parent_channel_id) \n");
+        return FALSE;
+    }
+
+    // check the name field
+    json_channel_name = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_name");
+    if (cJSON_IsString(json_channel_name) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(channel_name) \n");
+        return FALSE;
+    }
+
+    // refuse a null name
+    if (json_channel_name->valuestring == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " channel_name->valuestring == NULL \n");
+        return FALSE;
+    }
+
+    // refuse an empty name
+    if (clib__utf8_string_length(json_channel_name->valuestring) == 0)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " clib__utf8_string_length(channel_name->valuestring) \n");
+        return FALSE;
+    }
+
+    // check the description field
+    json_channel_description = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_description");
+    if (cJSON_IsString(json_channel_description) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(channel_description) \n");
+        return FALSE;
+    }
+
+    // refuse a null description
+    if (json_channel_description->valuestring == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " channel_description->valuestring == NULL \n");
+        return FALSE;
+    }
+
+    // check the password field
+    json_channel_password = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_password");
+    if (cJSON_IsString(json_channel_password) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(json_channel_password) \n");
+        return FALSE;
+    }
+
+    // refuse a null password
+    if (json_channel_password->valuestring == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_channel_password->valuestring == NULL \n");
+        return FALSE;
+    }
+
+    // check the audio flag
+    json_is_audio_enabled = cJSON_GetObjectItemCaseSensitive(json_message_object, "is_audio_enabled");
+    if (cJSON_IsBool(json_is_audio_enabled) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsBool(json_is_audio_enabled) \n");
+        return FALSE;
+    }
+
+    // check the name length
+    status = clib__utf8_string_length_check_max_length(json_channel_name->valuestring, 50);
+
+    if (status == -1)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "clib__utf8_string_length_check_max_length(json_channel_name->valuestring, 50); \n");
+        return FALSE;
+    }
+
+    // check the description length
+    status = clib__utf8_string_length_check_max_length(json_channel_description->valuestring, CHANNEL_DESCRIPTION_MAX_LENGTH - 1);
+
+    if (status == -1)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "clib__utf8_string_length_check_max_length(json_channel_description->valuestring, CHANNEL_DESCRIPTION_MAX_LENGTH - 1); \n");
+        return FALSE;
+    }
+
+    // check the password length
+    status = clib__utf8_string_length_check_max_length(json_channel_password->valuestring, 30);
+
+    if (status == -1)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "clib__utf8_string_length_check_max_length(json_channel_password->valuestring, 30); \n");
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/**
+ * @brief checks the request fields and values
+ *
+ * @param cJSON* json_root -> the parsed client request
+ * @param uint64 client_id -> id of the client
+ *
+ * @return boole -> TRUE when the request fields are valid, otherwise FALSE
+ */
+static boole _client_msg_channel_internal__is_json_edit_channel_request_valid(cJSON *json_root, uint64 client_id)
+{
+    cJSON *json_channel_id = NULL_POINTER;
+    cJSON *json_channel_name = NULL_POINTER;
+    cJSON *json_channel_description = NULL_POINTER;
+    cJSON *json_channel_password = NULL_POINTER;
+    cJSON *json_message_object = NULL_POINTER;
+    cJSON *json_is_audio_enabled = NULL_POINTER;
+    cJSON *json_type = NULL_POINTER;
+    int64 status = 0;
+
+    // existence of "message" already checked before
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    if (channel__read_required_powers(json_message_object, NULL_POINTER) == FALSE || _client_msg_channel_internal__read_optional_options(json_message_object, NULL_POINTER) == FALSE)
+    {
+        return FALSE;
+    }
+
+    // check the temporary flag
+    json_type = cJSON_GetObjectItemCaseSensitive(json_message_object, "is_temp_channel");
+    if (json_type != NULL_POINTER && !cJSON_IsBool(json_type))
+    {
+        return FALSE;
+    }
+
+    // json_message_object exists, continue validating received json
+    json_channel_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_id");
+    if (_client_msg_channel_internal__is_channel_id_valid(json_channel_id) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsNumber(channel_id) \n");
+        return FALSE;
+    }
+
+    // allow edits to the root channel while keeping deletion disabled
+    if (!(json_channel_id->valuedouble >= 0 && json_channel_id->valuedouble < g_server_settings.max_channel_count) || json_channel_id->valuedouble != json_channel_id->valueint)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_channel_id->valueint < 0 || (json_channel_id->valueint >= (g_server_settings.max_channel_count - 1)) \n");
+        return FALSE;
+    }
+
+    // check the name field
+    json_channel_name = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_name");
+    if (cJSON_IsString(json_channel_name) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(channel_name) \n");
+        return FALSE;
+    }
+
+    // refuse a null name
+    if (json_channel_name->valuestring == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " channel_name->valuestring == NULL \n");
+        return FALSE;
+    }
+
+    // refuse an empty name
+    if (clib__utf8_string_length(json_channel_name->valuestring) == 0)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " clib__utf8_string_length(channel_name->valuestring) \n");
+        return FALSE;
+    }
+
+    // check the description field
+    json_channel_description = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_description");
+    if (cJSON_IsString(json_channel_description) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(channel_description) \n");
+        return FALSE;
+    }
+
+    // refuse a null description
+    if (json_channel_description->valuestring == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " channel_description->valuestring == NULL \n");
+        return FALSE;
+    }
+
+    // check the optional password
+    json_channel_password = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_password");
+    if (json_channel_password != NULL_POINTER && cJSON_IsString(json_channel_password) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(json_channel_password) \n");
+        return FALSE;
+    }
+
+    // refuse a null password
+    if (json_channel_password != NULL_POINTER && json_channel_password->valuestring == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_channel_password->valuestring == NULL \n");
+        return FALSE;
+    }
+
+    // check the audio flag
+    json_is_audio_enabled = cJSON_GetObjectItemCaseSensitive(json_message_object, "is_audio_enabled");
+    if (cJSON_IsBool(json_is_audio_enabled) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsBool(json_is_audio_enabled) \n");
+        return FALSE;
+    }
+
+    // check the name length
+    status = clib__utf8_string_length_check_max_length(json_channel_name->valuestring, 50);
+
+    if (status == -1)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "clib__utf8_string_length_check_max_length(json_channel_name->valuestring, 50); \n");
+        return FALSE;
+    }
+
+    // check the description length
+    status = clib__utf8_string_length_check_max_length(json_channel_description->valuestring, CHANNEL_DESCRIPTION_MAX_LENGTH - 1);
+
+    if (status == -1)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "clib__utf8_string_length_check_max_length(json_channel_description->valuestring, CHANNEL_DESCRIPTION_MAX_LENGTH - 1); \n");
+        return FALSE;
+    }
+
+    // check the password length
+    if (json_channel_password != NULL_POINTER)
+    {
+        status = clib__utf8_string_length_check_max_length(json_channel_password->valuestring, 30);
+        if (status == -1)
+        {
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
+/**
+ * @brief checks the request fields and values
+ *
+ * @param cJSON* json_root -> the parsed client request
+ * @param uint64 client_id -> id of the client
+ *
+ * @return boole -> TRUE when the request fields are valid, otherwise FALSE
+ */
+static boole _client_msg_channel_internal__is_json_join_channel_request_format_valid(cJSON *json_root, uint64 client_id)
+{
+    cJSON *json_channel_id = NULL_POINTER;
+    cJSON *json_channel_password = NULL_POINTER;
+    cJSON *json_message_object = NULL_POINTER;
+
+    // existence of "message" has already been checked at this point
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+
+    // json_message_object exists, continue validating received json
+    json_channel_password = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_password");
+    if (cJSON_IsString(json_channel_password) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(json_channel_password) \n");
+        return FALSE;
+    }
+
+    // refuse a null password
+    if (json_channel_password->valuestring == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_channel_password->valuestring == NULL \n");
+        return FALSE;
+    }
+
+    // check the channel id
+    json_channel_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_id");
+    if (_client_msg_channel_internal__is_channel_id_valid(json_channel_id) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsNumber(json_channel_id) \n");
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/**
+ * @brief checks the request fields and values
+ *
+ * @param cJSON* json_root -> the parsed client request
+ * @param uint64 client_id -> id of the client
+ *
+ * @return boole -> TRUE when the request fields are valid, otherwise FALSE
+ */
+static boole _client_msg_channel_internal__is_json_delete_request_format_valid(cJSON *json_root, uint64 client_id)
+{
+    cJSON *json_channel_id = NULL_POINTER;
+    cJSON *json_message_object = NULL_POINTER;
+
+    // existence of "message" has already been checked at this point
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+
+    // json_message_object exists, continue validating received json
+    json_channel_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_id");
+    if (_client_msg_channel_internal__is_channel_id_valid(json_channel_id) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsNumber(json_channel_id) \n");
+        return FALSE;
+    }
+
+    // refuse the root channel
+    if (json_channel_id->valueint == 0)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " root channel cannot be deleted \n");
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/**
+ * @brief accepts an idle request without additional fields
+ *
+ * @param cJSON* json_root -> the parsed client request
+ *
+ * @return boole -> always TRUE
+ */
+static boole _client_msg_channel_internal__is_go_to_idle_mode_request_valid(cJSON *json_root)
+{
+    return TRUE;
+}
+
+/**
+ * @brief checks the remembered channel ID before resolving missing destinations under the channel lock
+ *
+ * @param cJSON* json_root -> the parsed client request
+ *
+ * @return boole -> TRUE when the request is valid, FALSE otherwise
+ */
+static boole _client_msg_channel_internal__is_process_come_back_from_idle_mode_request_valid(cJSON *json_root)
+{
+    cJSON *json_message_object = NULL_POINTER;
+    cJSON *json_channel_id = NULL_POINTER;
+    uint64 channel_id = 0;
+
+    // read the message field
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+
+    // check the channel id
+    json_channel_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_id");
+    if (util__json_read_uint64(json_channel_id, MAX_CHANNEL_COUNT - 1, &channel_id) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_channel_internal__is_process_come_back_from_idle_mode_request_valid cJSON_IsNumber(json_channel_id)");
+        return FALSE;
+    }
+
+    return TRUE;
 }

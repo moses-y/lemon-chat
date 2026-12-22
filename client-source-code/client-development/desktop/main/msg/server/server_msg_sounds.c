@@ -1,7 +1,8 @@
+// this file selects notification sounds before channel and group membership changes
+
 #include "session/session_internal.h"
 #include "msg/server/server_msg.h"
 
-// read the old channel/group state before the normal handlers update it
 /**
  * @brief plays the notification for an accepted server event
  *
@@ -12,14 +13,23 @@
  */
 void server_msg__sounds__receive(desktop_session_t *session, const cJSON *message)
 {
-    const char *type = server_msg__read_string(message, "type");
-    const char *reason = server_msg__read_string(message, "reason");
-    int64 id = server_msg__read_number(message, "client_id");
-    int64 channel = server_msg__read_number(message, "channel_id");
-    int64 slot = desktop_session__client(session, id);
-    int64 group = server_msg__read_number(message, "group_id");
-    desktop_client_t *client = slot >= 0 ? &session->model.clients[slot] : NULL;
+    const char *type = NULL_POINTER;
+    const char *reason = NULL_POINTER;
+    int64 id = 0;
+    int64 channel = 0;
+    int64 slot = 0;
+    int64 group = 0;
+    desktop_client_t *client = NULL_POINTER;
     desktop_sound_t sound = DESKTOP_SOUND_COUNT;
+
+    // read the event before membership changes
+    type = server_msg__read_string(message, "type");
+    reason = server_msg__read_string(message, "reason");
+    id = server_msg__read_number(message, "client_id");
+    channel = server_msg__read_number(message, "channel_id");
+    slot = desktop_session__client(session, id);
+    group = server_msg__read_number(message, "group_id");
+    client = slot >= 0 ? &session->model.clients[slot] : NULL_POINTER;
 
     // skip when not connected
     if (!session->model.connected)
@@ -103,6 +113,8 @@ void server_msg__sounds__receive(desktop_session_t *session, const cJSON *messag
     // play the sound
     if (sound != DESKTOP_SOUND_COUNT)
     {
+        DBG_DESKTOP_LOG("Requested a notification sound");
+
         desktop_voice__sound(session->voice, sound);
     }
 }

@@ -1,4 +1,5 @@
-// small TCP WebSocket echo probe for development endpoints
+// this file tests a development WebSocket endpoint with an echo request
+
 #include "clib.h"
 #include "platform/system.h"
 #include <stdio.h>
@@ -16,7 +17,7 @@ int main(int argc, char **argv)
 {
     static const char probe[] = "{\"message\":{\"type\":\"desktop_transport_probe\"}}";
     desktop_transport_t *transport = NULL_POINTER;
-    boole sent = 0;
+    boole sent = FALSE;
     int result = 0;
     int64 attempt = 0;
     desktop_transport_status_t status = { 0 };
@@ -37,7 +38,7 @@ int main(int argc, char **argv)
     }
 
     // wait for the echo
-    sent = 0;
+    sent = FALSE;
     result = 1;
     for (attempt = 0; attempt < 500; attempt++)
     {

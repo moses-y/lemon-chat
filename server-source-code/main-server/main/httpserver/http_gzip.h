@@ -1,3 +1,5 @@
+// this file declares HTTP encoding selection and gzip compression
+
 #ifndef HTTP_GZIP_H
 #define HTTP_GZIP_H
 
@@ -14,6 +16,6 @@ typedef enum http_encoding
 
 http_encoding_t http_gzip__choose_encoding(const char *request, boole *identity_allowed);
 
-ubyte *http_gzip__compress(const void *data, uint64 size, uint64 *compressed_size);
+uint8 *http_gzip__compress(const void *data, uint64 size, uint64 *compressed_size);
 
 #endif

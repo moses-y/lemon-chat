@@ -72,7 +72,7 @@ public final class TreeHostProbe
     {
         try (ChatSession session = new ChatSession(Runnable::run))
         {
-            JSONObject catalog = new JSONObject().put("groups", new JSONArray().put(serverGroup(2, "Members"))).put("channel_groups", new JSONArray().put(new JSONObject().put("group_id", 1).put("name", "Channel Admin").put("icon_id", -2)));
+            JSONObject catalog = new JSONObject().put("access", new JSONObject()).put("groups", new JSONArray().put(serverGroup(2, "Members"))).put("channel_groups", new JSONArray().put(new JSONObject().put("group_id", 1).put("name", "Channel Admin").put("icon_id", -2)));
             dispatch(session, "group_list", catalog);
             check(session.state().groups.size() == 2, "server and channel group catalogs are retained");
             JSONObject person = new JSONObject().put("client_id", 7).put("channel_id", 0).put("username", "Maya").put("public_key", "test-public-key").put("audio_state", 2).put("group_ids", new JSONArray().put(2)).put("channel_group_id", 1);
@@ -125,7 +125,7 @@ public final class TreeHostProbe
             rejected = false;
             try
             {
-                dispatch(session, "group_list", new JSONObject().put("groups", new JSONArray().put(serverGroup(2, "A")).put(serverGroup(2, "B"))));
+                dispatch(session, "group_list", new JSONObject().put("access", new JSONObject()).put("groups", new JSONArray().put(serverGroup(2, "A")).put(serverGroup(2, "B"))));
             }
             catch (Exception expected)
             {
@@ -139,8 +139,7 @@ public final class TreeHostProbe
     {
         Method dispatch = ChatSession.class.getDeclaredMethod("dispatch", String.class, JSONObject.class);
         dispatch.setAccessible(true);
-        FutureTask<Void> action = new FutureTask<>(() ->
-        {
+        FutureTask<Void> action = new FutureTask<>(() -> {
             dispatch.invoke(session, type, value.put("type", type));
             return null;
         });
@@ -163,12 +162,19 @@ public final class TreeHostProbe
             dispatch(session, "icon_delete", new JSONObject().put("icon_id", 4));
             check(session.state().icons.isEmpty() && session.state().channels.get(0).iconId == -1, "deleted icons leave no channel assignment or payload");
             dispatch(session, "icon_add", new JSONObject().put("icon_id", 4).put("base64_icon", "https://example.invalid/icon.png"));
-            dispatch(session, "icon_add", new JSONObject().put("icon_id", 5).put("base64_icon", "data:image/png;base64," + "A".repeat(40960)));
+            dispatch(session, "icon_add",
+                     new JSONObject()
+                         .put("icon_id", 5)
+                         .put("base64_icon", "data:image/png;base64,"
+                                                 + "A".repeat(40960)));
             check(session.state().icons.isEmpty(), "remote URL and oversized icon payloads are not retained");
             JSONArray many = new JSONArray();
             for (int index = 0; index < 60; index++)
             {
-                many.put(new JSONObject().put("icon_id", index).put("base64_icon", "data:image/png;base64," + "A".repeat(40000)));
+                many.put(new JSONObject()
+                             .put("icon_id", index)
+                             .put("base64_icon", "data:image/png;base64,"
+                                                     + "A".repeat(40000)));
             }
             dispatch(session, "icon_list", new JSONObject().put("icons", many));
             int total = session.state().icons.stream().mapToInt(icon -> icon.data.length()).sum();

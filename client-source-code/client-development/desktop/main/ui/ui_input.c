@@ -1,4 +1,5 @@
-// application input behavior extends the public widget API without changing Meek UI
+// this file limits editable text and handles the chat composer
+
 #include "ui/ui_headers.h"
 #include "widget_registry.h"
 #include "ui/ui_input.h"
@@ -8,13 +9,22 @@
 #include "settings/settings.h"
 #include "platform/memory.h"
 
-static widget_vtable_t g_original_input;
-static widget_vtable_t g_desktop_input;
-static void (*g_submit)(void);
-// declarations
+// local structs
+typedef struct desktop_input_limit_t
+{
+    const char *id;
+    int64 bytes;
+} desktop_input_limit_t;
+
+// static function declarations
 static void _ui_input_internal__layout(gui_node_t *node, float x, float y, float width, float height, float scale);
 static void _ui_input_internal__key(gui_node_t *node, int64 key, boole down);
 static void _ui_input_internal__destroy(gui_node_t *node);
+
+// file globals
+static widget_vtable_t g_original_input;
+static widget_vtable_t g_desktop_input;
+static void (*g_submit)(void);
 
 /**
  * @brief bounds editable text to the receiving application buffers after loading or reloading the scene
@@ -23,11 +33,7 @@ static void _ui_input_internal__destroy(gui_node_t *node);
  */
 boole desktop_ui_input__limits(void)
 {
-    static const struct
-    {
-        const char *id;
-        int64 bytes;
-    } limits[] = { { "message-input", DESKTOP_CHAT_CAPACITY - 1 }, { "chat-color-hex", 7 }, { "message-edit-text", DESKTOP_CHAT_CAPACITY - 1 }, { "attachment-filename", 255 }, { "chat-theme", DESKTOP_THEME_NAME_CAPACITY - 1 }, { "chat-image-width", 4 }, { "chat-image-height", 4 }, { "server-address", 253 }, { "server-port", 5 }, { "username", sizeof(((desktop_connection_t *)0)->username) - 1 }, { "identity-string", sizeof(((desktop_connection_t *)0)->identity) - 1 }, { "bookmark-name", sizeof(((desktop_bookmark_t *)0)->name) - 1 }, { "bookmark-address", sizeof(((desktop_bookmark_t *)0)->address) - 1 }, { "channel-password", sizeof(((desktop_channel_request_t *)0)->password) - 1 }, { "action-value", sizeof(((desktop_action_t *)0)->text) - 1 }, { "channel-edit-name", sizeof(((desktop_channel_t *)0)->name) - 1 }, { "channel-edit-description", sizeof(((desktop_channel_t *)0)->description) - 1 }, { "channel-edit-password", sizeof(((desktop_channel_request_t *)0)->password) - 1 }, { "channel-edit-capacity", 10 }, { "channel-talk-power", 4 }, { "channel-message-power", 4 }, { "channel-picture-power", 4 }, { "channel-stream-power", 4 }, { "game-executable", DESKTOP_GAME_NAME_CAPACITY - 1 } };
+    static const desktop_input_limit_t limits[] = { { "message-input", DESKTOP_CHAT_CAPACITY - 1 }, { "chat-color-hex", 7 }, { "message-edit-text", DESKTOP_CHAT_CAPACITY - 1 }, { "attachment-filename", 255 }, { "chat-theme", DESKTOP_THEME_NAME_CAPACITY - 1 }, { "chat-image-width", 4 }, { "chat-image-height", 4 }, { "server-address", 253 }, { "server-port", 5 }, { "username", sizeof(((desktop_connection_t *)0)->username) - 1 }, { "identity-string", sizeof(((desktop_connection_t *)0)->identity) - 1 }, { "bookmark-name", sizeof(((desktop_bookmark_t *)0)->name) - 1 }, { "bookmark-address", sizeof(((desktop_bookmark_t *)0)->address) - 1 }, { "channel-password", sizeof(((desktop_channel_request_t *)0)->password) - 1 }, { "action-value", sizeof(((desktop_action_t *)0)->text) - 1 }, { "channel-edit-name", sizeof(((desktop_channel_t *)0)->name) - 1 }, { "channel-edit-description", sizeof(((desktop_channel_t *)0)->description) - 1 }, { "channel-edit-password", sizeof(((desktop_channel_request_t *)0)->password) - 1 }, { "channel-edit-capacity", 10 }, { "channel-talk-power", 4 }, { "channel-message-power", 4 }, { "channel-picture-power", 4 }, { "channel-stream-power", 4 }, { "game-executable", DESKTOP_GAME_NAME_CAPACITY - 1 } };
     gui_node_t *node = NULL_POINTER;
     int64 index = 0;
     boole complete = TRUE;
@@ -44,6 +50,38 @@ boole desktop_ui_input__limits(void)
 
     // update the connection fields
     return desktop_ui_connection__refresh() && complete;
+}
+
+/**
+ * @brief installs the application's composer behavior after platform initialization, on the GUI thread
+ *
+ * @param void (*submit)(void) -> callback retained until GUI shutdown
+ *
+ * @return void
+ */
+void desktop_ui_input__register(void (*submit)(void))
+{
+    const widget_vtable_t *original = NULL_POINTER;
+
+    original = widget_registry__get(GUI_NODE_TYPE__INPUT);
+
+    // check the original widget
+    if (!original || !original->layout || original == &g_desktop_input)
+    {
+        return;
+    }
+
+    // store the callback
+    g_submit = submit;
+
+    // replace the input functions
+    g_original_input = *original;
+    g_desktop_input = *original;
+    g_desktop_input.layout = _ui_input_internal__layout;
+    g_desktop_input.on_key = _ui_input_internal__key;
+    g_desktop_input.on_destroy = _ui_input_internal__destroy;
+    widget_registry__register(GUI_NODE_TYPE__INPUT, &g_desktop_input);
+    DBG_DESKTOP_LOG("Composer input handlers registered.");
 }
 
 /**
@@ -123,33 +161,4 @@ static void _ui_input_internal__destroy(gui_node_t *node)
     {
         g_original_input.on_destroy(node);
     }
-}
-
-/**
- * @brief installs the application's composer behavior after platform initialization, on the GUI thread
- *
- * @param void (*submit)(void) -> callback retained until GUI shutdown
- *
- * @return void
- */
-void desktop_ui_input__register(void (*submit)(void))
-{
-    const widget_vtable_t *original = widget_registry__get(GUI_NODE_TYPE__INPUT);
-
-    // check the original widget
-    if (!original || !original->layout || original == &g_desktop_input)
-    {
-        return;
-    }
-
-    // store the callback
-    g_submit = submit;
-
-    // replace the input functions
-    g_original_input = *original;
-    g_desktop_input = *original;
-    g_desktop_input.layout = _ui_input_internal__layout;
-    g_desktop_input.on_key = _ui_input_internal__key;
-    g_desktop_input.on_destroy = _ui_input_internal__destroy;
-    widget_registry__register(GUI_NODE_TYPE__INPUT, &g_desktop_input);
 }

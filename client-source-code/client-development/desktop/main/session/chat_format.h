@@ -1,3 +1,5 @@
+// this file validates and stores chat display preferences
+
 #ifndef LEMON_DESKTOP_CHAT_FORMAT_H
 #define LEMON_DESKTOP_CHAT_FORMAT_H
 

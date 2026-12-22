@@ -1,3 +1,5 @@
+// this file provides access to the desktop settings file
+
 #ifndef LEMON_DESKTOP_SETTINGS_FILE_H
 #define LEMON_DESKTOP_SETTINGS_FILE_H
 

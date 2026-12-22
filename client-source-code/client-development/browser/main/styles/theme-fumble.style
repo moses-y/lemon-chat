@@ -1,0 +1,1580 @@
+/* Mumble 1.5.939 layout and Lite palette. See assets/fumble/NOTICE.txt. */
+:root:has(#style-theme-fumble:not([media])) body
+{
+    --desktop-controls: 1;
+    --panel-layout: chat-sidebar;
+    --desktop-icon-panel-layout: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='2' y='3' width='20' height='18' rx='2' fill='%23439fdd'/%3E%3Cpath fill='%23fff' d='M4 7h5v12H4zm7 0h9v7h-9zm0 9h9v3h-9z'/%3E%3C/svg%3E");
+    --desktop-bar-height: 62px;
+    --client-menu-layout: desktop;
+    --chat-panel-width: clamp(300px, 27vw, 430px);
+    --chat-panel-visible-width: min(var(--chat-panel-width), max(160px, 100% - 240px));
+    --desktop-icon-audio-input-microphone-muted: var(--fumble-audio-input-microphone-muted);
+    --desktop-icon-audio-input-microphone: var(--fumble-audio-input-microphone);
+    --desktop-icon-media-record: var(--fumble-media-record);
+    --desktop-icon-authenticated: var(--fumble-authenticated);
+    --desktop-icon-applications-internet: var(--fumble-applications-internet);
+    --desktop-icon-comment-seen: var(--fumble-comment-seen);
+    --desktop-icon-comment: var(--fumble-comment);
+    --desktop-icon-arrow-down-disabled: var(--fumble-arrow-down-disabled);
+    --desktop-icon-arrow-down: var(--fumble-arrow-down);
+    --desktop-icon-branch-closed: var(--fumble-branch-closed);
+    --desktop-icon-branch-open: var(--fumble-branch-open);
+    --desktop-icon-checkbox-check-disabled: var(--fumble-checkbox-check-disabled);
+    --desktop-icon-checkbox-check-lite: var(--fumble-checkbox-check-lite);
+    --desktop-icon-radio-check-disabled: var(--fumble-radio-check-disabled);
+    --desktop-icon-radio-check-lite: var(--fumble-radio-check-lite);
+    --desktop-icon-deafened-self: var(--fumble-deafened-self);
+    --desktop-icon-config-basic: var(--fumble-config-basic);
+    --desktop-icon-filter-off: var(--fumble-filter-off);
+    --desktop-icon-filter-on: var(--fumble-filter-on);
+    --desktop-icon-filter: var(--fumble-filter);
+    --desktop-icon-channel: var(--fumble-channel);
+    --desktop-icon-Information-icon: var(--fumble-Information-icon);
+    --desktop-icon-local-volume: var(--fumble-local-volume);
+    --desktop-icon-lock-locked: var(--fumble-lock-locked);
+    --desktop-icon-magnifier: var(--fumble-magnifier);
+    --desktop-icon-muted-local: var(--fumble-muted-local);
+    --desktop-icon-muted-self: var(--fumble-muted-self);
+    --desktop-icon-self-comment: var(--fumble-self-comment);
+    --desktop-icon-self-undeafened: var(--fumble-self-undeafened);
+    --desktop-icon-talking-off: var(--fumble-talking-off);
+    --desktop-icon-talking-on: var(--fumble-talking-on);
+    --context-menu-text-padding: 28px;
+    --context-menu-icon-left: 5px;
+    --chat-font: "Segoe UI", Tahoma, sans-serif;
+    --chat-font-size: 10pt;
+    --chat-text-color: #000000;
+    --chat-meta-color: #808080;
+    --chat-time-prefix: "[";
+    --chat-time-suffix: "]";
+    --menu-icon-info: var(--fumble-Information-icon);
+    --menu-icon-server-info: var(--fumble-Information-icon);
+    --menu-icon-mute: var(--fumble-muted-local);
+    --menu-icon-volume: var(--fumble-local-volume);
+    --set-font: "Segoe UI", Tahoma, sans-serif;
+    --set-panel: #f2f2f2;
+    --set-panel-2: #f2f2f2;
+    --set-text: #000000;
+    --set-muted: #606060;
+    --set-line: #c0c0c0;
+    --set-line-soft: #dedede;
+    --set-border: #d2d2d2;
+    --set-accent: #298ce1;
+    --set-accent-soft: #dcedf5;
+    --set-accent-text: #ffffff;
+    --set-field: #ffffff;
+    --set-input: #ffffff;
+    --set-field-text: #000000;
+    --set-field-border: 1px solid #c4c4c4;
+    --set-row-hover: #e5f3ff;
+    --set-selected: #dcedf5;
+    --set-selected-text: #000000;
+    --set-chip: #ffffff;
+    --set-radius: 2px;
+    --set-danger: #b00000;
+    --set-danger-soft: #fbe5e5;
+    --set-danger-strong: #b00000;
+    --set-button-bg: #ffffff;
+    --set-button-text: #000000;
+    --set-button-border: 1px solid #c4c4c4;
+    --set-button-border-active: 1px solid #298ce1;
+    --set-button-hover-bg: #f8f8f8;
+    --set-button-hover-text: #000000;
+    --set-button-hover-border: 1px solid #298ce1;
+    --set-button-hover-filter: none;
+    --reaction-background: #f2f2f2;
+    --reaction-panel: #f2f2f2;
+    --reaction-selected: #dcedf5;
+    --reaction-border: #c4c4c4;
+    --reaction-text: #000000;
+    --reaction-radius: 2px;
+    --reaction-shadow: none;
+    --reaction-font: "Segoe UI", Tahoma, sans-serif;
+    color-scheme: light;
+    background: #f2f2f2;
+    color: #000000;
+    font: 10pt/1.4 "Segoe UI", Tahoma, sans-serif;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(button, input, select, textarea, p, label, summary)
+{
+    font-family: "Segoe UI", Tahoma, sans-serif;
+    letter-spacing: normal;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #body-container
+{
+    min-width: 0;
+    background: #f2f2f2;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #desktop-menu-bar
+{
+    position: absolute;
+    inset: 0 0 auto;
+    height: var(--desktop-bar-height);
+    background: #f2f2f2;
+    z-index: 5;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #desktop-menu-bar nav
+{
+    display: flex;
+    align-items: stretch;
+    height: 25px;
+    padding: 0;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #desktop-menu-bar summary
+{
+    display: block;
+    padding: 3px 11px;
+    height: 25px;
+    box-sizing: border-box;
+    font-size: 10pt;
+    cursor: default;
+    list-style: none;
+    border: 1px solid transparent;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #desktop-menu-bar summary::-webkit-details-marker
+{
+    display: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .desktop-menu
+{
+    position: absolute;
+    top: 25px;
+    left: 0;
+    min-width: 190px;
+    padding: 3px;
+    border: 1px solid #d2d2d2;
+    background: #f6f6f6;
+    box-shadow: 2px 3px 4px #0003;
+    z-index: 100001;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .desktop-menu button
+{
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    height: 28px;
+    padding: 5px 16px 5px 25px;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    background-color: transparent;
+    background-repeat: no-repeat;
+    background-position: 4px center;
+    background-size: 16px;
+    color: #111;
+    font-size: 10pt;
+    text-align: left;
+    white-space: nowrap;
+    cursor: default;
+    box-shadow: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .desktop-menu button:hover:not(:disabled)
+{
+    background-color: #dcedf5;
+    border-color: #97b5c6;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .desktop-menu button:disabled
+{
+    color: #bbb;
+    background-color: transparent;
+    border-color: transparent;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #desktop-toolbar
+{
+    display: flex;
+    align-items: center;
+    height: 36px;
+    padding: 0 2px;
+    border-bottom: 1px solid #d3d3d3;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #desktop-toolbar button
+{
+    box-sizing: border-box;
+    flex: 0 0 32px;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    background-color: transparent;
+    background-position: center;
+    background-size: 24px 24px;
+    background-repeat: no-repeat;
+    cursor: default;
+    box-shadow: none;
+    transition: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #desktop-toolbar button:disabled
+{
+    opacity: 0.5;
+    filter: grayscale(1);
+}
+
+:root:has(#style-theme-fumble:not([media])) body #desktop-toolbar [data-control-target="layout-edit-button"][aria-pressed="true"]
+{
+    background-color: #dcedf5;
+    border-color: #97b5c6;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #desktop-toolbar [aria-label="Channel Filter"][aria-pressed="true"]
+{
+    background-image: var(--fumble-filter-on) !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #desktop-toolbar [aria-label="Toggle playback audio"][aria-pressed="true"]
+{
+    background-image: var(--fumble-deafened-self) !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #desktop-toolbar .desktop-toolbar-separator
+{
+    width: 1px;
+    height: 24px;
+    margin: 0 5px;
+    background: #d5d5d5;
+}
+
+:root:has(#style-theme-fumble:not([media])) body:has(#toggle-microphone:not(:checked)) .desktop-microphone
+{
+    background-image: var(--fumble-audio-input-microphone-muted) !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #communication-system-head-menu
+{
+    position: static;
+    height: 0 !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    border: 0;
+    background: transparent;
+    overflow: visible;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(#communication-system-head-menu > input, .head-menu-dropdown-button, #toggle-microphone-label, #microphone-push-to-talk-button-touch-device, #show-hide-log-button, #drag-resize-channels, #drag-resize-chat)
+{
+    display: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #communication-system-container
+{
+    position: absolute !important;
+    inset: var(--desktop-bar-height) 0 0 !important;
+    width: auto !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #f2f2f2;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #space-devider1
+{
+    position: absolute !important;
+    inset: 0 2px 2px calc(var(--chat-panel-visible-width) + 10px) !important;
+    width: auto !important;
+    height: auto !important;
+    min-width: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 1px solid #d2d2d2 !important;
+    border-radius: 2px;
+    box-shadow: none;
+    background: #fff;
+    display: flex;
+    flex-direction: column;
+}
+
+/* Position these panels against the full container instead of the saved grid cells. */
+:root:has(#style-theme-fumble:not([media])) body :is(#space-devider1, #space-devider2, #space-devider4)
+{
+    grid-area: auto !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(#channel-list-container, #idle-clients-container)
+{
+    box-sizing: border-box;
+    width: 100%;
+    background: #fff;
+    border: 0 !important;
+    border-radius: 0;
+    padding: 0 2px !important;
+    margin: 0 !important;
+    color: #111;
+    box-shadow: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #channel-list-container
+{
+    flex: 0 1 auto;
+    min-height: 0;
+    height: auto !important;
+    overflow: auto;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #chat-panel-divider
+{
+    position: absolute;
+    top: 0;
+    bottom: 2px;
+    left: calc(var(--chat-panel-visible-width) + 3px);
+    width: 7px;
+    cursor: col-resize;
+    touch-action: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #chat-panel-divider:focus-visible
+{
+    outline: 1px solid #298ce1;
+    outline-offset: -2px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body:has(#space-devider2[style*="display: none"]) #chat-panel-divider
+{
+    display: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #idle-clients-container
+{
+    flex: 0 1 auto;
+    min-height: 0;
+    height: auto !important;
+    max-height: 25%;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(#space-devider-42, #space-devider3)
+{
+    display: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #space-devider2
+{
+    position: absolute !important;
+    inset: 0 auto 38px 2px !important;
+    width: var(--chat-panel-visible-width) !important;
+    height: auto !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 1px solid #d2d2d2 !important;
+    border-radius: 2px;
+    box-sizing: border-box;
+    background: #fff;
+    box-shadow: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #chat-window-container
+{
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    padding: 0;
+    background: #fff;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #chat-context-container
+{
+    flex: 1;
+    min-height: 0;
+    padding: 2px 4px;
+    height: auto !important;
+    width: auto !important;
+    background: #fff;
+    border: 0;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(#current-channel-description, #chat-context-selectors-container)
+{
+    display: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #chat-context-select-container
+{
+    display: flex;
+    flex: 0 0 auto;
+    padding: 2px;
+    background: #f2f2f2;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #chat-context-select
+{
+    flex: 1;
+    max-width: none;
+    height: 26px;
+    padding: 2px 24px 2px 6px;
+    appearance: none;
+    background: white var(--fumble-arrow-down) no-repeat right 5px center / 12px;
+    color: #111;
+    font-size: 10pt;
+    cursor: default;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #chat-context-select-close
+{
+    width: 26px;
+    height: 26px;
+    border: 1px solid #c4c4c4;
+    border-radius: 2px;
+    background: white;
+    color: #111;
+    font-size: 16px;
+    cursor: default;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #space-devider4
+{
+    position: absolute !important;
+    inset: auto auto 2px 2px !important;
+    width: var(--chat-panel-visible-width) !important;
+    height: 32px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: #fff;
+    box-shadow: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #space-devider4 > :is(div:first-child, #space-device4-1)
+{
+    display: none !important;
+}
+
+/* Keep attachment actions beside the input. */
+:root:has(#style-theme-fumble:not([media])) body #space-devider4 > .chat-controls-container
+{
+    position: absolute;
+    inset: auto 2px 2px auto;
+    display: flex;
+    align-items: center;
+    width: auto;
+    height: 28px;
+    gap: 1px;
+    margin: 0;
+    padding: 0;
+    z-index: 1;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-controls-container > :is(#play-pause-song-container, #upload-video-stream-container, #chat-input-container-send-chat-input)
+{
+    display: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #space-devider4 #chat-input-container-text-input
+{
+    padding-right: 62px !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-controls-container :is(#custom-file-upload-button-file, #custom-file-upload-button-image)
+{
+    display: block;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    width: 28px;
+    height: 28px;
+    min-width: 0;
+    min-height: 0;
+    border: 1px solid transparent;
+    background: var(--fumble-image-x-generic) center / 18px no-repeat;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-controls-container #custom-file-upload-button-file
+{
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23496176' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21.4 11.1 12.5 20a5.5 5.5 0 0 1-7.8-7.8l8.9-8.9a3.7 3.7 0 0 1 5.2 5.2l-8.9 8.9a1.8 1.8 0 0 1-2.6-2.6l8.2-8.2'/%3E%3C/svg%3E");
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-controls-container .custom-file-upload-button:hover
+{
+    border-color: #8ebada;
+    background-color: #deedf7;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #space-devider4:has(#file-upload-preview[style*="display: flex"], #image-upload-preview:not([style*="display: none"])) :is(#upload-file-container, #upload-image-container)
+{
+    display: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #space-devider4:has(#file-upload-preview[style*="display: flex"], #image-upload-preview:not([style*="display: none"])) #chat-input-container-send-chat-input
+{
+    display: block !important;
+    padding: 0 9px;
+    height: 26px;
+    border-radius: 2px;
+    border: 1px solid #a6a6a6;
+    background: linear-gradient(#fff, #e7e7e7);
+    color: #111;
+    font: 10pt "Segoe UI", sans-serif;
+    text-transform: capitalize;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #space-devider4 #image-upload-preview
+{
+    position: relative;
+    inset: auto;
+    overflow: visible;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #space-devider4 #image-upload-preview-remove
+{
+    inset: 0 -30px auto auto;
+    background: #f0f0f0;
+    color: #242424;
+    border: 1px solid #c0c0c0;
+    border-radius: 2px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #chat-input-file-input-container
+{
+    box-sizing: border-box;
+    position: absolute;
+    inset: 0;
+    width: 100% !important;
+    min-height: 0 !important;
+    height: 32px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 1px solid #d2d2d2 !important;
+    border-radius: 2px !important;
+    background: #fff;
+    box-shadow: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #chat-input-container-text-input
+{
+    box-sizing: border-box;
+    width: 100% !important;
+    min-height: 0 !important;
+    height: 30px !important;
+    padding: 6px 7px !important;
+    margin: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    resize: none;
+    background: #fff;
+    color: #111;
+    font-size: 10pt;
+    line-height: 18px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #chat-input-container-text-input::placeholder
+{
+    font-style: italic;
+    color: #666;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #chat-input-file-input-container > :is(input, .color-picker, #color-picker-selector-div)
+{
+    display: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body:has(#space-devider2[style*="display: none"]) #space-devider1
+{
+    left: 2px !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(#channel-list-container, #idle-clients-container) :is(.single-channel, .connected-client)
+{
+    box-sizing: border-box;
+    min-height: 22px !important;
+    height: 22px !important;
+    padding: 0 2px !important;
+    margin: 0 !important;
+    border: 1px solid transparent;
+    border-radius: 2px !important;
+    line-height: 20px;
+    box-shadow: none !important;
+    cursor: default;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(#channel-list-container, #idle-clients-container) :is(.single-channel, .connected-client):hover
+{
+    background-color: #eee !important;
+    border-color: #eee;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(#channel-list-container, #idle-clients-container) :is(.single-channel, .connected-client)[style*="background-color"]
+{
+    background-color: #dcedf5 !important;
+    border-color: #97b5c6;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.single-channel-name-p, .connected-client-p, #connected-local-client-input)
+{
+    color: #000 !important;
+    font-size: 10pt !important;
+    font-weight: 400;
+    line-height: 20px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    text-shadow: none;
+    background: transparent !important;
+    font-family: "Segoe UI", Tahoma, sans-serif !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .connected-local-client .connected-client-p
+{
+    font-weight: 700;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #connected-local-client-input
+{
+    font-weight: 700;
+    border: 0 !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.single-channel-icon, .single-channel-people)
+{
+    display: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.single-channel-collapse-button, .single-channel-expand-button)
+{
+    box-sizing: border-box;
+    width: 16px;
+    height: 20px;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: var(--fumble-branch-open) no-repeat center / 12px !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .single-channel-expand-button
+{
+    background-image: var(--fumble-branch-closed) !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .channel-tree-leaf :is(.single-channel-expand-button, .single-channel-collapse-button)
+{
+    visibility: hidden;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-message-avatar
+{
+    display: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(#channel-list-container, #idle-clients-container) .connected-client > .client-audio-state
+{
+    width: 16px !important;
+    min-width: 16px;
+    height: 18px !important;
+    flex: 0 0 16px !important;
+    margin: 0 4px 0 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: var(--fumble-talking-off) no-repeat center / 16px 16px !important;
+    box-shadow: none !important;
+    filter: none;
+    transform: none;
+    animation: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(#channel-list-container, #idle-clients-container) .connected-client > .client-audio-state-microphone-active
+{
+    background-image: var(--fumble-talking-on) !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .client-audio-state :is(.client-audio-availability, .client-mute-state)
+{
+    display: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .connected-client .client-audio-state::after
+{
+    content: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .connected-client:has(.client-audio-state-microphone-disabled)::after,
+:root:has(#style-theme-fumble:not([media])) body .connected-client:has(.client-mute-state[style*="block"])::after
+{
+    content: "";
+    width: 16px;
+    height: 16px;
+    flex: 0 0 16px;
+    order: 100;
+    margin-left: 4px;
+    background: var(--fumble-muted-self) no-repeat center / contain;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .connected-client:has(.client-mute-state[style*="block"])::after
+{
+    background-image: var(--fumble-muted-local);
+}
+
+:root:has(#style-theme-fumble:not([media])) body .connected-client .client-name-text
+{
+    display: inline !important;
+    margin-left: 0 !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .connected-client :is(.single-group, .connected-client-country-flag)
+{
+    width: 16px !important;
+    height: 16px !important;
+    background-size: contain;
+    margin-block: 0 !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body.filter-empty-channels .channel-tree-empty
+{
+    display: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.single-chat-message, .single-server-message)
+{
+    width: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 2px 0 !important;
+    background: transparent !important;
+    color: #111;
+    font-size: 10pt;
+    line-height: 1.4;
+    border-radius: 0;
+    container-type: normal;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .single-chat-message .single-message-content
+{
+    display: block !important;
+    padding: 0 !important;
+    font-size: 10pt;
+    line-height: 1.4;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .single-chat-message .single-message-content::before
+{
+    content: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .single-chat-message :is(.single-chat-message-content, .single-chat-message-content-p, .single-chat-message-sender-username-container, .single-chat-message-sender-local-username-container, .single-chat-message-sender-time)
+{
+    display: inline !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    font-size: 10pt !important;
+    line-height: 1.4;
+    background: transparent;
+    color: #111;
+    overflow-wrap: anywhere;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .single-chat-message :is(.single-chat-message-sender-username-container, .single-chat-message-sender-local-username-container)
+{
+    font-weight: 700;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .single-chat-message :is(.single-chat-message-sender-username-container, .single-chat-message-sender-local-username-container)::after
+{
+    content: ": ";
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.channel-list-context-menu, .add-group-context-menu)
+{
+    padding: 0;
+    border: 1px solid #d2d2d2 !important;
+    border-radius: 2px;
+    background: #f6f6f6 !important;
+    box-shadow: 2px 3px 4px #0003 !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .single-chat-message .single-chat-message-sender-time
+{
+    color: #808080;
+    font-weight: 400;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .single-chat-message :is(.single-chat-message-sender-time > p, .single-chat-message-sender-username-container > p, .single-chat-message-sender-local-username-container > p)
+{
+    display: inline !important;
+    font-size: 10pt !important;
+    color: inherit;
+}
+
+/* Keep attachments below the sender in the narrow chat pane. */
+:root:has(#style-theme-fumble:not([media])) body .single-chat-message .single-chat-message-content:has(> :is(.chat-file-card, .chat-picture-img, .chat-picture-progress))
+{
+    display: block !important;
+    min-width: 0;
+    max-width: 100%;
+    margin: 2px 0 3px !important;
+    white-space: normal;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .single-chat-message .single-message-content
+{
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-file-card
+{
+    display: flex;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    gap: 6px;
+    padding: 4px 5px;
+    margin: 0;
+    border: 1px solid #d6d6d6;
+    border-radius: 2px;
+    background: #f7f7f7;
+    color: #151515;
+    box-shadow: none;
+    font: inherit;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-file-card .chat-file-icon,
+:root:has(#style-theme-fumble:not([media])) body #file-upload-preview .file-upload-preview-icon
+{
+    width: 22px;
+    height: 27px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-file-card .chat-file-name
+{
+    font: inherit;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-file-card :is(.chat-file-size, .chat-file-status),
+:root:has(#style-theme-fumble:not([media])) body .chat-picture-progress-label
+{
+    font: 9pt "Segoe UI", sans-serif;
+    color: #535353;
+    opacity: 1;
+    overflow-wrap: anywhere;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.chat-file-failed, .chat-file-deleted)
+{
+    padding: 0;
+    background: transparent;
+    border: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-file-failed :is(.chat-file-size, .chat-file-icon-wrap)
+{
+    display: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-file-failed .chat-file-status
+{
+    color: #a42525;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-file-card .chat-file-download
+{
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid #b9b9b9;
+    border-radius: 2px;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23224159' stroke-width='1.7'%3E%3Cpath d='M10 2v11m-5-5 5 5 5-5M3 13v4h14v-4'/%3E%3C/svg%3E") center / 17px no-repeat #fff;
+    opacity: 1;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-file-card .chat-file-download:hover:enabled
+{
+    background-color: #dfedfa;
+    border-color: #5599ce;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #chat-context-container .chat-picture-img[src]:not(.chat-picture-deleted)
+{
+    display: block;
+    box-sizing: border-box;
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+    --chat-picture-preview: 1;
+    cursor: zoom-in;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-picture-progress
+{
+    gap: 6px;
+    white-space: normal;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-picture-progress-ring,
+:root:has(#style-theme-fumble:not([media])) body .chat-picture-progress-ring svg
+{
+    width: 32px;
+    height: 32px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-picture-preview:popover-open
+{
+    margin: auto;
+    max-width: 94vw;
+    max-height: 92dvh;
+    object-fit: contain;
+    padding: 3px;
+    background: white;
+    border: 1px solid #888;
+    box-shadow: 0 3px 14px #0004;
+    cursor: zoom-out;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .chat-picture-preview::backdrop
+{
+    background: #18212b59;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .single-chat-message .single-message-content:has(.chat-file-card, .chat-picture-img) :is(.single-chat-message-sender-username-container, .single-chat-message-sender-local-username-container)::after
+{
+    content: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.channel-list-context-menu-background, .chat-input-container-context-menu-background, .add-group-context-menu-background, .chat-message-context-menu-background)
+{
+    border: 1px solid #d2d2d2 !important;
+    border-radius: 2px !important;
+    background: #f6f6f6 !important;
+    box-shadow: 2px 3px 4px #0003 !important;
+    backdrop-filter: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.channel-list-context-menu-items, .chat-input-container-context-menu-items, .add-group-context-menu-items, .chat-message-context-menu-items)
+{
+    box-sizing: border-box;
+    padding: 3px !important;
+    min-width: 190px;
+    border-radius: 0;
+    background: transparent;
+    color: #111;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.channel-list-context-menu, .add-group-context-menu) > :is(.channel-list-context-menu-background, .add-group-context-menu-background)
+{
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .channel-list-context-menu > .channel-list-context-menu-items
+{
+    max-height: calc(100dvh / var(--ui-display-scale, 1) - 18px);
+    overflow-y: auto;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.channel-list-context-menu-items, .chat-input-container-context-menu-items, .add-group-context-menu-items, .chat-message-context-menu-items) > :is(p, label, button, .context-menu-item)
+{
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    min-height: 24px !important;
+    height: 24px !important;
+    width: 100%;
+    padding: 1px 16px 3px var(--context-menu-text-padding) !important;
+    margin: 0 !important;
+    border: 1px solid transparent;
+    border-radius: 2px !important;
+    background: transparent;
+    color: #111;
+    font: 10pt/20px "Segoe UI", Tahoma, sans-serif;
+    cursor: default !important;
+    box-shadow: none;
+    transform: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.channel-list-context-menu-items, .chat-input-container-context-menu-items, .add-group-context-menu-items, .chat-message-context-menu-items) > :is(p, label, button, .context-menu-item):hover:not(:where(:disabled, [aria-disabled="true"], .context-menu-item-disabled))
+{
+    color: #000 !important;
+    background: #dcedf5 !important;
+    border-color: #97b5c6;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .channel-list-context-menu-items .context-menu-item::before
+{
+    width: 16px;
+    height: 16px;
+    background-size: contain;
+    background-image: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .channel-list-context-menu-items .context-menu-item[data-action="7"]::before,
+:root:has(#style-theme-fumble:not([media])) body .channel-list-context-menu-items .context-menu-item[data-action="server-info"]::before
+{
+    background-image: var(--fumble-Information-icon);
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.desktop-menu, .channel-list-context-menu-items) [role="menuitemcheckbox"][aria-checked="true"]:not(.group-assignment-option)::before
+{
+    content: "\2713";
+    position: absolute;
+    left: 5px;
+    width: 16px;
+    height: 16px;
+    display: block;
+    color: #111;
+    background-image: none;
+    text-align: center;
+    font: 14px/16px "Segoe UI", sans-serif;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .channel-list-context-menu-items > .context-menu-item > svg
+{
+    display: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.desktop-menu hr, .desktop-menu-separator)
+{
+    display: block;
+    box-sizing: border-box;
+    height: 1px;
+    padding: 0;
+    margin: 2px 0;
+    border: 0;
+    background: #d5d5d5;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .client-menu-volume-heading
+{
+    padding: 5px 8px 5px 25px;
+    color: #111;
+    font: 10pt/20px "Segoe UI", Tahoma, sans-serif;
+    white-space: nowrap;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .client-menu-volume-row
+{
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 6px 0 28px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .client-menu-volume-row input
+{
+    flex: 1;
+    min-width: 0;
+    width: 100px;
+    height: 20px;
+    margin: 0;
+    padding: 0;
+    accent-color: #707070;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .client-menu-volume-row output
+{
+    min-width: 31px;
+    color: #111;
+    font: 10pt "Segoe UI", sans-serif;
+    text-align: right;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.channel-list-context-menu-items, .chat-input-container-context-menu-items, .add-group-context-menu-items, .chat-message-context-menu-items) > :is(:disabled, [aria-disabled="true"], .context-menu-item-disabled),
+:root:has(#style-theme-fumble:not([media])) body :is(.channel-list-context-menu-items, .chat-input-container-context-menu-items, .add-group-context-menu-items, .chat-message-context-menu-items) > :is(:disabled, [aria-disabled="true"], .context-menu-item-disabled):hover
+{
+    color: #bbb !important;
+    opacity: 1 !important;
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.desktop-menu button, .channel-list-context-menu-items [role="menuitem"], .channel-list-context-menu-items [role="menuitemcheckbox"]):focus-visible:not(:where(:disabled, [aria-disabled="true"], .context-menu-item-disabled))
+{
+    outline: 1px solid #97b5c6;
+    outline-offset: -1px;
+    background-color: #dcedf5;
+}
+
+/* Use the Local settings fade when a window closes. */
+:root:has(#style-theme-fumble:not([media])) body
+{
+    --window-close-animation: fumble-window-close;
+    --window-close-distance: 14px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body [data-window-closing]
+{
+    display: var(--window-closing-display) !important;
+    pointer-events: none;
+    interactivity: inert;
+    animation: var(--window-close-animation) 200ms ease both;
+}
+
+:root:has(#style-theme-fumble:not([media])) body [data-window-closing] *
+{
+    pointer-events: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body [data-window-layer][data-window-closing]
+{
+    --window-frame-distance: 0px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body [data-window-layer][data-window-closing] > div:has(> #menu-bar-container)
+{
+    animation: fumble-window-slide 200ms ease both;
+}
+
+:root:has(#style-theme-fumble:not([media])) body dialog[data-window-closing]:not([open])
+{
+    flex-direction: column;
+    transition: overlay 200ms allow-discrete;
+}
+
+@keyframes fumble-window-close
+{
+    from
+    {
+        opacity: 1;
+        translate: none;
+    }
+    to
+    {
+        opacity: 0;
+        translate: 0 var(--window-frame-distance, var(--window-close-distance));
+    }
+}
+
+@keyframes fumble-window-slide
+{
+    from
+    {
+        translate: none;
+    }
+    to
+    {
+        translate: 0 var(--window-close-distance);
+    }
+}
+
+@media (prefers-reduced-motion: reduce)
+{
+    :root:has(#style-theme-fumble:not([media])) body
+    {
+        --window-close-distance: 0px;
+    }
+
+    :root:has(#style-theme-fumble:not([media])) body #local-settings-container.closing
+    {
+        animation-name: fumble-window-close;
+    }
+}
+
+/* keep the log below the toolbar */
+:root:has(#style-theme-fumble:not([media])) body #client-log-window
+{
+    --dialog-top-inset: var(--desktop-bar-height);
+    display: flex;
+    flex-direction: column;
+    position: fixed;
+    top: calc(var(--dialog-top-inset) + 12px);
+    left: 12px;
+    z-index: 5;
+    box-sizing: border-box;
+    width: min(660px, calc(100dvw / var(--ui-display-scale, 1) - 24px));
+    height: min(400px, calc(100dvh / var(--ui-display-scale, 1) - var(--dialog-top-inset) - 24px));
+}
+
+:root:has(#style-theme-fumble:not([media])) body #client-log-titlebar
+{
+    cursor: default;
+    user-select: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #client-log-window > #textarea-log
+{
+    position: static;
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    height: auto;
+    opacity: 1;
+    border: 0;
+    background: #fff;
+    color: #000;
+}
+
+/* Every window uses the same frame, including dialogs created after the theme is selected. */
+:root:has(#style-theme-fumble:not([media])) body :is(dialog, div:has(> #menu-bar-container), #video-stream-popup, #client-log-window, #upload-progress-overlay, a-toast)
+{
+    --groups-background: #f2f2f2;
+    --groups-panel: #f2f2f2;
+    --groups-list-background: #ffffff;
+    --groups-title-background: #ffffff;
+    --groups-title-text: #000000;
+    --groups-title-weight: 400;
+    --groups-title-spacing: 0;
+    --groups-radius: 0;
+    --groups-frame: 1px solid #d2d2d2;
+    --groups-shadow: 2px 3px 8px #0003;
+    --groups-blur: none;
+    --groups-option-background: #ffffff;
+    color: #000 !important;
+    background: #f2f2f2 !important;
+    border: 1px solid #d2d2d2 !important;
+    border-radius: 0 !important;
+    box-shadow: 2px 3px 8px #0003 !important;
+    backdrop-filter: none !important;
+    font: 10pt/1.4 "Segoe UI", Tahoma, sans-serif !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.button-1, .custom-file-upload-button, select)
+{
+    color: #111;
+    background: #ffffff;
+    border: 1px solid #c4c4c4;
+    border-radius: 2px;
+    box-shadow: none;
+    font-size: 10pt;
+    transition: none;
+    cursor: default;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.button-1, .custom-file-upload-button, select):hover
+{
+    background: #f8f8f8;
+    border-color: #298ce1;
+    box-shadow: none;
+    transform: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(#menu-bar-container, .groups-titlebar, #server-info-header, #client-log-titlebar, #video-stream-popup-header),
+:root:has(#style-theme-fumble:not([media])) body :is(#identity-string-use-container-enter, #secret-identity-string-container-enter).identity-dialog > #menu-bar-container
+{
+    position: relative;
+    display: flex !important;
+    align-items: center;
+    box-sizing: border-box;
+    flex: 0 0 30px;
+    height: 30px !important;
+    min-height: 30px !important;
+    max-height: 30px !important;
+    padding: 0 44px 0 10px !important;
+    background: #fff !important;
+    color: #000 !important;
+    border: 0 !important;
+    border-bottom: 1px solid #d2d2d2 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(#menu-bar-container, .groups-titlebar, #server-info-header, #client-log-titlebar, #video-stream-popup-header) > :is(p, h2, strong, #video-stream-popup-title)
+{
+    display: block !important;
+    position: static !important;
+    flex: 1 1 auto;
+    width: auto !important;
+    min-width: 0;
+    margin: 0 !important;
+    padding: 0 !important;
+    color: #000 !important;
+    font: 400 12px/30px "Segoe UI", Tahoma, sans-serif !important;
+    text-shadow: none !important;
+    text-transform: none !important;
+    letter-spacing: normal !important;
+    text-align: left !important;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Draw one close mark instead of combining the inherited image and pseudo elements. */
+:root:has(#style-theme-fumble:not([media])) body .close-button.close-button
+{
+    position: absolute !important;
+    inset: 0 0 auto auto !important;
+    width: 44px !important;
+    height: 29px !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    float: none !important;
+    transform: none !important;
+    background: transparent !important;
+    color: #000 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    cursor: default !important;
+    transition: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .close-button.close-button::before
+{
+    content: "" !important;
+    display: block !important;
+    position: absolute !important;
+    inset: 9px auto auto 17px !important;
+    width: 10px !important;
+    height: 10px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: currentColor !important;
+    color: inherit !important;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='m.5.5 9 9m0-9-9 9' fill='none' stroke='black'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
+    transform: none !important;
+    box-shadow: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .close-button.close-button::after
+{
+    content: none !important;
+    display: none !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .close-button.close-button:hover
+{
+    background: #e81123 !important;
+    color: #fff !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(dialog, div:has(> #menu-bar-container), #video-stream-popup) :is(input, button, select, textarea, label, legend)
+{
+    font-family: "Segoe UI", Tahoma, sans-serif !important;
+    font-size: 10pt !important;
+    letter-spacing: normal !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(dialog, div:has(> #menu-bar-container)) :is(input[type="text"], input[type="password"], input[type="number"], input[type="search"], textarea, select)
+{
+    color: #000 !important;
+    background: #fff !important;
+    border: 1px solid #c4c4c4 !important;
+    border-radius: 2px !important;
+    box-shadow: none !important;
+    padding: 3px 6px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #channel-properties-type
+{
+    min-width: 112px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(dialog, div:has(> #menu-bar-container)) :is(input[type="checkbox"], input[type="radio"], input[type="range"])
+{
+    accent-color: #298ce1;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(#server-settings-tab-subcontainer, #server-settings-tab-subcontainer2, #local-settings-tabs, #local-settings-body)
+{
+    background: #f2f2f2 !important;
+    color: #111;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #local-settings-container :is(.local-settings-label, .local-settings-text, .local-settings-hint)
+{
+    font: 10pt/1.4 "Segoe UI", Tahoma, sans-serif;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #local-settings-container .local-settings-section-title
+{
+    font: 600 12px/1.4 "Segoe UI", Tahoma, sans-serif;
+    text-transform: none;
+    letter-spacing: normal;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .identity-dialog .identity-dialog-body
+{
+    padding: 12px;
+    gap: 10px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(dialog, div:has(> #menu-bar-container)) :is(.button-1, .custom-file-upload-button),
+:root:has(#style-theme-fumble:not([media])) body :is(#identity-string-use-container-enter, #secret-identity-string-container-enter).identity-dialog .button-1
+{
+    min-height: 26px;
+    padding: 3px 12px;
+    color: #000 !important;
+    background: #ffffff !important;
+    border: 1px solid #c4c4c4 !important;
+    border-radius: 2px !important;
+    font-weight: 400;
+    line-height: 18px;
+    cursor: default;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(dialog, div:has(> #menu-bar-container)) :is(.button-1, .custom-file-upload-button):hover:not(:disabled),
+:root:has(#style-theme-fumble:not([media])) body :is(#identity-string-use-container-enter, #secret-identity-string-container-enter).identity-dialog .button-1:hover:not(:disabled)
+{
+    background: #f8f8f8 !important;
+    border-color: #298ce1 !important;
+    filter: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .identity-dialog :is(.identity-file-picker, .identity-export-summary)
+{
+    border-radius: 0;
+    padding: 12px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body .identity-dialog :is(.identity-dialog-explainer, .identity-dialog-label, .identity-dialog-hint, .identity-dialog-link)
+{
+    font-size: 10pt;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.head-menu-dropdown-list, #choose-theme-button-list, #group-icon-picker-popup, #video-stream-choice-container, #video-stream-sound-choice-container, .chat-reaction-picker)
+{
+    color: #000 !important;
+    background: #f6f6f6 !important;
+    border: 1px solid #d2d2d2 !important;
+    border-radius: 2px !important;
+    box-shadow: 2px 3px 4px #0003 !important;
+    backdrop-filter: none !important;
+    font: 10pt/1.4 "Segoe UI", Tahoma, sans-serif;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.head-menu-dropdown-item, .choose-theme-item)
+{
+    font: 10pt/20px "Segoe UI", Tahoma, sans-serif !important;
+    min-height: 28px;
+    padding: 3px 12px !important;
+    border-radius: 0 !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(.head-menu-dropdown-item, .choose-theme-item):hover
+{
+    color: #000 !important;
+    background: #dcedf5 !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(#upload-progress-track, #upload-progress-bar)
+{
+    border-radius: 0;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #group-assignment-menu
+{
+    border: 1px solid #d2d2d2 !important;
+    border-radius: 2px;
+    background: #f6f6f6 !important;
+    box-shadow: 2px 3px 4px #0003 !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #group-assignment-menu > .channel-list-context-menu-items
+{
+    padding: 3px !important;
+    border-radius: 0;
+    background: transparent;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #group-assignment-menu .group-assignment-option
+{
+    height: 28px !important;
+    min-height: 28px !important;
+    padding: 3px 28px 3px var(--context-menu-text-padding) !important;
+    font: 10pt/20px "Segoe UI", Tahoma, sans-serif;
+    cursor: default;
+}
+
+:root:has(#style-theme-fumble:not([media])) body:has(#chat-reply-preview:not([hidden]), #file-upload-preview:not([style*="display: none"]), #image-upload-preview:not([style*="display: none"])) #space-devider4
+{
+    height: 90px !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body:has(#chat-reply-preview:not([hidden]), #file-upload-preview:not([style*="display: none"]), #image-upload-preview:not([style*="display: none"])) #space-devider2
+{
+    bottom: 96px !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #space-devider4:has(#chat-reply-preview:not([hidden]), #file-upload-preview:not([style*="display: none"]), #image-upload-preview:not([style*="display: none"])) #chat-input-file-input-container
+{
+    height: 90px !important;
+    display: flex;
+    justify-content: flex-end;
+    flex-direction: column;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #communication-system-container[data-chat-sidebar]
+{
+    padding: 0 2px 2px !important;
+    gap: 4px 8px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #communication-system-container[data-chat-sidebar] > :is(#space-devider1, #space-devider2, #space-devider4)
+{
+    position: relative !important;
+    inset: auto !important;
+    width: auto !important;
+    min-width: 0;
+    min-height: 0;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #communication-system-container[data-chat-sidebar] > #space-devider1
+{
+    grid-area: channels !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #communication-system-container[data-chat-sidebar] > #space-devider2
+{
+    grid-area: chat !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #communication-system-container[data-chat-sidebar] > #space-devider4
+{
+    grid-area: input !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #communication-system-container[data-chat-sidebar] > #communication-system-head-menu
+{
+    position: absolute;
+    grid-area: auto !important;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #communication-system-container[data-chat-sidebar] > #space-devider-42 + div:not([id])
+{
+    display: none;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #communication-system-container[data-chat-sidebar] > #chat-panel-divider
+{
+    grid-column: chat;
+    grid-row: 1 / -1;
+    inset: 0 -8px 0 auto;
+    width: 8px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #communication-system-container[data-first-panel="channels"] > #chat-panel-divider
+{
+    right: auto;
+    left: -8px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #chat-input-file-input-container
+{
+    --pending-file-width: 100%;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #chat-input-file-input-container:has(#file-upload-preview[style*="display: flex"], #image-upload-preview:not([style*="display: none"])) #chat-input-container-text-input
+{
+    padding-left: 4px;
+}
+
+:root:has(#style-theme-fumble:not([media])) body :is(#file-upload-preview, #image-upload-preview, #chat-reply-preview)
+{
+    position: static;
+    margin: 2px;
+    max-height: 84px;
+    max-width: calc(100% - 4px);
+    min-height: 0;
+    box-shadow: none;
+    overflow: auto;
+    border-radius: 0;
+}
+
+:root:has(#style-theme-fumble:not([media])) body #chat-input-container-text-input
+{
+    flex: 0 0 30px;
+    order: 1;
+}

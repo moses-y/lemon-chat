@@ -4,15 +4,289 @@ var layout_edit_drag = null;
 var layout_edit_animations = [];
 
 /**
+ * @brief keeps a fixed dialog inside the visible part of the page
+ *
+ * @param HTMLElement dialog -> window to reposition
+ * @param number margin -> space to leave at the viewport edges in CSS pixels
+ */
+function layout__fit_dialog_to_viewport(dialog, margin)
+{
+    if (dialog.offsetWidth === 0 || dialog.style.position !== "fixed")
+    {
+        return;
+    }
+    const topInset = parseFloat(getComputedStyle(dialog).getPropertyValue("--dialog-top-inset")) || 0;
+    const maxLeft = Math.max(0, utils__viewport_css_width() - dialog.offsetWidth - margin);
+    const maxTop = Math.max(0, utils__viewport_css_height() - dialog.offsetHeight - margin);
+    dialog.style.left = Math.min(maxLeft, Math.max(margin, dialog.offsetLeft)) + "px";
+    dialog.style.top = Math.min(maxTop, Math.max(margin + topInset, dialog.offsetTop)) + "px";
+}
+
+/**
+ * @brief resizes a fixed window while keeping the opposite corner in place
+ *
+ * @param HTMLElement panel -> window with minimum and maximum sizes in its stylesheet
+ */
+function layout__init_window_resize(panel)
+{
+    for (const corner of ["nw", "ne", "sw", "se"])
+    {
+        const grip = document.createElement("span");
+        const west = corner.endsWith("w");
+        const north = corner.startsWith("n");
+        let start = null;
+        grip.className = "window-resize-corner";
+        grip.dataset.corner = corner;
+        grip.setAttribute("aria-hidden", "true");
+        grip.onpointerdown = function(event)
+        {
+            if (event.button !== 0 || !event.isPrimary)
+            {
+                return;
+            }
+            const style = getComputedStyle(panel);
+            const rect = panel.getBoundingClientRect();
+            start = {
+                x: event.clientX,
+                y: event.clientY,
+                left: rect.left / g_position_scale,
+                top: rect.top / g_position_scale,
+                width: rect.width / g_position_scale,
+                height: rect.height / g_position_scale,
+                minWidth: parseFloat(style.minWidth),
+                minHeight: parseFloat(style.minHeight),
+                maxWidth: parseFloat(style.maxWidth),
+                maxHeight: parseFloat(style.maxHeight)
+            };
+            grip.setPointerCapture(event.pointerId);
+            event.preventDefault();
+        };
+        grip.onpointermove = function(event)
+        {
+            if (!start || !grip.hasPointerCapture(event.pointerId))
+            {
+                return;
+            }
+            // use the same CSS pixels for pointer movement and window size at any UI scale
+            const dx = (event.clientX - start.x) / g_position_scale;
+            const dy = (event.clientY - start.y) / g_position_scale;
+            const right = start.left + start.width;
+            const bottom = start.top + start.height;
+            const maxWidth = Math.min(start.maxWidth, west ? right : utils__viewport_css_width() - start.left);
+            const maxHeight = Math.min(start.maxHeight, north ? bottom : utils__viewport_css_height() - start.top);
+            const width = Math.max(start.minWidth, Math.min(maxWidth, start.width + (west ? -dx : dx)));
+            const height = Math.max(start.minHeight, Math.min(maxHeight, start.height + (north ? -dy : dy)));
+            panel.style.width = width + "px";
+            panel.style.height = height + "px";
+            panel.style.left = (west ? right - width : start.left) + "px";
+            panel.style.top = (north ? bottom - height : start.top) + "px";
+        };
+        grip.onlostpointercapture = function()
+        {
+            start = null;
+        };
+        panel.append(grip);
+    }
+}
+
+/**
+ * @brief keeps the window visible for the close animation selected by the theme
+ */
+function layout__init_window_closing()
+{
+    const panels = document.querySelectorAll("[data-window-panel], [data-window-layer]");
+    const previousDisplay = new WeakMap();
+    const inlineDisplay = new WeakMap();
+    const prepare = function(panel, display)
+    {
+        const name = getComputedStyle(panel).getPropertyValue("--window-close-animation").trim();
+        if (display && display !== "none" && name)
+        {
+            panel.style.setProperty("--window-closing-display", display);
+            panel.dataset.windowClosing = name;
+        }
+    };
+    const observer = new MutationObserver(function(changes)
+    {
+        for (const change of changes)
+        {
+            const panel = change.target;
+            const display = panel.style.display;
+            // dragging and resizing also change the inline style
+            if (display === inlineDisplay.get(panel))
+            {
+                continue;
+            }
+            inlineDisplay.set(panel, display);
+            if (display === "none")
+            {
+                prepare(panel, previousDisplay.get(panel));
+            }
+            else
+            {
+                panel.removeAttribute("data-window-closing");
+                previousDisplay.set(panel, getComputedStyle(panel).display);
+            }
+        }
+    });
+    for (const panel of panels)
+    {
+        inlineDisplay.set(panel, panel.style.display);
+        previousDisplay.set(panel, getComputedStyle(panel).display);
+        observer.observe(panel, { attributes: true, attributeFilter: ["style"] });
+    }
+    document.addEventListener("beforetoggle", function(event)
+    {
+        const dialog = event.target;
+        if (dialog.tagName !== "DIALOG")
+        {
+            return;
+        }
+        if (event.newState === "closed")
+        {
+            prepare(dialog, getComputedStyle(dialog).display);
+        }
+        else
+        {
+            dialog.removeAttribute("data-window-closing");
+        }
+    }, true);
+    const finish = function(event)
+    {
+        const panel = event.target;
+        if (panel.dataset.windowClosing !== event.animationName)
+        {
+            return;
+        }
+        // a second close can start before the first animation reports its cancellation
+        if (event.type === "animationcancel" && panel.getAnimations().some(item => item.animationName === event.animationName))
+        {
+            return;
+        }
+        panel.removeAttribute("data-window-closing");
+    };
+    document.addEventListener("animationend", finish);
+    document.addEventListener("animationcancel", finish);
+}
+
+/**
+ * @brief runs cleanup after the closed dialog has finished its animation
+ *
+ * @param HTMLDialogElement dialog -> closed window
+ * @param Function cleanup -> runs only if the window is still closed
+ */
+function layout__after_dialog_close(dialog, cleanup)
+{
+    const animation = dialog.getAnimations().find(item => item.animationName && item.animationName === dialog.dataset.windowClosing);
+    Promise.allSettled(animation ? [animation.finished] : []).then(function()
+    {
+        if (!dialog.open)
+        {
+            cleanup();
+        }
+    });
+}
+
+/**
+ * @brief binds a panel divider to a stylesheet width property
+ *
+ * @param object options -> panel and container IDs, divider label and width property
+ * @return HTMLElement -> the existing or newly created divider
+ */
+function layout__init_panel_splitter(options)
+{
+    const existing = document.getElementById(options.id);
+    if (existing != null)
+    {
+        return existing;
+    }
+    const panel = document.getElementById(options.panel_id);
+    const container = document.getElementById(options.container_id);
+    const divider = document.createElement("div");
+    const resize = width =>
+    {
+        const style = getComputedStyle(divider);
+        const minimum = parseFloat(style.getPropertyValue("--splitter-min-width")) || 160;
+        const reserved = parseFloat(style.getPropertyValue("--splitter-reserved-width")) || 240;
+        const maximum = Math.max(minimum, utils__viewport_width() - reserved);
+        const value = Math.round(Math.max(minimum, Math.min(maximum, width)));
+        if (!Number.isFinite(value))
+        {
+            return;
+        }
+        document.body.style.setProperty(options.width_property, value + "px");
+        divider.setAttribute("aria-valuemin", String(minimum));
+        divider.setAttribute("aria-valuemax", String(maximum));
+        divider.setAttribute("aria-valuenow", String(value));
+    };
+    divider.id = options.id;
+    divider.className = "panel-width-divider";
+    divider.setAttribute("role", "separator");
+    divider.setAttribute("aria-label", options.label);
+    divider.setAttribute("aria-controls", options.panel_id);
+    divider.setAttribute("aria-orientation", "vertical");
+    divider.tabIndex = 0;
+    divider.onpointerdown = event =>
+    {
+        if (event.button === 0)
+        {
+            divider.setPointerCapture(event.pointerId);
+            event.preventDefault();
+        }
+    };
+    divider.onpointermove = event =>
+    {
+        if (divider.hasPointerCapture(event.pointerId))
+        {
+            const bounds = panel.getBoundingClientRect();
+            const logicalWidth = parseFloat(getComputedStyle(panel).width);
+            const scale = bounds.width / logicalWidth;
+            if (Number.isFinite(scale) && scale > 0)
+            {
+                const fromRight = container.dataset.firstPanel === "channels";
+                resize((fromRight ? bounds.right - event.clientX : event.clientX - bounds.left) / scale);
+            }
+        }
+    };
+    divider.onkeydown = event =>
+    {
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight")
+        {
+            event.preventDefault();
+            const grows = (event.key === "ArrowRight") !== (container.dataset.firstPanel === "channels");
+            resize(Number(divider.getAttribute("aria-valuenow")) + (grows ? 10 : -10));
+        }
+    };
+    container.appendChild(divider);
+    resize(parseFloat(getComputedStyle(document.body).getPropertyValue(options.width_property)));
+    return divider;
+}
+
+/**
  * @brief restores a valid saved layout and resets collapsed information columns
  *
  * @return void
  */
-function layout__layout_load_saved_state()
+function layout__layout_load_saved_state(sidebar)
 {
+    const key = sidebar ? "lemon_layout_chat_sidebar" : "lemon_layout";
+    if (key === g_layout.storage_key)
+    {
+        return;
+    }
+    g_layout.storage_key = key;
+    if (g_layout.defaults == null)
+    {
+        g_layout.defaults = _internal__layout_edit_copy_state(g_layout.state);
+    }
+    g_layout.state = _internal__layout_edit_copy_state(g_layout.defaults);
+    if (sidebar)
+    {
+        g_layout.state.order = ["chat", "channels", "info"];
+    }
     try
     {
-        let raw = utils__storage_get("lemon_layout");
+        let raw = utils__storage_get(key);
         if (raw == null)
         {
             return;
@@ -43,13 +317,13 @@ function layout__layout_load_saved_state()
 }
 
 /**
- * @brief saves the current layout in lemon_layout
+ * @brief saves the panel positions for the current layout
  *
  * @return void
  */
 function layout__layout_save_state()
 {
-    utils__storage_set("lemon_layout", JSON.stringify(g_layout.state));
+    utils__storage_set(g_layout.storage_key, JSON.stringify(g_layout.state));
 }
 
 /**
@@ -69,6 +343,9 @@ function layout__layout_apply()
     }
 
     let container = document.getElementById("communication-system-container");
+    const sidebar = getComputedStyle(document.body).getPropertyValue("--panel-layout").trim() === "chat-sidebar";
+    layout__layout_load_saved_state(sidebar);
+    container.toggleAttribute("data-chat-sidebar", sidebar);
 
     let head_menu = document.getElementById("communication-system-head-menu");
     let connected = getComputedStyle(container).display === "grid";
@@ -99,6 +376,15 @@ function layout__layout_apply()
     }
 
     let order = g_layout.state.order.slice();
+    if (sidebar)
+    {
+        order = order.filter(column => column !== "info");
+        container.dataset.firstPanel = order[0];
+    }
+    else
+    {
+        delete container.dataset.firstPanel;
+    }
     if (g_is_chat_hidden == true)
     {
         order = order.filter(function(col)
@@ -107,8 +393,12 @@ function layout__layout_apply()
         });
     }
 
+    // preserve space for controls docked in the details column
+    container.toggleAttribute("data-auto-details", !sidebar && g_layout.state.input_col !== "info" && toolbar_column !== "info");
+
     // the message box shares the width of whichever column it is attached to
-    let row_a = [], row_b = [];
+    let row_a = [],
+        row_b = [];
     for (let i = 0; i < order.length; i++)
     {
         let col = order[i];
@@ -117,14 +407,19 @@ function layout__layout_apply()
         row_b.push((holds_input && g_layout.state.input_pos == "bottom") ? "input" : col);
     }
 
-    let widths = order.map(function(col) {
+    let widths = order.map(function(col)
+    {
+        if (sidebar)
+        {
+            return col === "chat" ? "var(--chat-panel-visible-width)" : "minmax(0, 1fr)";
+        }
         if (col == "channels")
         {
             return "minmax(150px, " + g_layout.state.col_channels + ")";
         }
         if (col == "info")
         {
-            return "minmax(90px, " + g_layout.state.col_info + ")";
+            return "var(--details-column, minmax(90px, " + g_layout.state.col_info + "))";
         } // min 90: collapsing to 0 made the panel look deleted
         return "minmax(330px, 1fr)"; // chat soaks up the leftover space
     });
@@ -135,7 +430,7 @@ function layout__layout_apply()
 
     rows = [row_a, row_b];
     heights = g_layout.state.input_pos === "top" ? ["auto", "minmax(0, 1fr)"] : ["minmax(0, 1fr)", "auto"];
-    if (connected)
+    if (connected && !sidebar)
     {
         // extending the adjacent row keeps the other panels rectangular when the toolbar shares a column
         toolbar_row = (toolbar_position === "top" ? row_a : row_b).slice();
@@ -226,7 +521,8 @@ function layout__layout_column_drag_start(e, panel_name)
     };
 
     // keep both columns within their width limits. the move handler also preserves chat width
-    let dx_min = -Infinity, dx_max = Infinity;
+    let dx_min = -Infinity,
+        dx_max = Infinity;
     let targets = [];
     if (neighbour != "chat")
     {
@@ -477,8 +773,8 @@ function _internal__layout_edit_animate(before, after, dragged)
         }
         animation = panel.animate(
         [
-            { translate: dx + "px " + dy + "px" },
-            { translate: "0px 0px" }
+                { translate: dx + "px " + dy + "px" },
+                { translate: "0px 0px" }
         ], { duration: 180, easing: "ease-out" });
         animation.onfinish = _internal__layout_edit_animation_finished;
         layout_edit_animations.push(animation);
@@ -773,8 +1069,7 @@ function layout__layout_edit_mousedown(e)
         return;
     }
     style = g_layout.panels[name].style;
-    layout_edit_drag =
-    {
+    layout_edit_drag = {
         source: name,
         original: _internal__layout_edit_copy_state(g_layout.state),
         boxes: boxes,
@@ -848,4 +1143,20 @@ function layout__layout_edit_mouseup(e)
     {
         _internal__layout_edit_finish(layout_edit_drag.valid, true);
     }
+}
+
+/**
+ * @brief Keeps a context menu on screen while its opening animation runs.
+ *
+ * @param HTMLElement menu -> Menu with all available actions attached.
+ *
+ * @return void
+ */
+function layout__fit_context_menu(menu)
+{
+    // measure before transforms
+    const left = utils__viewport_css_width() - menu.offsetWidth - 8;
+    const top = utils__viewport_css_height() - menu.offsetHeight - 8;
+    menu.style.left = Math.max(8, Math.min(menu.offsetLeft, left)) + "px";
+    menu.style.top = Math.max(8, Math.min(menu.offsetTop, top)) + "px";
 }

@@ -1,5 +1,7 @@
-#include "../clib/clib.h"
 // this file stores channel group assignments and checks their rights within one channel
+
+#include "../../third-party/rxi-log/log.h"
+#include "../clib/clib.h"
 #include "channel_groups.h"
 #include "permissions.h"
 #include "../base.h"
@@ -7,14 +9,19 @@
 #include "../../third-party/eteran-cvector/cvector.h"
 #include <string.h>
 
-channel_group_t g_channel_groups[CHANNEL_GROUP_LIMIT];
-
+// static function declarations
+static void _channel_groups_internal__remove_unused_member(channel_t *channel, uint64 index);
 static boole _channel_groups_internal__append_member(channel_t *channel, const channel_group_member_t *member);
+
+// file globals
+channel_group_t g_channel_groups[CHANNEL_GROUP_LIMIT];
 
 static cstring g_channel_group_power_names[PERMISSION_POWER_COUNT] = { NULL_POINTER, NULL_POINTER, NULL_POINTER, NULL_POINTER, "channel_group_assignment_power", "channel_group_protection", "talk_power", "channel_message_power", "channel_picture_power", "stream_power", "channel_kick_power", "channel_kick_protection", "channel_moderation_power", "channel_moderation_protection", NULL_POINTER, NULL_POINTER, NULL_POINTER, NULL_POINTER, NULL_POINTER, NULL_POINTER, NULL_POINTER, NULL_POINTER, NULL_POINTER, "channel_file_power", NULL_POINTER, "channel_create_power" };
 
 /**
  * @brief creates the default Channel Admin group before saved groups are loaded
+ *
+ * @return void
  */
 void channel_groups__init(void)
 {
@@ -26,6 +33,8 @@ void channel_groups__init(void)
     {
         permissions__init_grants(&g_channel_groups[i].permissions);
     }
+
+    DBG_SETTINGS log_info("%s", "initializing channel groups");
 
     // create the admin group
     g_channel_groups[CHANNEL_GROUP_ADMIN].is_existing = TRUE;
@@ -54,10 +63,12 @@ void channel_groups__init(void)
 /**
  * @brief checks management rights and prevents granting stronger channel permissions
  *
- * @param actor Requesting client with the clients lock held
- * @param permission Create, edit or delete channel groups
- * @param previous Existing definition, or null when creating
- * @param proposed New definition, or null when deleting
+ * @param const client_t* actor -> requesting client
+ * @param permission_t permission -> create, edit or delete channel groups
+ * @param const channel_group_t* previous -> existing definition, or null when creating
+ * @param const channel_group_t* proposed -> new definition, or null when deleting
+ *
+ * @attention the caller holds the clients lock
  *
  * @return boole -> TRUE if the actor may apply the proposed change, otherwise FALSE
  */
@@ -130,8 +141,10 @@ boole channel_groups__can_edit_definition(const client_t *actor, permission_t pe
 /**
  * @brief returns this identity's group in the selected channel
  *
- * @param client Client whose identity is checked with the clients lock held
- * @param channel Channel being read with the channels lock held
+ * @param const client_t* client -> client whose identity is checked
+ * @param const channel_t* channel -> channel being read
+ *
+ * @attention the caller holds the clients and channels locks
  *
  * @return uint64 -> assigned group for an active channel member, otherwise CHANNEL_GROUP_MEMBER
  */
@@ -150,8 +163,10 @@ uint64 channel_groups__role(const client_t *client, const channel_t *channel)
 /**
  * @brief looks up saved membership for channel entry checks
  *
- * @param const client_t* client -> client whose identity is checked with the clients lock held
- * @param const channel_t* channel -> channel being read with the channels lock held
+ * @param const client_t* client -> client whose identity is checked
+ * @param const channel_t* channel -> channel being read
+ *
+ * @attention the caller holds the clients and channels locks
  *
  * @return uint64 -> saved group or temporary admin role, otherwise CHANNEL_GROUP_MEMBER
  */
@@ -187,7 +202,7 @@ uint64 channel_groups__assigned_role(const client_t *client, const channel_t *ch
 /**
  * @brief identifies actions that can be granted within one channel
  *
- * @param permission Action being checked
+ * @param permission_t permission -> action being checked
  *
  * @return boole -> TRUE if the action supports channel permissions, otherwise FALSE
  */
@@ -216,8 +231,8 @@ boole channel_groups__supports(permission_t permission)
 /**
  * @brief reads only actions and powers that can apply inside a channel
  *
- * @param object Proposed or saved channel permissions
- * @param permissions Receives the validated values
+ * @param cJSON* object -> proposed or saved channel permissions
+ * @param group_permissions_t* permissions -> receives the validated values
  *
  * @return boole -> TRUE after copying valid permissions, otherwise FALSE without changing the output
  */
@@ -328,14 +343,16 @@ boole channel_groups__read_permissions(cJSON *object, group_permissions_t *permi
 /**
  * @brief writes channel permissions without unrelated server permissions
  *
- * @param permissions Channel group values to save or send
+ * @param const group_permissions_t* permissions -> channel group values to save or send
  *
  * @return cJSON* -> new permissions object for the caller to free, or NULL on allocation failure
  */
 cJSON *channel_groups__write_permissions(const group_permissions_t *permissions)
 {
-    cJSON *object = cJSON_CreateObject();
+    cJSON *object = NULL_POINTER;
     uint64 i = 0;
+
+    object = cJSON_CreateObject();
 
     // write the permissions
     for (i = 0; i < PERMISSION_COUNT; i++)
@@ -377,8 +394,8 @@ json_failure:
 /**
  * @brief checks a channel group's grant for an action that can be limited to a channel
  *
- * @param role Saved channel group ID
- * @param permission Action being checked
+ * @param uint64 role -> saved channel group ID
+ * @param permission_t permission -> action being checked
  *
  * @return boole -> TRUE if the existing group grants this supported action, otherwise FALSE
  */
@@ -390,8 +407,8 @@ boole channel_groups__allows(uint64 role, permission_t permission)
 /**
  * @brief reads a channel group's power without searching memberships per media packet
  *
- * @param group_id Assigned channel group
- * @param power Numerical permission
+ * @param uint64 group_id -> assigned channel group
+ * @param permission_power_t power -> numerical permission
  *
  * @return uint64 -> configured channel power, or zero if disabled, unsupported or unavailable
  */
@@ -415,20 +432,24 @@ cstring channel_groups__power_name(permission_power_t power)
 /**
  * @brief prevents a channel assignment from granting rights the actor does not hold
  *
- * @param actor Client making the change with the clients lock held
- * @param target Client receiving the assignment
- * @param channel Affected channel with the channels lock held
- * @param group_id New group, or zero to remove the assignment
+ * @param const client_t* actor -> client making the change
+ * @param const client_t* target -> client receiving the assignment
+ * @param const channel_t* channel -> affected channel
+ * @param uint64 group_id -> new group, or zero to remove the assignment
+ *
+ * @attention the caller holds the clients and channels locks
  *
  * @return boole -> TRUE if the assignment is permitted, otherwise FALSE
  */
 boole channel_groups__can_assign(const client_t *actor, const client_t *target, const channel_t *channel, uint64 group_id)
 {
-    uint64 target_group = channel_groups__role(target, channel);
+    uint64 target_group = 0;
     uint64 available = 0;
     uint64 i = 0;
 
-    // check the group index; zero means removing the channel assignment
+    target_group = channel_groups__role(target, channel);
+
+    // a zero group ID clears the assignment
     if (group_id >= CHANNEL_GROUP_LIMIT)
     {
         return FALSE;
@@ -498,9 +519,11 @@ boole channel_groups__can_assign(const client_t *actor, const client_t *target, 
 /**
  * @brief combines server rights with rights assigned in this channel
  *
- * @param client Client making the request with the clients lock held
- * @param channel Channel being changed with the channels lock held
- * @param permission Requested action
+ * @param const client_t* client -> client making the request
+ * @param const channel_t* channel -> channel being changed
+ * @param permission_t permission -> requested action
+ *
+ * @attention the caller holds the clients and channels locks
  *
  * @return boole -> TRUE if the combined permissions allow the action, otherwise FALSE
  */
@@ -512,10 +535,12 @@ boole channel_groups__is_allowed(const client_t *client, const channel_t *channe
 /**
  * @brief checks moderation rights and protection in the affected channel
  *
- * @param actor Client requesting the action with the clients lock held
- * @param target Client affected by the action
- * @param channel Target's channel with the channels lock held
- * @param permission Move, channel kick, mute or stream stop
+ * @param const client_t* actor -> client requesting the action
+ * @param const client_t* target -> client affected by the action
+ * @param const channel_t* channel -> target's channel
+ * @param permission_t permission -> move, channel kick, mute or stream stop
+ *
+ * @attention the caller holds the clients and channels locks
  *
  * @return boole -> TRUE if the actor may moderate this target, otherwise FALSE
  */
@@ -539,7 +564,7 @@ boole channel_groups__can_moderate(const client_t *actor, const client_t *target
         return TRUE;
     }
 
-    // check moving server-wide
+    // check permission to move clients across the server
     if (permission == PERMISSION_MOVE_CLIENTS)
     {
         return permissions__can_moderate(actor, target, permission);
@@ -552,16 +577,18 @@ boole channel_groups__can_moderate(const client_t *actor, const client_t *target
 /**
  * @brief adds, changes or removes one saved channel assignment
  *
- * @param channel Channel being changed with the channels write lock held
- * @param identity Authenticated identity hash
- * @param role New group, with Member removing the stored assignment
+ * @param channel_t* channel -> channel being changed
+ * @param cstring identity -> authenticated identity hash
+ * @param uint64 role -> new group, with Member removing the stored assignment
+ *
+ * @attention the caller holds the channels write lock
  *
  * @return boole -> TRUE if the assignment was applied or already absent, otherwise FALSE
  */
 boole channel_groups__set(channel_t *channel, cstring identity, uint64 role)
 {
     uint64 i = 0;
-    channel_group_member_t member;
+    channel_group_member_t member = { 0 };
 
     // check arguments
     if (role >= CHANNEL_GROUP_LIMIT || identity == NULL_POINTER)
@@ -581,18 +608,18 @@ boole channel_groups__set(channel_t *channel, cstring identity, uint64 role)
         return FALSE;
     }
 
+    DBG_CLIENT_MESSAGE log_info("%s", "applying a channel role request");
+
     // update existing member
     for (i = 0; i < cvector_size(channel->group_members); i++)
     {
         if (clib__strcmp(channel->group_members[i].identity, identity) == 0)
         {
-            if (role == CHANNEL_GROUP_MEMBER && channel->group_members[i].muted_until_ms == 0)
+            channel->group_members[i].role = role;
+            if (role == CHANNEL_GROUP_MEMBER)
             {
-                cvector_erase(channel->group_members, i);
-            }
-            else
-            {
-                channel->group_members[i].role = role;
+                // keep any active mute
+                _channel_groups_internal__remove_unused_member(channel, i);
             }
             return TRUE;
         }
@@ -604,14 +631,7 @@ boole channel_groups__set(channel_t *channel, cstring identity, uint64 role)
         return TRUE;
     }
 
-    // check the member limit
-    if (cvector_size(channel->group_members) >= MAX_SERVER_SLOTS)
-    {
-        return FALSE;
-    }
-
     // add new member
-    clib__memset(&member, 0, sizeof(member));
     clib__memcpy(member.identity, identity, clib__strlen(identity));
     member.role = role;
     if (_channel_groups_internal__append_member(channel, &member) == FALSE)
@@ -626,7 +646,11 @@ boole channel_groups__set(channel_t *channel, cstring identity, uint64 role)
 /**
  * @brief updates saved powers when a client enters a channel or changes channel group
  *
- * @param client Client to update with the clients write lock and channels lock held
+ * @param client_t* client -> client to update
+ *
+ * @attention the caller holds the clients write lock and channels lock
+ *
+ * @return void
  */
 void channel_groups__refresh(client_t *client)
 {
@@ -639,12 +663,16 @@ void channel_groups__refresh(client_t *client)
 /**
  * @brief loads channel rights and an unexpired mute into the connected client
  *
- * @param client Client to update with clients, channels and groups locks held
+ * @param client_t* client -> client to update
+ *
+ * @attention the caller holds the clients, channels and groups locks
+ *
+ * @return void
  */
 void channel_groups__refresh_locked(client_t *client)
 {
     uint64 i = 0;
-    uint64 now = 0;
+    uint64 now_ms = 0;
     char identity[IDENTITY_HASH_MAX_LENGTH] = { 0 };
 
     // check the client
@@ -668,10 +696,10 @@ void channel_groups__refresh_locked(client_t *client)
 
     // read the mute time
     util__hash_password_to_base64(client->public_key, identity, sizeof(identity));
-    util__get_monotonic_ms(&now);
+    util__get_monotonic_ms(&now_ms);
     for (i = 0; i < cvector_size(g_channel_array[client->channel_id].group_members); i++)
     {
-        if (clib__strcmp(g_channel_array[client->channel_id].group_members[i].identity, identity) == 0 && g_channel_array[client->channel_id].group_members[i].muted_until_ms > now)
+        if (clib__strcmp(g_channel_array[client->channel_id].group_members[i].identity, identity) == 0 && g_channel_array[client->channel_id].group_members[i].muted_until_ms > now_ms)
         {
             client->muted_until_ms = g_channel_array[client->channel_id].group_members[i].muted_until_ms;
         }
@@ -684,16 +712,18 @@ void channel_groups__refresh_locked(client_t *client)
 /**
  * @brief stores a temporary mute by identity so reconnecting does not remove it
  *
- * @param channel Affected channel with the channels write lock held
- * @param identity Authenticated identity hash
- * @param until_ms Monotonic expiry, or zero to unmute
+ * @param channel_t* channel -> affected channel
+ * @param cstring identity -> authenticated identity hash
+ * @param uint64 until_ms -> monotonic expiry, or zero to unmute
+ *
+ * @attention the caller holds the channels write lock
  *
  * @return boole -> TRUE if the mute was applied or already absent, otherwise FALSE
  */
 boole channel_groups__mute(channel_t *channel, cstring identity, uint64 until_ms)
 {
     uint64 i = 0;
-    channel_group_member_t member;
+    channel_group_member_t member = { 0 };
 
     // check the identity
     if (identity == NULL_POINTER)
@@ -713,12 +743,18 @@ boole channel_groups__mute(channel_t *channel, cstring identity, uint64 until_ms
         return FALSE;
     }
 
+    DBG_CLIENT_MESSAGE log_info("%s", "applying a channel mute request");
+
     // update existing member
     for (i = 0; i < cvector_size(channel->group_members); i++)
     {
         if (clib__strcmp(channel->group_members[i].identity, identity) == 0)
         {
             channel->group_members[i].muted_until_ms = until_ms;
+            if (until_ms == 0 && channel->group_members[i].role == CHANNEL_GROUP_MEMBER)
+            {
+                _channel_groups_internal__remove_unused_member(channel, i);
+            }
             return TRUE;
         }
     }
@@ -729,14 +765,7 @@ boole channel_groups__mute(channel_t *channel, cstring identity, uint64 until_ms
         return TRUE;
     }
 
-    // check the member limit
-    if (cvector_size(channel->group_members) >= MAX_SERVER_SLOTS)
-    {
-        return FALSE;
-    }
-
     // add new member
-    clib__memset(&member, 0, sizeof(member));
     clib__memcpy(member.identity, identity, clib__strlen(identity));
     member.muted_until_ms = until_ms;
     if (_channel_groups_internal__append_member(channel, &member) == FALSE)
@@ -749,58 +778,141 @@ boole channel_groups__mute(channel_t *channel, cstring identity, uint64 until_ms
 }
 
 /**
- * @brief frees assignments before a channel slot is cleared
+ * @brief reclaims unused assignments while preserving active mutes
  *
- * @param channel Channel being removed with the channels write lock held
- */
-void channel_groups__clear(channel_t *channel)
-{
-    cvector_free(channel->group_members);
-    channel->group_members = NULL_POINTER;
-}
-
-/**
- * @brief loads channel assignments from the settings file during startup
+ * @param channel_t* channel -> channel whose member list is compacted
+ * @param uint64 removed_role -> deleted group ID or CHANNEL_GROUP_MEMBER for expiry alone
  *
- * @param channel Channel receiving the assignments
- * @param members Saved array of identity hashes and channel roles
+ * @attention the caller holds the channels write lock
+ *
+ * @return void
  */
-void channel_groups__read(channel_t *channel, cJSON *members)
+void channel_groups__prune_members(channel_t *channel, uint64 removed_role)
 {
-    cJSON *member = NULL_POINTER;
-    cJSON *identity = NULL_POINTER;
-    cJSON *role = NULL_POINTER;
+    uint64 count = 0;
+    uint64 retained = 0;
+    uint64 i = 0;
+    uint64 now_ms = 0;
+    channel_group_member_t *member = NULL_POINTER;
 
-    // check the array
-    if (!cJSON_IsArray(members))
+    count = cvector_size(channel->group_members);
+    if (count == 0)
     {
         return;
     }
 
-    // read each member
+    // retain valid entries
+    util__get_monotonic_ms(&now_ms);
+    for (i = 0; i < count; i++)
+    {
+        member = &channel->group_members[i];
+        if (member->role == removed_role)
+        {
+            member->role = CHANNEL_GROUP_MEMBER;
+        }
+        if (member->muted_until_ms <= now_ms)
+        {
+            member->muted_until_ms = 0;
+            if (member->role == CHANNEL_GROUP_MEMBER)
+            {
+                continue;
+            }
+        }
+        if (retained != i)
+        {
+            channel->group_members[retained] = *member;
+        }
+        retained++;
+    }
+
+    // clear unused slots
+    if (retained < count)
+    {
+        clib__null_memory(&channel->group_members[retained], (count - retained) * sizeof(channel_group_member_t));
+        cvector_set_size(channel->group_members, retained);
+        DBG_CLIENT_MESSAGE log_info("Released %llu unused channel memberships", count - retained);
+    }
+}
+
+/**
+ * @brief frees assignments before a channel slot is cleared
+ *
+ * @param channel_t* channel -> channel being removed
+ *
+ * @attention the caller holds the channels write lock
+ *
+ * @return void
+ */
+void channel_groups__clear(channel_t *channel)
+{
+    if (channel->group_members != NULL_POINTER)
+    {
+        clib__null_memory(channel->group_members, cvector_size(channel->group_members) * sizeof(channel_group_member_t));
+        cvector_free(channel->group_members);
+        channel->group_members = NULL_POINTER;
+    }
+}
+
+/**
+ * @brief restores all channel assignments before the channel opens
+ *
+ * @param channel_t* channel -> empty channel receiving the saved assignments
+ * @param cJSON* members -> borrowed membership array or NULL_POINTER for older settings
+ *
+ * @attention the startup caller must stop loading on failure
+ *
+ * @return boole -> TRUE when every assignment was restored
+ */
+boole channel_groups__read(channel_t *channel, cJSON *members)
+{
+    cJSON *member = NULL_POINTER;
+    cJSON *identity = NULL_POINTER;
+    cJSON *role = NULL_POINTER;
+    uint64 group_id = 0;
+
+    // allow older settings
+    if (members == NULL_POINTER)
+    {
+        return TRUE;
+    }
+    if (!cJSON_IsArray(members))
+    {
+        return FALSE;
+    }
+
+    // restore each assignment
     cJSON_ArrayForEach(member, members)
     {
         identity = cJSON_GetObjectItemCaseSensitive(member, "identity");
         role = cJSON_GetObjectItemCaseSensitive(member, "role");
-        if (cJSON_IsString(identity) && cJSON_IsNumber(role) && role->valuedouble >= 0 && role->valuedouble < CHANNEL_GROUP_LIMIT && role->valuedouble == role->valueint)
+        if (!cJSON_IsString(identity) || !util__json_read_uint64(role, CHANNEL_GROUP_LIMIT - 1, &group_id) || (group_id != CHANNEL_GROUP_MEMBER && !g_channel_groups[group_id].is_existing) || !channel_groups__set(channel, identity->valuestring, group_id))
         {
-            channel_groups__set(channel, identity->valuestring, (uint64)role->valueint);
+            DBG_SETTINGS log_error("Unable to restore all channel group assignments");
+
+            // discard partial assignments
+            channel_groups__clear(channel);
+            return FALSE;
         }
     }
+    return TRUE;
 }
 
 /**
  * @brief writes channel assignments for persistence
  *
- * @param channel Channel being read with the channels lock held
+ * @param const channel_t* channel -> channel being read
+ *
+ * @attention the caller holds the channels lock
  *
  * @return cJSON* -> new membership array for the caller to free, or NULL on allocation failure
  */
 cJSON *channel_groups__write(const channel_t *channel)
 {
-    cJSON *members = cJSON_CreateArray();
+    cJSON *members = NULL_POINTER;
     cJSON *member = NULL_POINTER;
     uint64 i = 0;
+
+    members = cJSON_CreateArray();
 
     // write each member
     for (i = 0; i < cvector_size(channel->group_members); i++)
@@ -837,7 +949,7 @@ json_failure:
 /**
  * @brief loads custom channel group definitions at startup
  *
- * @param catalog Saved definitions, separate from server groups
+ * @param cJSON* catalog -> saved definitions, separate from server groups
  *
  * @return boole -> TRUE if the catalog was absent or loaded, otherwise FALSE for invalid data
  */
@@ -861,6 +973,8 @@ boole channel_groups__load_catalog(cJSON *catalog)
     {
         return FALSE;
     }
+
+    DBG_SETTINGS log_info("%s", "loading saved channel groups");
 
     // read each group
     cJSON_ArrayForEach(entry, catalog)
@@ -906,15 +1020,17 @@ boole channel_groups__load_catalog(cJSON *catalog)
 /**
  * @brief writes channel group names and icons, optionally including their permissions
  *
- * @param include_permissions Whether the recipient may read permission values
+ * @param boole include_permissions -> whether the recipient may read permission values
  *
  * @return cJSON* -> new catalog array for the caller to free, or NULL on allocation failure
  */
 cJSON *channel_groups__write_catalog(boole include_permissions)
 {
-    cJSON *catalog = cJSON_CreateArray();
+    cJSON *catalog = NULL_POINTER;
     cJSON *entry = NULL_POINTER;
     uint64 i = 0;
+
+    catalog = cJSON_CreateArray();
 
     // write each group
     for (i = 1; i < CHANNEL_GROUP_LIMIT; i++)
@@ -964,21 +1080,60 @@ json_failure:
 }
 
 /**
+ * @brief removes an unassigned member unless a mute is still active
+ *
+ * @param channel_t* channel -> channel owning this membership
+ * @param uint64 index -> current index of a member without a role
+ *
+ * @attention the caller holds the channels write lock
+ *
+ * @return void
+ */
+static void _channel_groups_internal__remove_unused_member(channel_t *channel, uint64 index)
+{
+    uint64 now_ms = 0;
+    uint64 until_ms = 0;
+
+    // preserve active mutes
+    until_ms = channel->group_members[index].muted_until_ms;
+    if (until_ms != 0 && (!util__get_monotonic_ms(&now_ms) || until_ms > now_ms))
+    {
+        return;
+    }
+
+    // clear the vacated slot
+    cvector_erase(channel->group_members, index);
+    clib__null_memory(&channel->group_members[cvector_size(channel->group_members)], sizeof(channel_group_member_t));
+}
+
+/**
  * @brief appends a member without losing the old vector on allocation failure
  *
- * @param channel_t* channel -> channel being changed with the channels write lock held
+ * @param channel_t* channel -> channel being changed
  * @param const channel_group_member_t* member -> member record to copy into the vector
+ *
+ * @attention the caller holds the channels write lock
  *
  * @return boole -> TRUE if appended, otherwise FALSE with the old vector intact
  */
 static boole _channel_groups_internal__append_member(channel_t *channel, const channel_group_member_t *member)
 {
-    uint64 count = cvector_size(channel->group_members);
-    uint64 capacity = cvector_capacity(channel->group_members);
+    uint64 count = 0;
+    uint64 capacity = 0;
     uint64 new_capacity = 0;
     uint64 bytes = 0;
     cvector_metadata_t *old_storage = NULL_POINTER;
     cvector_metadata_t *new_storage = NULL_POINTER;
+
+    count = cvector_size(channel->group_members);
+    capacity = cvector_capacity(channel->group_members);
+
+    // reclaim expired mutes first
+    if (count != 0 && (count == capacity || count >= MAX_SERVER_SLOTS))
+    {
+        channel_groups__prune_members(channel, CHANNEL_GROUP_MEMBER);
+        count = cvector_size(channel->group_members);
+    }
 
     // check the member limit
     if (count >= MAX_SERVER_SLOTS)

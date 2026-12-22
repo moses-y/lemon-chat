@@ -3,9 +3,8 @@
 // here a frame is one Opus packet. in audio.js it is one stereo sample pair
 
 // state private to this file
-var encoder = null;        // the microphone's encoder
+var encoder = null; // the microphone's encoder
 var stream_encoder = null; // separate encoder for a video stream's sound. null when no stream audio is active
-
 
 // Opus tuning constants. keep decoder output stereo, the sample rate at 48000 and the reset control at 4028
 // playback buffering in audio.js also affects listener delay
@@ -58,31 +57,29 @@ var OPUS_DECODER_IDLE_TICKS_BEFORE_RELEASE = Math.round(OPUS_DECODER_IDLE_RELEAS
 var OPUS_HOUSEKEEPING_TICKS_PER_SECOND = Math.round(1000 / OPUS_TICK_INTERVAL_MS);
 
 // a separate stereo encoder keeps stream audio independent of microphone codec state
-var OPUS_STREAM_SOUND_APPLICATION = 2049;     // OPUS_APPLICATION_AUDIO
+var OPUS_STREAM_SOUND_APPLICATION = 2049; // OPUS_APPLICATION_AUDIO
 var OPUS_STREAM_SOUND_FRAME_DURATION_MS = 20; // one packet per 20 ms, the length of a capture chunk
-var OPUS_STREAM_SOUND_BITRATE = 96000;        // bits per second for both channels together
+var OPUS_STREAM_SOUND_BITRATE = 96000; // bits per second for both channels together
 
 // fixed Opus ABI constants
 var OPUS_CTL_RESET_STATE = 4028; // OPUS_RESET_STATE from opus_defines.h
 var OPUS_CTL_SET_BITRATE = 4002; // OPUS_SET_BITRATE_REQUEST from opus_defines.h
+var OPUS_CTL_SET_DTX = 4016; // OPUS_SET_DTX_REQUEST from opus_defines.h
 
-
-var custom_typeof = (function (global)
+var custom_typeof = (function(global)
 {
     var cache = {};
-    return function (obj)
+    return function(obj)
     {
         var key;
         return obj === null ? 'null' // null
             : obj === global ? 'global' // window in browser or global in nodejs
-                : (key = typeof obj) !== 'object' ? key // basic: string, boolean, number, undefined, function
-                    : obj.nodeType ? 'object' // DOM element
-                        : cache[key = ({}).toString.call(obj)] // cached. date, regexp, error, object, array, math
-                        || (cache[key] = key.slice(8, -1).toLowerCase()); // get XXXX from [object XXXX], and cache it
+            : (key = typeof obj) !== 'object' ? key // basic: string, boolean, number, undefined, function
+            : obj.nodeType ? 'object' // DOM element
+            : cache[key = ({}).toString.call(obj)] // cached. date, regexp, error, object, array, math
+            || (cache[key] = key.slice(8, -1).toLowerCase()); // get XXXX from [object XXXX], and cache it
     };
 }(this));
-
-
 
 /**
  * @brief allocates an Opus encoder and resamplers for the supplied input rate
@@ -100,6 +97,7 @@ function OpusEncoder(application, frameDuration, sampleRate, originalRate, chann
 {
     let err = 0;
     this.handle = this.bufPtr = this.outPtr = 0;
+    this.dtx = false;
     this.originalRate = originalRate;
     this.sampleRate = sampleRate;
     this.channels = channels;
@@ -146,7 +144,7 @@ function OpusEncoder(application, frameDuration, sampleRate, originalRate, chann
  *
  * @return void
  */
-OpusEncoder.prototype.refresh_heap_views_if_detached = function ()
+OpusEncoder.prototype.refresh_heap_views_if_detached = function()
 {
     if (this.buf.buffer === Module.HEAPF32.buffer)
     {
@@ -162,7 +160,7 @@ OpusEncoder.prototype.refresh_heap_views_if_detached = function ()
  *
  * @return void
  */
-OpusEncoder.prototype.reset = function ()
+OpusEncoder.prototype.reset = function()
 {
 
     if (this.buf && this.buf.length > 0)
@@ -173,7 +171,6 @@ OpusEncoder.prototype.reset = function ()
     this.bufPos = 0;
 
     console.log("opus encoder reset");
-
 
     if (this.resampler)
     {
@@ -200,7 +197,7 @@ OpusEncoder.prototype.reset = function ()
  *
  * @return array|undefined ArrayBuffer packets, or undefined when no packet completes or encoding fails
  */
-OpusEncoder.prototype.encode = function (samples)
+OpusEncoder.prototype.encode = function(samples)
 {
     // the microphone rate is fixed at construction, so this path uses one resampler
 
@@ -214,7 +211,8 @@ OpusEncoder.prototype.encode = function (samples)
         try
         {
             samples = this.resampler.process(samples);
-        } catch (e)
+        }
+        catch (e)
         {
             console.log(e);
             return;
@@ -238,6 +236,12 @@ OpusEncoder.prototype.encode = function (samples)
             {
                 console.log("encoder error");
                 return;
+            }
+
+            // Opus marks these frames as silence
+            if (this.dtx && ret <= 2)
+            {
+                continue;
             }
             result = (new Uint8Array(this.out.subarray(0, ret))).buffer;
             packets.push(result);
@@ -257,7 +261,7 @@ OpusEncoder.prototype.encode = function (samples)
  *
  * @return array|undefined ArrayBuffer packets, or undefined when no packet completes or encoding fails
  */
-OpusEncoder.prototype.encode_mp3_chunk = function (samples, input_pcm_sample_rate)
+OpusEncoder.prototype.encode_mp3_chunk = function(samples, input_pcm_sample_rate)
 {
     // only 44100 Hz input needs this resampler
 
@@ -271,7 +275,8 @@ OpusEncoder.prototype.encode_mp3_chunk = function (samples, input_pcm_sample_rat
         try
         {
             samples = this.resampler_44100kHz_to_48000kHz.process(samples);
-        } catch (e)
+        }
+        catch (e)
         {
             console.log(e);
             return;
@@ -307,29 +312,34 @@ OpusEncoder.prototype.encode_mp3_chunk = function (samples, input_pcm_sample_rat
 }
 
 /**
- * @brief sets the Opus bitrate in bits per second
- * the variadic control value is passed through a four byte heap allocation
+ * @brief passes an integer to the variadic Opus control function
  *
- * @param number bitrate -> bits per second
+ * @param number request -> Opus control code
+ * @param number value -> setting for this encoder
  *
- * @return void
+ * @return boolean -> true when Opus accepted the setting
  */
-OpusEncoder.prototype.set_bitrate = function (bitrate)
+OpusEncoder.prototype.set_control = function(request, value)
 {
-    var pointer = Module._malloc(4);
-
-    Module.HEAP32[pointer >> 2] = bitrate;
-
+    const pointer = Module._malloc(4);
+    if (!pointer)
+    {
+        return false;
+    }
     try
     {
-        _opus_encoder_ctl(this.handle, OPUS_CTL_SET_BITRATE, pointer);
+        Module.HEAP32[pointer >> 2] = value;
+        return _opus_encoder_ctl(this.handle, request, pointer) === 0;
     }
-    catch (ctl_error)
+    catch (error)
     {
-        console.log("opus encoder set bitrate failed: " + ctl_error);
+        console.log("Opus control failed: " + error);
+        return false;
     }
-
-    Module._free(pointer);
+    finally
+    {
+        Module._free(pointer);
+    }
 }
 
 /**
@@ -337,7 +347,7 @@ OpusEncoder.prototype.set_bitrate = function (bitrate)
  *
  * @return void
  */
-OpusEncoder.prototype.destroy = function ()
+OpusEncoder.prototype.destroy = function()
 {
     if (this.handle)
     {
@@ -423,7 +433,7 @@ OpusDecoder.prototype.refresh_heap_views = function()
  *
  * @return number samples per channel produced, negative on an opus error, -1 for an oversize packet
  */
-OpusDecoder.prototype.decode = function (payload)
+OpusDecoder.prototype.decode = function(payload)
 {
     // the output capacity and returned sample count are per channel
     // decoded samples remain in this.pcm
@@ -450,7 +460,7 @@ OpusDecoder.prototype.decode = function (payload)
  *
  * @return number samples per channel written into this.pcm, 0 when unable
  */
-OpusDecoder.prototype.conceal_lost_frame = function ()
+OpusDecoder.prototype.conceal_lost_frame = function()
 {
     if (this.last_decoded_frame_size <= 0)
     {
@@ -472,7 +482,7 @@ OpusDecoder.prototype.conceal_lost_frame = function ()
  *
  * @return void
  */
-OpusDecoder.prototype.destroy = function ()
+OpusDecoder.prototype.destroy = function()
 {
     if (this.handle)
     {
@@ -488,7 +498,6 @@ OpusDecoder.prototype.destroy = function ()
 
 var IS_WORKER = !global.document && !!global.postMessage;
 var IS_CURRENT_THREAD_WORKER = IS_WORKER && /blob:/i.test((global.location || {}).protocol);
-
 
 /**
  * @brief creates a worker from moduleFactory with the requested THREAD_NAME
@@ -517,7 +526,6 @@ function audio_opus_glue__create_new_webworker_in_same_file(worker_name)
         console.log("[patcher] " + worker_name + " patched at " + replace_start_index);
     }
 
-
     let worker_url = URL.createObjectURL(new Blob(['(', code, ')();'], { type: 'text/javascript' }));
     let newly_created_worker = new global.Worker(worker_url);
     console.log("webworker created: " + worker_name);
@@ -526,9 +534,7 @@ function audio_opus_glue__create_new_webworker_in_same_file(worker_name)
     return newly_created_worker;
 }
 
-
 // worker replies are handled by dispatch__mainthread_onmessage in dispatch.js
-
 
 /**
  * @brief handles encoder setup, reset and microphone or MP3 encoding
@@ -549,7 +555,8 @@ function audio_opus_glue__opus_encoder_worker_onmessage(e)
             return;
         }
 
-        global.postMessage({
+        global.postMessage(
+        {
             type: "opus_encoder_worker__encode_result",
             value: opus_data_chunks
         });
@@ -560,6 +567,13 @@ function audio_opus_glue__opus_encoder_worker_onmessage(e)
         if (encoder != null)
         {
             encoder.bufPos = 0;
+
+            // only hands free microphone capture requests DTX
+            const dtx = e.data.dtx === true;
+            if (encoder.dtx !== dtx && encoder.set_control(OPUS_CTL_SET_DTX, dtx ? 1 : 0))
+            {
+                encoder.dtx = dtx;
+            }
 
             // rebuild the resampler to discard filter history from the previous transmission
             if (encoder.resampler != null)
@@ -590,7 +604,8 @@ function audio_opus_glue__opus_encoder_worker_onmessage(e)
             return;
         }
 
-        global.postMessage({
+        global.postMessage(
+        {
             type: "opus_encoder_worker__encode_result",
             value: opus_data_chunks
         });
@@ -616,7 +631,7 @@ function audio_opus_glue__opus_encoder_worker_onmessage(e)
             stream_encoder.destroy();
         }
         stream_encoder = new OpusEncoder(OPUS_STREAM_SOUND_APPLICATION, OPUS_STREAM_SOUND_FRAME_DURATION_MS, 48000, e.data.sampleRate, 2, 0);
-        stream_encoder.set_bitrate(OPUS_STREAM_SOUND_BITRATE);
+        stream_encoder.set_control(OPUS_CTL_SET_BITRATE, OPUS_STREAM_SOUND_BITRATE);
     }
     else if (e.data.type == "encode_stream")
     {
@@ -633,7 +648,8 @@ function audio_opus_glue__opus_encoder_worker_onmessage(e)
             return;
         }
 
-        global.postMessage({
+        global.postMessage(
+        {
             type: "opus_encoder_worker__stream_encode_result",
             value: stream_opus_packets
         });
@@ -647,7 +663,6 @@ function audio_opus_glue__opus_encoder_worker_onmessage(e)
         }
     }
 }
-
 
 var opus_decoder_worker_interval;
 var opus_decoder_worker_clients_opus_data = [];
@@ -675,6 +690,8 @@ var opus_decoder_worker_concealed_frame_count = 0;
 // direct playback sends decoded PCM to the worklet through a MessageChannel
 // null selects the fallback mixing timer
 var opus_decoder_direct_worklet_port = null;
+var opus_decoder_mute_generation = 0;
+var opus_decoder_muted_senders = new Set();
 
 /**
  * @brief finds a sender's decoder or claims a pool slot
@@ -728,7 +745,8 @@ function audio_opus_glue__opus_decoder_worker_get_decoder_for_sender(sender_clie
     _opus_decoder_ctl(opus_decoder_pool[pool_index].handle, OPUS_CTL_RESET_STATE);
     opus_decoder_pool[pool_index].last_decoded_frame_size = 0;
 
-    opus_decoder_sender_map.set(sender_client_id, {
+    opus_decoder_sender_map.set(sender_client_id,
+    {
         pool_index: pool_index,
         last_used_tick: opus_decoder_tick_counter,
         last_sequence_number: null,
@@ -754,7 +772,6 @@ function audio_opus_glue__opus_decoder_worker_release_idle_decoders()
         }
     }
 }
-
 
 /**
  * @brief applies sequence checks and decodes a sender packet, optionally concealing gaps
@@ -894,8 +911,10 @@ function audio_opus_glue__opus_decoder_worker_decode_and_pipe(sender_client_id, 
     {
         let decoded_pcm = decoded_frames[frame_index];
 
-        opus_decoder_direct_worklet_port.postMessage({
+        opus_decoder_direct_worklet_port.postMessage(
+        {
             id: sender_client_id,
+            generation: opus_decoder_mute_generation,
             pcm: decoded_pcm
         }, [decoded_pcm.buffer]);
     }
@@ -914,7 +933,8 @@ function audio_opus_glue__opus_decoder_worker_queue_chunk_for_tick(sender_client
     if (!opus_decoder_worker_current_channel_opus_client_ids.includes(sender_client_id))
     {
         opus_decoder_worker_current_channel_opus_client_ids.push(sender_client_id);
-        opus_decoder_worker_current_channel_opus_client_ids.forEach((clientId, index) => {
+        opus_decoder_worker_current_channel_opus_client_ids.forEach((clientId, index) =>
+        {
             opus_decoder_worker_current_channel_opus_client_ids_map.set(clientId, index);
         });
 
@@ -976,7 +996,6 @@ function audio_opus_glue__opus_decoder_worker_interval_function()
     }
 
     // mix one round for each position in the longest sender queue
-
 
     let longestLength = 0;
 
@@ -1044,8 +1063,10 @@ function audio_opus_glue__opus_decoder_worker_interval_function()
             pulse_code_modulation_bytes_for_webaudio[k] = sample > 1.0 ? 1.0 : (sample < -1.0 ? -1.0 : sample);
         }
 
-        global.postMessage({
+        global.postMessage(
+        {
             type: "opus_decoder_worker__decode_result",
+            generation: opus_decoder_mute_generation,
             value: pulse_code_modulation_bytes_for_webaudio
         }, [pulse_code_modulation_bytes_for_webaudio.buffer]);
     }
@@ -1065,19 +1086,41 @@ function audio_opus_glue__opus_decoder_worker_interval_function()
  */
 function audio_opus_glue__opus_decoder_worker_onmessage(event)
 {
-    // voice frame: [4B sender client id][encrypted(2B sequence + opus)]
+    if (event.data.type === "local_audio_mutes")
+    {
+        opus_decoder_mute_generation = event.data.generation;
+        opus_decoder_muted_senders = new Set(event.data.ids);
+        for (const sender_id of opus_decoder_muted_senders)
+        {
+            audio_opus_glue__opus_decoder_worker_onmessage({ data: { type: "discard_sender_audio", sender_id: sender_id } });
+        }
+        return;
+    }
+    // a mute also discards packets waiting for the next decode tick
     if (event.data.type === "discard_sender_audio")
     {
         const sender_id = event.data.sender_id;
+        // clear the sender's Opus history before another sender gets this decoder
         const mapping = opus_decoder_sender_map.get(sender_id);
         if (mapping != null)
         {
+            const decoder = opus_decoder_pool[mapping.pool_index];
+            _opus_decoder_ctl(decoder.handle, OPUS_CTL_RESET_STATE);
+            decoder.refresh_heap_views();
+            decoder.buf.fill(0);
+            decoder.pcm.fill(0);
+            decoder.last_decoded_frame_size = 0;
             opus_decoder_pool_free_indices.push(mapping.pool_index);
             opus_decoder_sender_map.delete(sender_id);
         }
         const queue_index = opus_decoder_worker_current_channel_opus_client_ids.indexOf(sender_id);
         if (queue_index >= 0)
         {
+            for (const chunk of opus_decoder_worker_clients_opus_data[queue_index])
+            {
+                new Uint8Array(chunk.opus_chunk).fill(0);
+            }
+            opus_decoder_worker_clients_opus_data_count -= opus_decoder_worker_clients_opus_data[queue_index].length;
             opus_decoder_worker_clients_opus_data[queue_index] = [];
         }
         if (opus_decoder_direct_worklet_port != null)
@@ -1098,6 +1141,11 @@ function audio_opus_glue__opus_decoder_worker_onmessage(event)
 
         let dataView = new DataView(event.data.value);
         let extracted_client_id = dataView.getInt32(0, true);
+        if (opus_decoder_muted_senders.has(extracted_client_id))
+        {
+            new Uint8Array(event.data.value).fill(0);
+            return;
+        }
         let chunk_entry = {
             sequence_number: dataView.getUint16(4, true),
             opus_chunk: event.data.value.slice(6)

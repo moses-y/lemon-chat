@@ -32,6 +32,7 @@
     text-align: left;
     border-color: transparent;
     border-radius: 0;
+    color: var(--set-field-text, var(--set-text));
     background: transparent;
 }
 
@@ -39,6 +40,7 @@
 #channel-groups-panel .channel-groups-list [aria-pressed="true"]
 {
     background: var(--groups-selected, var(--set-selected, #648aac40));
+    color: var(--set-selected-text, var(--set-text));
 }
 
 #channel-groups-panel .groups-details > form
@@ -55,11 +57,6 @@
     margin: 0;
     font-size: 1.1em;
     flex: 0 0 auto;
-}
-
-#channel-groups-panel .groups-details > p
-{
-    margin: 8px 0;
 }
 
 #channel-groups-panel .groups-table-scroll
@@ -786,7 +783,7 @@
     :is(#groups-dialog, #groups-log-dialog, #groups-icon-picker, #moderation-dialog) .groups-sidebar
     {
         height: auto;
-        min-height: 300px;
+        min-height: 0;
     }
 
     :is(#groups-dialog, #groups-log-dialog, #groups-icon-picker, #moderation-dialog) .groups-columns > *
@@ -803,7 +800,7 @@
 
     :is(#groups-dialog, #groups-log-dialog, #groups-icon-picker, #moderation-dialog) #groups-save-note
     {
-        flex-basis: 100%;
+        flex: 1 1 120px;
     }
 }
 
@@ -984,7 +981,7 @@ body.server-groups-disabled .identity-entry-groups
 
 :is(#groups-dialog, #groups-log-dialog, #groups-icon-picker, #moderation-dialog) .groups-titlebar
 {
-    cursor: move;
+    cursor: default;
     user-select: none;
 }
 
@@ -1337,4 +1334,226 @@ body.server-groups-disabled .identity-entry-groups
 #groups-dialog #channel-groups-panel .groups-permission-table td:first-child
 {
     padding-left: 12px;
+}
+
+@media (max-width: 540px)
+{
+    #channel-groups-footer #channel-groups-edit-status
+    {
+        flex-basis: 100%;
+    }
+}
+
+#groups-dialog .channel-groups-tabs button[data-unsaved]::after
+{
+    content: " *";
+    font-weight: bold;
+}
+
+#groups-dialog .groups-table-scroll
+{
+    container: permissions / inline-size;
+}
+
+/* Place the name above the controls when the editor narrows. */
+@container permissions (max-width: 459px)
+{
+    #groups-dialog .groups-permission-table[data-advanced="true"],
+    #groups-dialog .groups-permission-table[data-advanced="true"] tbody
+    {
+        display: block;
+    }
+
+    #groups-dialog .groups-permission-table[data-advanced="true"] thead
+    {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+
+    #groups-dialog .groups-permission-table[data-advanced="true"] tr:not([hidden])
+    {
+        display: grid;
+        grid-template-columns: minmax(88px, 1fr) 56px 46px 78px;
+        gap: 4px;
+        padding: 4px 6px 8px;
+        border-bottom: 1px solid var(--set-line, rgba(255, 255, 255, 0.14));
+    }
+
+    #channel-groups-panel .groups-permission-table[data-advanced="true"] tr:not([hidden])
+    {
+        grid-template-columns: minmax(88px, 1fr) 56px 78px;
+    }
+
+    #groups-dialog .groups-permission-table[data-advanced="true"] tr.groups-category
+    {
+        padding: 0;
+    }
+
+    #groups-dialog .groups-permission-table[data-advanced="true"] tr > td
+    {
+        min-width: 0;
+        width: auto;
+        padding: 0;
+        border: 0;
+        overflow-wrap: anywhere;
+    }
+
+    #groups-dialog .groups-permission-table[data-advanced="true"] td:first-child
+    {
+        grid-column: 1 / -1;
+    }
+
+    #groups-dialog .groups-permission-table[data-advanced="true"] .groups-permission-name
+    {
+        padding: 2px 0;
+    }
+
+    #groups-dialog #channel-groups-panel .groups-permission-table[data-advanced="true"] td:first-child
+    {
+        padding: 4px 0;
+    }
+
+    #groups-dialog .groups-permission-table[data-advanced="true"] td:nth-child(2) > :is(input, select)
+    {
+        box-sizing: border-box;
+        width: 100%;
+        min-width: 0;
+    }
+
+    #groups-dialog .groups-permission-table[data-advanced="true"] td:not(:first-child)::before
+    {
+        display: block;
+        margin-bottom: 3px;
+        font-size: 12px;
+        line-height: 16px;
+    }
+
+    #groups-dialog .groups-permission-table[data-advanced="true"] td:nth-child(2)::before
+    {
+        content: "Value";
+    }
+
+    #groups-dialog .groups-permission-table[data-advanced="true"] td:nth-child(3)::before
+    {
+        content: "Negate";
+    }
+
+    #groups-dialog .groups-permission-table[data-advanced="true"] td.groups-flag-cell:nth-child(4)::before
+    {
+        content: "Skip";
+    }
+
+    #groups-dialog .groups-permission-table[data-advanced="true"] td.groups-grant-cell::before
+    {
+        content: "Grant";
+    }
+}
+
+@container permissions (max-width: 295px)
+{
+    #groups-dialog .groups-permission-table[data-advanced="true"] tr:not([hidden])
+    {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+/* Keep group selection and permissions together on phones. */
+@media (max-width: 800px), (max-height: 500px) and (pointer: coarse)
+{
+    :root #groups-dialog
+    {
+        min-width: 0;
+        height: calc(100dvh / var(--ui-display-scale, 1) - 12px);
+        max-height: calc(100dvh / var(--ui-display-scale, 1) - 12px);
+        max-width: calc(100dvw / var(--ui-display-scale, 1) - 12px);
+        resize: none;
+    }
+
+    :root #groups-dialog .groups-columns
+    {
+        padding: 6px 8px;
+        gap: 8px;
+        align-items: start;
+        grid-template-columns: minmax(155px, 30%) minmax(0, 1fr);
+    }
+
+    #groups-dialog .groups-columns .groups-sidebar
+    {
+        height: auto;
+        width: 100%;
+        min-height: 0;
+    }
+
+    #groups-dialog .groups-sidebar > label
+    {
+        position: absolute;
+        clip-path: inset(50%);
+        width: 1px;
+        height: 1px;
+    }
+
+    #groups-dialog .groups-sidebar #groups-list,
+    #groups-dialog #channel-groups-panel .channel-groups-list
+    {
+        flex: none;
+        min-height: 0;
+        max-height: clamp(86px, 14dvh, 132px);
+    }
+
+    #groups-dialog .groups-columns .groups-details,
+    #groups-dialog .groups-columns .groups-members-panel
+    {
+        box-sizing: border-box;
+        width: 100%;
+    }
+
+    #groups-dialog .groups-columns .groups-details
+    {
+        height: clamp(390px, 68dvh, 620px);
+    }
+
+    #groups-dialog .groups-footer
+    {
+        padding: 5px 8px;
+        justify-content: flex-end;
+    }
+
+    #groups-dialog .channel-groups-tabs
+    {
+        padding: 4px 8px 0;
+    }
+
+    #groups-dialog .channel-groups-tabs > button
+    {
+        min-height: 34px;
+    }
+}
+
+@media (max-height: 500px) and (min-width: 541px)
+{
+    #groups-dialog .groups-titlebar
+    {
+        justify-content: flex-end;
+    }
+
+    #groups-dialog #groups-window-title
+    {
+        position: absolute;
+        clip-path: inset(50%);
+        width: 1px;
+        height: 1px;
+    }
+
+    #groups-dialog .channel-groups-tabs
+    {
+        box-sizing: border-box;
+        width: calc(100% - 44px);
+        margin-top: -39px;
+        margin-right: 44px;
+        position: relative;
+        flex-shrink: 0;
+    }
 }

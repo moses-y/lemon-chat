@@ -1,3 +1,5 @@
+// this file declares the server information panel
+
 #ifndef LEMON_DESKTOP_UI_SERVER_H
 #define LEMON_DESKTOP_UI_SERVER_H
 

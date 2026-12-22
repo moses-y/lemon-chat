@@ -9,14 +9,17 @@
 #include "../../../third-party/rxi-log/log.h"
 #include "../../../third-party/zhicheng/base64.h"
 
+// static function declarations
+static boole _server_msg_chat_internal__queue_offline_message(client_t *receiver, offline_chat_message_t *entry);
+
 /**
- * @brief metadata are sent, so that the client knows an image is being sent to it
+ * @brief links the sender's local message ID to the server message ID
  *
  * @param client_t* receiver -> the client that sent the message
  * @param uint64 chat_message_id -> id of server message
  * @param uint64 local_message_id -> id of local message
  *
- * @attention this function is used within read lock on clinets array
+ * @attention the caller holds at least the clients read lock
  *
  * @return void
  */
@@ -41,15 +44,15 @@ void server_msg__chat__send_server_chat_message_id_for_local_chat_message_id_to_
 }
 
 /**
- * @brief send chat message itself to client
+ * @brief sends a chat message to one client
  *
  * @param client_t* receiver -> the client that receives the message
  * @param client_t* sender -> the client that sent it
  * @param uint64 server_chat_message_id -> server assigned id of the chat message
  * @param char* chat_message_value -> text content of the chat message
- * @param cstring purpose -> what the sender said the message is for ("conversation", "channel_keys" or "seen_receipt"); the receiving client reads the content only as what the purpose says
+ * @param cstring purpose -> declared message type that the receiver checks after decryption
  *
- * @attention this function is used within read lock on clinets array
+ * @attention the caller holds at least the clients read lock
  *
  * @return void
  */
@@ -57,6 +60,23 @@ void server_msg__chat__send_message_to_single_client(client_t *receiver, client_
 {
     cJSON *root = NULL_POINTER;
     cJSON *message = NULL_POINTER;
+    enum ws_chat_order order = WS_CHAT_PAYLOAD;
+    channel_t *channel = NULL_POINTER;
+
+    // prioritize the current maintainer
+    if (purpose && clib__is_string_equal(purpose, "channel_keys"))
+    {
+        clib__read_lock(&g_channels_global_rwlock_guard);
+        if (sender->channel_id < g_server_settings.max_channel_count)
+        {
+            channel = &g_channel_array[sender->channel_id];
+            if (channel->is_existing && channel->is_channel_maintainer_present && channel->maintainer_id == sender->client_id)
+            {
+                order = WS_CHAT_KEY;
+            }
+        }
+        clib__unlock(&g_channels_global_rwlock_guard);
+    }
 
     // write the debug log
     DBG_SERVER_MESSAGE_HIGH_LVL_PERSPECTIVE log_info("%s", __func__);
@@ -72,19 +92,19 @@ void server_msg__chat__send_message_to_single_client(client_t *receiver, client_
     cJSON_AddNumberToObject(message, "server_chat_message_id", server_chat_message_id);
 
     // send to the receiver
-    server_msg__delivery__send_json_to_client(receiver, root);
+    server_msg__delivery__send_json_in_order(receiver, root, order);
     cJSON_Delete(root);
 }
 
 /**
- * @brief send chat message itself to all clients in same channel
+ * @brief sends the message to all clients in the same channel
  *
  * @param client_t* sender -> client that sent the message
  * @param uint64 channel_id -> channel whose other members receive the message
  * @param uint64 server_chat_message_id -> server assigned id of the chat message
  * @param char* chat_message_value -> message content to forward
  *
- * @attention this function is used within read lock on clinets array
+ * @attention the caller holds at least the clients read lock
  *
  * @return void
  */
@@ -123,7 +143,7 @@ void server_msg__chat__send_message_to_clients_in_same_channel(client_t *sender,
  * @param boole requester_is_admin -> whether the requester is an admin
  * @param char* new_message_value -> new text for an edit, or NULL_POINTER for a delete
  *
- * @attention this function is used within read lock on clients array
+ * @attention the caller holds at least the clients read lock
  *
  * @return void
  */
@@ -161,7 +181,7 @@ void server_msg__chat__send_message_action_to_single_client(client_t *receiver, 
  * @param boole requester_is_admin -> whether the requester is an admin
  * @param char* new_message_value -> new text for an edit, or NULL_POINTER for a delete
  *
- * @attention this function is used within read lock on clients array
+ * @attention the caller holds at least the clients read lock
  *
  * @return void
  */
@@ -233,9 +253,7 @@ void server_msg__chat__send_poke_to_single_client(client_t *receiver, client_t *
  */
 void server_msg__chat__send_typing_indicator(client_t *subject, char *receiver_type, uint64 receiver_id)
 {
-    uint64 i = 0;
     boole is_direct_message = FALSE;
-    client_t *client_in_loop = NULL_POINTER;
     cJSON *root = NULL_POINTER;
     cJSON *message = NULL_POINTER;
 
@@ -253,44 +271,14 @@ void server_msg__chat__send_typing_indicator(client_t *subject, char *receiver_t
     cJSON_AddStringToObject(message, "receiver_type", receiver_type);
     cJSON_AddNumberToObject(message, "receiver_id", (double)receiver_id);
 
-    // find the receivers
-    for (i = 0; i < g_server_settings.max_client_count; i++)
+    // share channel typing notices
+    if (is_direct_message == FALSE)
     {
-        client_in_loop = &g_clients_array[i];
-
-        // skip clients without login
-        if (client_in_loop->is_existing == FALSE || client_in_loop->is_authenticated == FALSE)
-        {
-            continue;
-        }
-
-        // skip music bots
-        if (client_in_loop->is_music_bot == TRUE)
-        {
-            continue;
-        }
-
-        // skip the typing client
-        if (client_in_loop == subject)
-        {
-            continue; // he knows he is typing
-        }
-
-        // a direct message goes to that one person, a channel one to whoever stands in the channel
-        if (is_direct_message == TRUE)
-        {
-            if (client_in_loop->client_id != receiver_id)
-            {
-                continue;
-            }
-        }
-        else if (client_in_loop->channel_id != receiver_id)
-        {
-            continue;
-        }
-
-        // send to this client
-        server_msg__delivery__send_json_to_client(client_in_loop, root);
+        server_msg__delivery__send_json_to_channel(root, receiver_id, subject);
+    }
+    else if (base__is_client_valid_and_not_music_bot(receiver_id) && &g_clients_array[receiver_id] != subject)
+    {
+        server_msg__delivery__send_json_to_client(&g_clients_array[receiver_id], root);
     }
 
     // free the message
@@ -298,24 +286,46 @@ void server_msg__chat__send_typing_indicator(client_t *subject, char *receiver_t
 }
 
 /**
- * @brief removes queued offline messages in time order and sends their encrypted payloads
+ * @brief reports whether the server stored a specific offline message
  *
- * each queued message is sent as a separate offline_chat_message with its original ciphertext
+ * @param client_t* sender -> borrowed client awaiting the result
+ * @param uint64 local_message_id -> message number assigned by the sender
+ * @param cstring result -> borrowed status name
+ *
+ * @attention the caller holds the clients lock
+ *
+ * @return void
+ */
+void server_msg__chat__send_offline_message_result(client_t *sender, uint64 local_message_id, cstring result)
+{
+    cJSON *root = NULL_POINTER;
+    cJSON *message = NULL_POINTER;
+
+    // match the pending message
+    root = server_msg__delivery__new_message("offline_chat_message_result", &message);
+    if (message != NULL_POINTER && cJSON_AddNumberToObject(message, "local_message_id", (double)local_message_id) && cJSON_AddStringToObject(message, "result", result))
+    {
+        DBG_SERVER_MESSAGE log_info("Offline message status %s", result);
+        server_msg__delivery__send_json_to_client(sender, root);
+    }
+    cJSON_Delete(root);
+}
+
+/**
+ * @brief removes offline messages in order once the outgoing queue accepts each copy
  *
  * @param client_t* receiver -> the freshly authenticated client
  *
- *
- * @note takes g_offline_messages_mutex (leaf lock). caller holds the clients lock
+ * @attention hold the clients lock before this function takes the offline messages mutex
  *
  * @return void
  */
 void server_msg__chat__send_queued_offline_messages_to_single_client(client_t *receiver)
 {
-    cJSON *root = NULL_POINTER;
-    cJSON *message = NULL_POINTER;
+    offline_chat_message_t *entry = NULL_POINTER;
     char recipient_identity_hash[BASE64_ENCODE_OUT_SIZE(32)] = { 0 };
     uint64 i = 0;
-    uint64 delivered_count = 0;
+    uint64 queued_count = 0;
     uint64 lowest_sequence_number = 0;
     int64 next_slot = 0;
 
@@ -328,8 +338,7 @@ void server_msg__chat__send_queued_offline_messages_to_single_client(client_t *r
     // hash the public key
     util__hash_password_to_base64(receiver->public_key, recipient_identity_hash, sizeof(recipient_identity_hash));
 
-    // deliver in the order they were sent: repeatedly pick the lowest sequence number still queued
-    // for this identity. the queue is small and this runs once per connect
+    // deliver the oldest queued message for this identity first
     while (TRUE)
     {
         // reset the found slot
@@ -369,40 +378,28 @@ void server_msg__chat__send_queued_offline_messages_to_single_client(client_t *r
             break;
         }
 
-        // create offline chat message
-        root = server_msg__delivery__new_message("offline_chat_message", &message);
-
-        // add text, sender, time
-        cJSON_AddStringToObject(message, "value", g_offline_messages[next_slot].base64_encrypted_message);
-        cJSON_AddStringToObject(message, "sender_identity_hash", g_offline_messages[next_slot].sender_identity_hash);
-        cJSON_AddStringToObject(message, "sender_name", &g_offline_messages[next_slot].sender_name[0]);
-        cJSON_AddNumberToObject(message, "queued_unix_seconds", (double)g_offline_messages[next_slot].queued_unix_seconds);
-        cJSON_AddNumberToObject(message, "sequence_number", (double)g_offline_messages[next_slot].sequence_number);
-
-        // free this one before sending, so a failing send cannot leave it queued forever
-        if (g_offline_messages[next_slot].base64_encrypted_message != NULL_POINTER)
+        // retain unsent messages
+        entry = &g_offline_messages[next_slot];
+        if (!_server_msg_chat_internal__queue_offline_message(receiver, entry))
         {
-            memorymanager__free((nuint)g_offline_messages[next_slot].base64_encrypted_message);
+            pthread_mutex_unlock(&g_offline_messages_mutex);
+            DBG_SERVER_MESSAGE log_info("Offline delivery postponed");
+            break;
         }
-        clib__null_memory(&g_offline_messages[next_slot], sizeof(offline_chat_message_t));
 
-        // unlock the message queue
+        // release the stored copy
+        memorymanager__free((nuint)entry->base64_encrypted_message);
+        clib__null_memory(entry, sizeof(*entry));
         pthread_mutex_unlock(&g_offline_messages_mutex);
 
-        // send to the receiver
-        server_msg__delivery__send_json_to_client(receiver, root);
-
-        // free the message
-        cJSON_Delete(root);
-
         // count the sent message
-        delivered_count++;
+        queued_count++;
     }
 
     // write the debug log
-    if (delivered_count > 0)
+    if (queued_count > 0)
     {
-        DBG_SERVER_MESSAGE log_info("%s %llu %s", "delivered", delivered_count, "offline message(s) on connect \n");
+        DBG_SERVER_MESSAGE log_info("%s %llu %s", "queued", queued_count, "offline message(s) on connect \n");
     }
 }
 
@@ -420,8 +417,11 @@ void server_msg__chat__send_queued_offline_messages_to_single_client(client_t *r
  */
 void server_msg__chat__send_url_resolved_to_single_client(client_t *client, const char *request_id, const char *url, const cJSON *result)
 {
-    cJSON *root = cJSON_CreateObject();
-    cJSON *message = result != NULL_POINTER ? cJSON_Duplicate(result, TRUE) : cJSON_CreateObject();
+    cJSON *root = NULL_POINTER;
+    cJSON *message = NULL_POINTER;
+
+    root = cJSON_CreateObject();
+    message = result != NULL_POINTER ? cJSON_Duplicate(result, TRUE) : cJSON_CreateObject();
 
     // add message to root
     if (!util__json_add_owned_object(root, "message", message))
@@ -444,4 +444,38 @@ void server_msg__chat__send_url_resolved_to_single_client(client_t *client, cons
     // send to the client
     server_msg__delivery__send_json_to_client(client, root);
     cJSON_Delete(root);
+}
+
+/**
+ * @brief queues a complete copy of one stored message for its recipient
+ *
+ * @param client_t* receiver -> borrowed client signing in
+ * @param offline_chat_message_t* entry -> borrowed inbox entry kept on failure
+ *
+ * @attention the caller holds the clients lock and the offline messages mutex
+ *
+ * @return boole -> TRUE when the outgoing queue owns a copy
+ */
+static boole _server_msg_chat_internal__queue_offline_message(client_t *receiver, offline_chat_message_t *entry)
+{
+    cJSON *root = NULL_POINTER;
+    cJSON *message = NULL_POINTER;
+    char *plaintext = NULL_POINTER;
+    boole queued = FALSE;
+
+    // require every field
+    root = server_msg__delivery__new_message("offline_chat_message", &message);
+    if (root != NULL_POINTER && message != NULL_POINTER && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(message, "type")) && cJSON_AddStringToObject(message, "value", entry->base64_encrypted_message) && cJSON_AddStringToObject(message, "sender_identity_hash", entry->sender_identity_hash) && cJSON_AddStringToObject(message, "sender_name", entry->sender_name) && cJSON_AddNumberToObject(message, "queued_unix_seconds", (double)entry->queued_unix_seconds) && cJSON_AddNumberToObject(message, "sequence_number", (double)entry->sequence_number))
+    {
+        plaintext = cJSON_PrintUnformatted(root);
+    }
+    cJSON_Delete(root);
+
+    // queue the copy
+    if (plaintext != NULL_POINTER)
+    {
+        queued = server_msg__delivery__queue_text_to_client(receiver, plaintext);
+        cJSON_free(plaintext);
+    }
+    return queued;
 }

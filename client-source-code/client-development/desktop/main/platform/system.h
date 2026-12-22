@@ -1,3 +1,5 @@
+// this file provides clock, asset and window services for the desktop client
+
 #ifndef LEMON_DESKTOP_SYSTEM_H
 #define LEMON_DESKTOP_SYSTEM_H
 

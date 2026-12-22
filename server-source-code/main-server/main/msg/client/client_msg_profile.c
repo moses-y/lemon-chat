@@ -1,4 +1,5 @@
 // this file checks requests to change usernames and avatars or to view stored identities
+
 #include "client_msg.h"
 #include "../../core/permissions.h"
 #include "../../core/client_session.h"
@@ -12,92 +13,16 @@
 #include "../../../third-party/rxi-log/log.h"
 #include "../../../third-party/zhicheng/base64.h"
 
-// declarations
+// static function declarations
 static boole _client_msg_profile_internal__is_change_client_username_message_valid(cJSON *json_root, uint64 client_id);
 
 /**
- * @brief this function checks if clients username change request json message has all nessecary
- *        fields
- *
- * @param cJSON* json_root -> the parsed client request
- * @param uint64 client_id -> id of the client
- *
- * @attention this function is static, only used within msg/client/client_msg_profile.c
- *
- * @return boole
- */
-static boole _client_msg_profile_internal__is_change_client_username_message_valid(cJSON *json_root, uint64 client_id)
-{
-    cJSON *json_new_username = NULL_POINTER;
-    cJSON *json_client_id = NULL_POINTER;
-    cJSON *json_message_object = NULL_POINTER;
-    uint64 validated_client_id = 0;
-
-    // check the message object
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    if (json_message_object == 0)
-    {
-        // no object is not present under key "message", not valid
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_message_object is null\n");
-        return FALSE;
-    }
-
-    // read name and id
-    json_new_username = cJSON_GetObjectItemCaseSensitive(json_message_object, "new_username");
-    json_client_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "client_id");
-
-    // refuse missing client id
-    if (json_client_id == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_client_id == NULL_POINTER \n");
-        return FALSE;
-    }
-
-    // check the client index
-    if (g_server_settings.max_client_count == 0 || util__json_read_uint64(json_client_id, g_server_settings.max_client_count - 1, &validated_client_id) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_profile_internal__is_change_client_username_message_valid cJSON_IsNumber(client_id) \n");
-        return FALSE;
-    }
-
-    // check client id range
-    if (json_client_id->valueint < 0 || json_client_id->valueint >= g_server_settings.max_client_count)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %d %s", "_client_msg_profile_internal__is_change_client_username_message_valid json_client_id->valueint is not valid ", json_client_id->valueint, "\n");
-        return FALSE;
-    }
-
-    // refuse a missing name
-    if (json_new_username == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " new_username != string \n");
-        return FALSE;
-    }
-
-    // check name is text
-    if (cJSON_IsString(json_new_username) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " new_username != string \n");
-        return FALSE;
-    }
-
-    // refuse missing text
-    if (json_new_username->valuestring == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " new_username->valuestring == NULL \n");
-        return FALSE;
-    }
-
-    return TRUE;
-}
-
-/**
- * @brief this function processes connection check message from client
+ * @brief checks permission to rename a client and announces the new name
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 sender_client_id -> id of the client that sent the request
  *
- * @attention this function uses write lock on clients_global_rwlock_guard
+ * @attention this function takes the clients write lock
  *
  * @return void
  */
@@ -164,7 +89,7 @@ void client_msg__profile__process_change_client_username(cJSON *json_root, uint6
         goto label_client_msg__process_change_client_username_end;
     }
 
-    // the server can disable renaming for ordinary users. admins can still rename clients
+    // allow administrators to rename clients when user renaming is disabled
     if (g_server_settings.is_client_rename_allowed == FALSE && g_clients_array[sender_client_id].is_admin == FALSE)
     {
         server_msg__administration__send_access_denied_to_single_client(&g_clients_array[sender_client_id], NULL_POINTER);
@@ -177,7 +102,7 @@ void client_msg__profile__process_change_client_username(cJSON *json_root, uint6
     {
         // is_existing needs to be guarded with mutex, while opening client, rwlock is not usable
         if (g_clients_array[i].is_existing == FALSE)
-        { // client not is_existing, skip, this needs global lock
+        {
             continue;
         }
 
@@ -230,8 +155,7 @@ label_client_msg__process_change_client_username_end:
     // save and send name
     if (is_change_success == TRUE)
     {
-        // keep the renamed target in this slot until its saved identity and event
-        // are published; both callees already require the clients lock
+        // hold the clients lock through the identity update and announcement
         identity_store__sync_client_identity_in_store(client_to_alter);
         server_msg__profile__send_client_rename_message_to_all_clients(client_to_alter, client_to_alter->username);
     }
@@ -243,14 +167,17 @@ label_client_msg__process_change_client_username_end:
 /**
  * @brief sends stored names and avatars when the server settings and the client's groups allow it
  *
- * @param json_root -> request with no additional fields
- * @param sender_client_id -> client requesting the list
+ * @param cJSON* json_root -> request with no additional fields
+ * @param uint64 sender_client_id -> client requesting the list
+ *
+ * @return void
  */
 void client_msg__profile__process_request_stored_clients(cJSON *json_root, uint64 sender_client_id)
 {
     client_t *client = NULL_POINTER;
 
-    (void)json_root; // the request has no fields to read
+    // ignore the empty request
+    (void)json_root;
 
     // refuse a disabled list
     if (g_server_settings.is_identity_storage_enabled == FALSE || g_server_settings.is_stored_client_list_allowed == FALSE)
@@ -293,13 +220,12 @@ label_client_msg__process_request_stored_clients_end:
 }
 
 /**
- * @brief stores the client's own avatar and broadcasts its change when uploads are allowed
- *        invalid or oversized images are ignored. The identity store keeps a copy
+ * @brief saves a valid avatar for the current identity and announces the change
  *
  * @param cJSON* json_root -> the parsed client request, carries message.base64_avatar
  * @param uint64 sender_client_id -> id of the client that sent the request
  *
- * @note takes the clients write lock while the live avatar and the identity store are updated
+ * @attention this function takes the clients write lock to update the live and saved avatar
  *
  * @return void
  */
@@ -341,8 +267,7 @@ void client_msg__profile__process_avatar_upload(cJSON *json_root, uint64 sender_
     // read the avatar length
     base64_length = clib__utf8_string_length(json_base64_avatar->valuestring);
 
-    // raw image cap -> base64 is ~4/3 of raw (plus a small data-url prefix). oversize/empty uploads are
-    // silently dropped (no error is sent back). also never exceed the store buffer
+    // check the encoded image against both the upload and storage limits
     max_base64_length = (uint64)((g_server_settings.avatar_max_size_bytes * 4) / 3) + 64;
     if (base64_length == 0 || base64_length >= MAX_CLIENT_AVATAR_LENGTH || base64_length > max_base64_length)
     {
@@ -370,8 +295,7 @@ void client_msg__profile__process_avatar_upload(cJSON *json_root, uint64 sender_
         return;
     }
 
-    // store the live avatar on the client (heap, freed on disconnect/replace) so it can be served to
-    // others without a store lookup; also mirror it into the identity store for cross-session persistence
+    // keep a live copy and save the avatar for future sessions
     if (client->base64_avatar != NULL_POINTER)
     {
         memorymanager__free((nuint)client->base64_avatar);
@@ -397,13 +321,12 @@ void client_msg__profile__process_avatar_upload(cJSON *json_root, uint64 sender_
 }
 
 /**
- * @brief clears the client's own live and saved avatar, then broadcasts the change
- *        requires avatar uploads to be allowed
+ * @brief clears the live and saved avatar when avatar changes are allowed
  *
  * @param cJSON* json_root -> the parsed client request (unused, the request carries no fields)
  * @param uint64 sender_client_id -> id of the client that sent the request
  *
- * @note takes the clients write lock while the live avatar and the identity store are updated
+ * @attention this function takes the clients write lock to clear the live and saved avatar
  *
  * @return void
  */
@@ -447,9 +370,11 @@ void client_msg__profile__process_delete_avatar(cJSON *json_root, uint64 sender_
 
     // clear the stored avatar
     util__hash_password_to_base64(client->public_key, identity_hash, sizeof(identity_hash));
-    identity_store__set_identity_avatar_by_hash(identity_hash, ""); // empty string clears it
+    // empty string clears it
+    identity_store__set_identity_avatar_by_hash(identity_hash, "");
 
     // send the change event
+    DBG_CLIENT_MESSAGE log_info("Avatar cleared");
     server_msg__profile__send_avatar_changed_event_to_all_clients(client);
 
     // unlock the clients
@@ -457,13 +382,12 @@ void client_msg__profile__process_delete_avatar(cJSON *json_root, uint64 sender_
 }
 
 /**
- * @brief returns one live avatar, or an empty string when absent
- *        requires avatar uploads to be allowed and a valid client identifier
+ * @brief sends the requested avatar or an empty string when uploads are enabled and the ID is valid
  *
  * @param cJSON* json_root -> the parsed client request, carries message.client_id
  * @param uint64 sender_client_id -> id of the client that sent the request
  *
- * @note takes the clients write lock while the target is read and the response is sent
+ * @attention this function takes the clients write lock while reading and sending the avatar
  *
  * @return void
  */
@@ -516,13 +440,12 @@ void client_msg__profile__process_request_avatar_for_client(cJSON *json_root, ui
 }
 
 /**
- * @brief returns up to 100 requested live avatars when avatar uploads are allowed
- *        clients without avatars are skipped
+ * @brief sends up to 100 requested avatars and skips clients without an image
  *
  * @param cJSON* json_root -> the parsed client request, carries the message.client_ids array
  * @param uint64 sender_client_id -> id of the client that sent the request
  *
- * @note takes the clients write lock for the whole batch loop
+ * @attention this function holds the clients write lock throughout the batch
  *
  * @return void
  */
@@ -574,7 +497,8 @@ void client_msg__profile__process_request_avatars_batch(cJSON *json_root, uint64
         // stop after 100 avatars
         if (sent >= 100)
         {
-            break; // cap one batch so a single request can't blast unbounded work
+            // cap one batch so a single request can't blast unbounded work
+            break;
         }
 
         // skip an invalid id
@@ -587,7 +511,8 @@ void client_msg__profile__process_request_avatars_batch(cJSON *json_root, uint64
         target = &g_clients_array[target_client_id];
         if (target->is_existing == FALSE || target->base64_avatar == NULL_POINTER)
         {
-            continue; // skip clients without a live avatar; the client keeps its placeholder
+            // keep the placeholder for a missing avatar
+            continue;
         }
 
         // send the avatar
@@ -597,4 +522,77 @@ void client_msg__profile__process_request_avatars_batch(cJSON *json_root, uint64
 
     // unlock the clients
     clib__unlock(&g_clients_global_rwlock_guard);
+}
+
+/**
+ * @brief checks the required fields in a username change request
+ *
+ * @param cJSON* json_root -> the parsed client request
+ * @param uint64 client_id -> id of the client
+ *
+ * @return boole -> TRUE when the request fields are valid, otherwise FALSE
+ */
+static boole _client_msg_profile_internal__is_change_client_username_message_valid(cJSON *json_root, uint64 client_id)
+{
+    cJSON *json_new_username = NULL_POINTER;
+    cJSON *json_client_id = NULL_POINTER;
+    cJSON *json_message_object = NULL_POINTER;
+    uint64 validated_client_id = 0;
+
+    // check the message object
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    if (json_message_object == 0)
+    {
+        // no object is not present under key "message", not valid
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_message_object is null\n");
+        return FALSE;
+    }
+
+    // read name and id
+    json_new_username = cJSON_GetObjectItemCaseSensitive(json_message_object, "new_username");
+    json_client_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "client_id");
+
+    // refuse missing client id
+    if (json_client_id == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_client_id == NULL_POINTER \n");
+        return FALSE;
+    }
+
+    // check the client index
+    if (g_server_settings.max_client_count == 0 || util__json_read_uint64(json_client_id, g_server_settings.max_client_count - 1, &validated_client_id) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_profile_internal__is_change_client_username_message_valid cJSON_IsNumber(client_id) \n");
+        return FALSE;
+    }
+
+    // check client id range
+    if (json_client_id->valueint < 0 || json_client_id->valueint >= g_server_settings.max_client_count)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %d %s", "_client_msg_profile_internal__is_change_client_username_message_valid json_client_id->valueint is not valid ", json_client_id->valueint, "\n");
+        return FALSE;
+    }
+
+    // refuse a missing name
+    if (json_new_username == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " new_username != string \n");
+        return FALSE;
+    }
+
+    // check name is text
+    if (cJSON_IsString(json_new_username) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " new_username != string \n");
+        return FALSE;
+    }
+
+    // refuse missing text
+    if (json_new_username->valuestring == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " new_username->valuestring == NULL \n");
+        return FALSE;
+    }
+
+    return TRUE;
 }

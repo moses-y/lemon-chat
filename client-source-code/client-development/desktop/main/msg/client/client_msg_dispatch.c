@@ -1,3 +1,5 @@
+// this file routes queued desktop commands to the session worker
+
 #include "clib.h"
 #include "attachments/attachments_internal.h"
 #include "session/session_internal.h"
@@ -7,16 +9,16 @@
 #include "mbedtls/platform_util.h"
 
 /**
- * @brief consumes one GUI command after checking current worker-owned channel state
+ * @brief consumes one GUI command after checking current worker channel state
  *
- * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
+ * @param desktop_session_t* session -> session managed by the worker
  *
  * @return void
  */
 void client_msg__dispatch_command(desktop_session_t *session)
 {
     desktop_session_command_t command = { 0 };
-    boole available = 0;
+    boole available = FALSE;
     int64 slot = -1;
 
     // take the next command
@@ -27,7 +29,7 @@ void client_msg__dispatch_command(desktop_session_t *session)
         session->command_count--;
         clib__memmove(session->commands, session->commands + 1, sizeof(command) * session->command_count);
         clib__null_memory(&session->commands[session->command_count], sizeof(command));
-        available = 1;
+        available = TRUE;
     }
     desktop_mutex__unlock(session->mutex);
 
@@ -72,6 +74,8 @@ void client_msg__dispatch_command(desktop_session_t *session)
         slot = desktop_session__client(session, command.peer);
         if (slot >= 0 && session->model.clients[slot].serial == command.peer_serial)
         {
+            DBG_DESKTOP_LOG("Local mute setting updated");
+
             session->model.clients[slot].muted = command.muted;
             desktop_voice__channel_changed(session->voice);
         }

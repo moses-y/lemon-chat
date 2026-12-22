@@ -7,7 +7,7 @@ let crypto = require("crypto");
 let bits = parseInt(process.argv[2]) || 4096;
 let passphrase = process.argv[3] || "validate-key test passphrase 0123456789 ".repeat(5);
 
-let wasm_bytes = fs.readFileSync(__dirname + "/../build/rsa_keygen.wasm");
+let wasm_bytes = fs.readFileSync(require('../../compiler.cjs').moduleOutput('rsa_keygen.wasm'));
 
 function modpow(b, e, m)
 {
@@ -38,7 +38,8 @@ function is_probable_prime(n)
     {
         return false;
     }
-    let d = n - 1n, s = 0n;
+    let d = n - 1n,
+        s = 0n;
     while ((d & 1n) == 0n)
     {
         d >>= 1n;
@@ -110,16 +111,16 @@ WebAssembly.instantiate(wasm_bytes, {}).then(function(result)
     let n_bits = k.n.toString(2).length;
     let checks = [
         ["n bitlength " + n_bits + " in {" + bits + "," + (bits - 1) + "}", n_bits == bits || n_bits == bits - 1],
-        ["n == p*q",              k.n == k.p * k.q],
-        ["p > q",                 k.p > k.q],
-        ["p prime",               is_probable_prime(k.p)],
-        ["q prime",               is_probable_prime(k.q)],
-        ["e == 3",                k.e == 3n],
-        ["3*d == 1 mod phi",      (3n * k.d) % phi == 1n],
-        ["dmp1 == d mod p-1",     k.dmp1 == k.d % (k.p - 1n)],
-        ["dmq1 == d mod q-1",     k.dmq1 == k.d % (k.q - 1n)],
-        ["q*coeff == 1 mod p",    (k.q * k.coeff) % k.p == 1n],
-        ["encrypt/decrypt",       modpow(modpow(1234567890123456789n, 3n, k.n), k.d, k.n) == 1234567890123456789n]
+        ["n == p*q", k.n == k.p * k.q],
+        ["p > q", k.p > k.q],
+        ["p prime", is_probable_prime(k.p)],
+        ["q prime", is_probable_prime(k.q)],
+        ["e == 3", k.e == 3n],
+        ["3*d == 1 mod phi", (3n * k.d) % phi == 1n],
+        ["dmp1 == d mod p-1", k.dmp1 == k.d % (k.p - 1n)],
+        ["dmq1 == d mod q-1", k.dmq1 == k.d % (k.q - 1n)],
+        ["q*coeff == 1 mod p", (k.q * k.coeff) % k.p == 1n],
+        ["encrypt/decrypt", modpow(modpow(1234567890123456789n, 3n, k.n), k.d, k.n) == 1234567890123456789n]
     ];
 
     let failures = 0;

@@ -49,8 +49,7 @@ final class FunnelStartupChecks
         boolean started = false;
         try (LoopbackListener http = new LoopbackListener(true); LoopbackListener websocket = new LoopbackListener(false))
         {
-            helper.Start(executable, directory.toFile(), http.port(), websocket.port(), new FunnelProcess.Listener()
-            {
+            helper.Start(executable, directory.toFile(), http.port(), websocket.port(), new FunnelProcess.Listener() {
                 @Override
                 public void Update(String event, String value)
                 {
@@ -119,7 +118,7 @@ final class FunnelStartupChecks
         }
         try (Stream<Path> paths = Files.walk(directory))
         {
-            Path[] owned = paths.sorted(Comparator.reverseOrder()).toArray(Path[]::new);
+            Path[] owned = paths.sorted(Comparator.reverseOrder()).toArray(Path[] ::new);
             for (Path path : owned)
             {
                 if (!path.normalize().startsWith(directory))
@@ -148,8 +147,7 @@ final class FunnelStartupChecks
         private LoopbackListener(boolean http) throws Exception
         {
             server = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"));
-            worker = new Thread(() ->
-            {
+            worker = new Thread(() -> {
                 while (!server.isClosed())
                 {
                     try (Socket client = server.accept())

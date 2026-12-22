@@ -1,3 +1,4 @@
+> Lemon Chat builds this fork with the [server CMake file](../CMakeLists.txt). See [changes.md](changes.md) for the differences from upstream. The original upstream README follows.
 
 # wsServer
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue)](https://opensource.org/licenses/GPL-3.0)

@@ -37,6 +37,8 @@
     position: relative;
 }
 .remove-key-button {
+    border: 0;
+    padding: 0;
     display: none;
     position: absolute;
     top: 50%;
@@ -57,7 +59,8 @@
 .connect-window-field[data-key-id] {
     position: relative;
 }
-.connect-window-field[data-key-id]:hover .remove-key-button {
+.connect-window-field[data-key-id]:is(:hover, :focus-within) .remove-key-button
+{
     display: block;
 }
 .remove-key-button:hover {

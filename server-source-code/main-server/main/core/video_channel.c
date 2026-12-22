@@ -1,102 +1,34 @@
-// this file manages video streams in Lemon Chat channels. It checks who may start a stream,
-// who may watch it, and when streaming must stop. It forwards the streamer's encrypted packets
-// to the viewers through video_websocket.c or video_webrtc.c
-//
-// functions that change stream or viewer state require the clients and channels write locks
-// when the WebRTC peers lock is also needed, the order is clients, WebRTC peers, then channels
-// the packet relay takes its own read locks in that order
-#include "../definitions.h"
+// this file manages channel streams and their viewers
 
+#include "../definitions.h"
 #include "../../third-party/dave-g-json/cJSON.h"
 #include "../base.h"
-
 #include "../../third-party/rxi-log/log.h"
-
 #include "../clib/clib.h"
-
 #include "../memory_manager.h"
 #include "../msg/server/server_msg.h"
 #include "audio_channel.h"
 #include "../video_webrtc.h"
 #include "../util.h"
-
 #include "video_channel.h"
 #include "permissions.h"
 #include "../video_websocket.h"
 #include "../crypto/crypto_media.h"
 
-// declarations
-static void _video_channel_internal__announce_viewer_state(channel_t *channel, uint64 viewer_client_id, boole is_watching);
-static void _video_channel_internal__clear_viewer(client_t *client, client_t *streamer);
+// local defines
+#define LOCAL_DEFINE__VIEWER_FEEDBACK_INTERVAL_MS 2000
 
-/**
- * @brief reports a viewer starting or stopping to the streamer and allowed members. Other members
- *        receive no viewer-state message
- *
- * @param channel_t* channel -> the channel of the stream
- * @param uint64 viewer_client_id -> the viewer that changed
- * @param boole is_watching -> TRUE when it started watching, FALSE when it stopped
- *
- * @attention clients read lock required (every caller holds the write lock)
- *
- * @return void
- */
-static void _video_channel_internal__announce_viewer_state(channel_t *channel, uint64 viewer_client_id, boole is_watching)
-{
-    client_t *member = NULL_POINTER;
-    uint64 i = 0;
+// hold the clients and channels write locks when changing a stream or viewer
+// the relay locks clients, channels and WebRTC peers in that order
 
-    // check the stream
-    if (channel == NULL_POINTER || channel->is_video_stream_active == FALSE || base__is_client_valid(channel->video_streamer_client_id) == FALSE)
-    {
-        return;
-    }
+// static function declarations
+static void _video_channel_internal__announce_viewer_state(channel_t *channel, uint64 viewer_client_id, uint64 viewer_id, boole is_watching);
+static void _video_channel_internal__reset_viewer_state(client_t *viewer);
+static void _video_channel_internal__revoke_viewer(client_t *client, client_t *streamer);
+static void _video_channel_internal__assign_viewer_id(client_t *viewer);
 
-    // send to allowed members
-    for (i = 0; i < g_server_settings.max_client_count; i++)
-    {
-        member = &g_clients_array[i];
-
-        // skip other clients
-        if (member->is_existing == FALSE || member->is_authenticated == FALSE || member->is_music_bot == TRUE || member->channel_id != channel->channel_id)
-        {
-            continue;
-        }
-
-        // skip members not allowed
-        if (member->client_id != channel->video_streamer_client_id && member->is_video_viewer_allowed == FALSE)
-        {
-            continue;
-        }
-
-        // send the viewer state
-        server_msg__video__send_viewer_state_to_single_client(member, viewer_client_id, is_watching);
-    }
-}
-
-/**
- * @brief forgets a client's viewer consent and connection; when it was watching, the streamer and
- *        the allowed members are told
- *
- * @param client_t* client -> the viewer
- * @param client_t* streamer -> the streamer whose channel is told, or NULL when nobody must be told (it is gone or is the one stopping)
- *
- * @return void
- */
-static void _video_channel_internal__clear_viewer(client_t *client, client_t *streamer)
-{
-    boole was_watching = client->is_video_viewer_watching;
-
-    // clear both viewer flags
-    client->is_video_viewer_allowed = FALSE;
-    client->is_video_viewer_watching = FALSE;
-
-    // report the stopped viewer
-    if (was_watching == TRUE && streamer != NULL_POINTER && streamer->channel_id < g_server_settings.max_channel_count)
-    {
-        _video_channel_internal__announce_viewer_state(&g_channel_array[streamer->channel_id], client->client_id, FALSE);
-    }
-}
+// file globals
+static uint64 g_video_viewer_id = 0;
 
 /**
  * @brief starts a stream and offers it to current channel members
@@ -110,8 +42,9 @@ static void _video_channel_internal__clear_viewer(client_t *client, client_t *st
  * @param boole is_sound_included -> whether audio accompanies the video
  * @param cstring* out_refusal_reason -> receives a reason code on refusal
  *
- * @return boole TRUE if the stream started, otherwise FALSE
  * @attention the caller checks server and channel switches and channel availability
+ *
+ * @return boole -> TRUE if the stream started, otherwise FALSE
  */
 boole video_channel__start(client_t *streamer, cstring source, cstring codec, int64 width, int64 height, int64 fps, boole is_sound_included, cstring *out_refusal_reason)
 {
@@ -167,8 +100,7 @@ boole video_channel__start(client_t *streamer, cstring source, cstring codec, in
         return FALSE;
     }
 
-    // a restart by the same streamer (a new source, a reconnect) replaces its own stream; anybody
-    // else has to wait, one stream per channel
+    // only the current streamer may replace the active stream
     if (channel->is_video_stream_active == TRUE)
     {
         if (channel->video_streamer_client_id == streamer->client_id)
@@ -193,18 +125,15 @@ boole video_channel__start(client_t *streamer, cstring source, cstring codec, in
     streamer->video_stream_fps = fps;
     streamer->is_video_stream_sound_included = is_sound_included;
     streamer->timestamp_last_video_keyframe_request_forwarded_ms = 0;
-    streamer->is_video_viewer_allowed = FALSE;
-    streamer->is_video_viewer_watching = FALSE;
+    _video_channel_internal__reset_viewer_state(streamer);
 
     // set the channel stream
     channel->is_video_stream_active = TRUE;
     channel->video_streamer_client_id = streamer->client_id;
 
-    // log for debugging
-    DBG_VIDEO_CHANNEL log_info("%s %llu %s %llu %s %s", "video_channel__start client", streamer->client_id, "channel", channel->channel_id, "source", source);
+    DBG_VIDEO_CHANNEL log_info("%s", "channel stream started");
 
-    // the members present now are allowed by the streamer's choice of "share with current channel";
-    // each still has to accept on its side before a single frame goes its way
+    // allow current members but wait for each one to accept the stream
     server_msg__video__send_state_to_clients_in_same_channel(channel->channel_id, TRUE, streamer->client_id, "started");
 
     // send offers to members
@@ -225,6 +154,7 @@ boole video_channel__start(client_t *streamer, cstring source, cstring codec, in
         }
 
         // allow the member
+        _video_channel_internal__assign_viewer_id(member);
         member->is_video_viewer_allowed = TRUE;
         member->is_video_viewer_watching = FALSE;
 
@@ -236,9 +166,7 @@ boole video_channel__start(client_t *streamer, cstring source, cstring codec, in
 }
 
 /**
- * @brief ends the stream of a channel: every member forgets its consent, the streamer its stream,
- *        the channel its streamer, and the channel is told with the reason safe to call on a
- *        channel with no stream, it then does nothing
+ * @brief ends the channel stream, clears viewer permissions and announces the reason
  *
  * @param uint64 channel_id -> the channel
  * @param cstring reason -> a short reason code for the viewers' popups ("stopped", "streamer_left", "disabled", ...)
@@ -270,8 +198,7 @@ void video_channel__stop(uint64 channel_id, cstring reason)
     // copy the streamer id
     streamer_client_id = channel->video_streamer_client_id;
 
-    // log for debugging
-    DBG_VIDEO_CHANNEL log_info("%s %llu %s %s", "video_channel__stop channel", channel_id, "reason", reason);
+    DBG_VIDEO_CHANNEL log_info("%s", "channel stream stopped");
 
     // reset the channel members
     for (i = 0; i < g_server_settings.max_client_count; i++)
@@ -287,9 +214,8 @@ void video_channel__stop(uint64 channel_id, cstring reason)
         // clear the video queue
         video_websocket__clear_queue(member);
 
-        // no viewer-state message to the streamer here: it learns everything from the state broadcast
-        member->is_video_viewer_allowed = FALSE;
-        member->is_video_viewer_watching = FALSE;
+        // the stream update already tells the sender
+        _video_channel_internal__reset_viewer_state(member);
 
         // clear the stream data
         if (member->client_id == streamer_client_id)
@@ -314,7 +240,10 @@ void video_channel__stop(uint64 channel_id, cstring reason)
 
 /**
  * @brief stops streams whose sender no longer meets the channel's required stream power
+ *
  * @attention the caller holds only the clients write lock
+ *
+ * @return void
  */
 void video_channel__apply_permission_changes(void)
 {
@@ -364,7 +293,7 @@ void video_channel__apply_permission_changes(void)
 }
 
 /**
- * @brief ends every running stream, used when the admin switches video streaming off server-wide
+ * @brief ends every running stream, used when the admin switches video streaming off server wide
  *
  * @param cstring reason -> the reason code sent to every channel
  *
@@ -385,8 +314,7 @@ void video_channel__stop_all(cstring reason)
 }
 
 /**
- * @brief a channel's toggle was edited: a stream running in a channel that just got switched off
- *        ends
+ * @brief stops an active stream when the channel disables video
  *
  * @param uint64 channel_id -> the edited channel
  *
@@ -408,12 +336,12 @@ void video_channel__process_channel_toggle_changed(uint64 channel_id)
 }
 
 /**
- * @brief a client leaves a channel (switch, idle, disconnect, move to root): as the streamer it
- *        ends the stream, as a viewer it drops out and the streamer's count follows call it BEFORE
- *        the client's channel_id changes, with the channel it is leaving
+ * @brief ends a departing client's stream or updates the viewer count
  *
  * @param client_t* client -> the leaving client
- * @param uint64 old_channel_id -> the channel it leaves; anything out of range (idle's -2) is ignored
+ * @param uint64 old_channel_id -> the channel it leaves, anything out of range (idle's -2) is ignored
+ *
+ * @attention hold the clients and channels write locks and call before changing the channel ID
  *
  * @return void
  */
@@ -436,8 +364,7 @@ void video_channel__process_client_leaving_channel(client_t *client, uint64 old_
     // no stream is active
     if (channel->is_video_stream_active == FALSE)
     {
-        client->is_video_viewer_allowed = FALSE;
-        client->is_video_viewer_watching = FALSE;
+        _video_channel_internal__reset_viewer_state(client);
         return;
     }
 
@@ -449,15 +376,15 @@ void video_channel__process_client_leaving_channel(client_t *client, uint64 old_
     }
 
     // remove the viewer
-    _video_channel_internal__clear_viewer(client, base__is_client_valid(channel->video_streamer_client_id) ? &g_clients_array[channel->video_streamer_client_id] : NULL_POINTER);
+    _video_channel_internal__revoke_viewer(client, base__is_client_valid(channel->video_streamer_client_id) ? &g_clients_array[channel->video_streamer_client_id] : NULL_POINTER);
 }
 
 /**
- * @brief a client arrived in a channel (switch, login, back from idle, move to root): when a stream
- *        runs there, the streamer is asked whether the newcomer may watch call it AFTER the
- *        client's channel_id changed
+ * @brief asks the streamer whether a new channel member may watch
  *
  * @param client_t* client -> the arriving client
+ *
+ * @attention call after changing the client channel ID
  *
  * @return void
  */
@@ -471,9 +398,8 @@ void video_channel__process_client_joined_channel(client_t *client)
         return;
     }
 
-    // clear both viewer flags
-    client->is_video_viewer_allowed = FALSE;
-    client->is_video_viewer_watching = FALSE;
+    // discard previous permission
+    _video_channel_internal__reset_viewer_state(client);
 
     // find the channel
     channel = &g_channel_array[client->channel_id];
@@ -491,19 +417,20 @@ void video_channel__process_client_joined_channel(client_t *client)
     }
 
     // send the viewer request
+    _video_channel_internal__assign_viewer_id(client);
     server_msg__video__send_viewer_request_to_single_client(&g_clients_array[channel->video_streamer_client_id], client);
 }
 
 /**
- * @brief a viewer pressed connect or disconnect: with the streamer's consent the watching bit
- *        flips, and the streamer and the allowed members hear about it (the streamer sends a
- *        keyframe for a new viewer, the members mark the row)
+ * @brief updates a permitted viewer's connection and notifies the streamer and allowed members
  *
  * @param client_t* viewer -> the client asking
  * @param boole is_watching -> TRUE to start receiving frames, FALSE to stop
  * @param cstring* out_refusal_reason -> set to a short reason code for the clients when FALSE comes back
  *
- * @return boole TRUE when the request was applied
+ * @attention the caller holds the clients and channels write locks
+ *
+ * @return boole -> TRUE when the request was applied
  */
 boole video_channel__set_viewer_watching(client_t *viewer, boole is_watching, cstring *out_refusal_reason)
 {
@@ -552,23 +479,27 @@ boole video_channel__set_viewer_watching(client_t *viewer, boole is_watching, cs
     // store the new state
     viewer->is_video_viewer_watching = is_watching;
 
+    DBG_VIDEO_CHANNEL log_info("%s", "updated a viewer connection");
+
     // report the viewer state
-    _video_channel_internal__announce_viewer_state(channel, viewer->client_id, is_watching);
+    _video_channel_internal__announce_viewer_state(channel, viewer->client_id, viewer->video_viewer_id, is_watching);
 
     return TRUE;
 }
 
 /**
- * @brief the streamer answered "may this member watch?": yes hands the member the offer, no (also
- *        the later revoke) drops it
+ * @brief sends a viewing offer or revokes the viewer's access
  *
- * @param client_t* streamer -> the client answering; it must be the streamer of its channel
+ * @param client_t* streamer -> the client answering, it must be the streamer of its channel
  * @param uint64 viewer_client_id -> the member the answer is about
+ * @param uint64 viewer_id -> current request or offer for that member
  * @param boole is_allowed -> the answer
  *
- * @return boole TRUE when the answer was applied
+ * @attention the caller holds the clients and channels write locks
+ *
+ * @return boole -> TRUE when the answer was applied
  */
-boole video_channel__allow_viewer(client_t *streamer, uint64 viewer_client_id, boole is_allowed)
+boole video_channel__allow_viewer(client_t *streamer, uint64 viewer_client_id, uint64 viewer_id, boole is_allowed)
 {
     channel_t *channel = NULL_POINTER;
     client_t *viewer = NULL_POINTER;
@@ -597,23 +528,40 @@ boole video_channel__allow_viewer(client_t *streamer, uint64 viewer_client_id, b
     // find the viewer
     viewer = &g_clients_array[viewer_client_id];
 
-    // check the viewer channel
-    if (viewer->channel_id != streamer->channel_id)
+    // match the current offer
+    if (viewer_id == 0 || viewer->video_viewer_id != viewer_id)
     {
         return FALSE;
     }
 
+    // check the viewer channel
+    if (viewer->channel_id != streamer->channel_id || viewer->is_idle == TRUE)
+    {
+        return FALSE;
+    }
+
+    DBG_VIDEO_CHANNEL log_info("%s", "received a viewer access decision");
+
     // allow or remove viewer
     if (is_allowed == TRUE)
     {
+        // ignore repeated approvals
+        if (viewer->is_video_viewer_allowed)
+        {
+            return TRUE;
+        }
+
         viewer->is_video_viewer_allowed = TRUE;
         viewer->is_video_viewer_watching = FALSE;
         server_msg__video__send_offer_to_single_client(viewer, streamer);
     }
     else
     {
-        // the streamer said no (or took a yes back): the viewer's popup learns why its picture stops
-        _video_channel_internal__clear_viewer(viewer, streamer);
+        // discard video waiting for this viewer
+        video_websocket__clear_queue(viewer);
+
+        // tell the viewer why the stream stopped
+        _video_channel_internal__revoke_viewer(viewer, streamer);
         server_msg__video__send_refused_to_single_client(viewer, "revoked");
     }
 
@@ -621,8 +569,75 @@ boole video_channel__allow_viewer(client_t *streamer, uint64 viewer_client_id, b
 }
 
 /**
- * @brief a watching viewer lost frames and wants a keyframe: passed on to the streamer, at most
- *        once per VIDEO_KEYFRAME_REQUEST_MIN_INTERVAL_MS however many viewers ask
+ * @brief accepts a current playback report and records its arrival time
+ *
+ * @param client_t* viewer -> authenticated sender of the report
+ * @param uint64 viewer_id -> viewing permission issued for this stream
+ *
+ * @attention hold the clients and channels read locks through delivery
+ *
+ * @return client_t* -> borrowed streamer while both locks are held or NULL_POINTER if rejected
+ */
+client_t *video_channel__try_accept_viewer_feedback(client_t *viewer, uint64 viewer_id)
+{
+    channel_t *channel = NULL_POINTER;
+    client_t *streamer = NULL_POINTER;
+    uint64 now_ms = 0;
+    uint64 previous_ms = 0;
+
+    // check the viewer slot
+    if (viewer == NULL_POINTER || viewer_id == 0 || viewer->video_viewer_id != viewer_id)
+    {
+        return NULL_POINTER;
+    }
+
+    // require active playback
+    if (!viewer->is_video_viewer_allowed || !viewer->is_video_viewer_watching || viewer->is_idle || viewer->channel_id >= g_server_settings.max_channel_count)
+    {
+        return NULL_POINTER;
+    }
+
+    // resolve the streamer from the channel
+    channel = &g_channel_array[viewer->channel_id];
+    if (!channel->is_existing || !channel->is_video_stream_active || !base__is_client_valid_and_not_music_bot(channel->video_streamer_client_id))
+    {
+        return NULL_POINTER;
+    }
+
+    streamer = &g_clients_array[channel->video_streamer_client_id];
+    if (streamer == viewer || !streamer->is_streaming_video || streamer->is_idle || streamer->channel_id != viewer->channel_id)
+    {
+        return NULL_POINTER;
+    }
+
+    // keep feedback independent of the chat action cooldown
+    previous_ms = atomic_load_explicit(&viewer->timestamp_last_video_feedback_ms, memory_order_relaxed);
+    if (!util__get_monotonic_ms(&now_ms))
+    {
+        return NULL_POINTER;
+    }
+    if (previous_ms && (now_ms < previous_ms || now_ms - previous_ms < LOCAL_DEFINE__VIEWER_FEEDBACK_INTERVAL_MS))
+    {
+        return NULL_POINTER;
+    }
+
+    // claim one interval without a global write lock
+    if (!atomic_compare_exchange_strong_explicit(&viewer->timestamp_last_video_feedback_ms, &previous_ms, now_ms, memory_order_relaxed, memory_order_relaxed))
+    {
+        return NULL_POINTER;
+    }
+
+    // log only the first sample for this permission
+    if (!previous_ms)
+    {
+        DBG_VIDEO_CHANNEL log_info("Viewer playback reports started");
+    }
+
+    return streamer;
+}
+
+/**
+ * @brief limits keyframe requests from all viewers to one per configured interval
  *
  * @param client_t* viewer -> the client asking
  *
@@ -668,7 +683,10 @@ void video_channel__forward_keyframe_request(client_t *viewer)
  * @brief stops streaming or watching after transport loss unless a video WebSocket remains
  *
  * @param uint64 client_id -> client whose transport was lost
+ *
  * @note viewer permission remains available for reconnection
+ *
+ * @attention the caller holds the clients and channels write locks
  *
  * @return void
  */
@@ -686,7 +704,7 @@ void video_channel__process_transport_lost(uint64 client_id)
     // find the client
     client = &g_clients_array[client_id];
 
-    // the video websocket still carries the client's video: nothing is lost
+    // the video websocket still carries this stream
     if (client->is_video_websocket_authenticated == TRUE)
     {
         return;
@@ -713,7 +731,7 @@ void video_channel__process_transport_lost(uint64 client_id)
     if (client->is_video_viewer_watching == TRUE)
     {
         client->is_video_viewer_watching = FALSE;
-        _video_channel_internal__announce_viewer_state(channel, client_id, FALSE);
+        _video_channel_internal__announce_viewer_state(channel, client_id, client->video_viewer_id, FALSE);
     }
 }
 
@@ -722,17 +740,18 @@ void video_channel__process_transport_lost(uint64 client_id)
  *
  * @param uint64 sender_id -> sending client's slot
  * @param ws_cli_conn_t* socket -> incoming video WebSocket, or NULL for a data channel
- * @param int data_channel -> incoming data channel handle, or zero for a WebSocket
- * @param const ubyte* data -> received packet
+ * @param int32 data_channel -> incoming data channel handle, or zero for a WebSocket
+ * @param const uint8* data -> received packet
  * @param uint64 size -> packet length in bytes
- * @attention holds the clients, peers and channels read locks during relay
+ *
+ * @attention holds the clients, channels and peers read locks during relay
  *
  * @return void
  */
-void video_channel__relay_packet(uint64 sender_id, ws_cli_conn_t *socket, int data_channel, const ubyte *data, uint64 size)
+void video_channel__relay_packet(uint64 sender_id, ws_cli_conn_t *socket, int32 data_channel, const uint8 *data, uint64 size)
 {
-    ubyte body[WS_VIDEO_FRAME_MAX] = { 0 };
-    ubyte frame[WS_VIDEO_FRAME_MAX] = { 0 };
+    uint8 body[WS_VIDEO_FRAME_MAX] = { 0 };
+    uint8 frame[WS_VIDEO_FRAME_MAX] = { 0 };
     uint64 body_size = 0;
     uint64 frame_size = 0;
     client_t *sender = NULL_POINTER;
@@ -747,10 +766,10 @@ void video_channel__relay_packet(uint64 sender_id, ws_cli_conn_t *socket, int da
         return;
     }
 
-    // lock clients, peers, channels
+    // lock clients, channels and peers
     clib__read_lock(&g_clients_global_rwlock_guard);
-    clib__read_lock(&g_webrtc_peers_rwlock_guard);
     clib__read_lock(&g_channels_global_rwlock_guard);
+    clib__read_lock(&g_webrtc_peers_rwlock_guard);
 
     // check the sender
     sender = &g_clients_array[sender_id];
@@ -763,7 +782,7 @@ void video_channel__relay_packet(uint64 sender_id, ws_cli_conn_t *socket, int da
     // find the channel
     channel = &g_channel_array[channel_id];
 
-    // the server-wide switch and the channel toggle are checked live, exactly like the audio relay
+    // check both server and channel settings for this stream
     if (g_server_settings.is_video_streaming_active == FALSE || channel->is_existing == FALSE || channel->is_video_stream_enabled == FALSE || channel->is_video_stream_active == FALSE || channel->video_streamer_client_id != sender_id)
     {
         goto done;
@@ -780,13 +799,11 @@ void video_channel__relay_packet(uint64 sender_id, ws_cli_conn_t *socket, int da
     {
         if (g_server_settings.is_audio_over_websocket_allowed == FALSE || video_websocket__owns_socket(sender, socket) == FALSE)
         {
-            DBG_VIDEO_CHANNEL log_info("%s %llu %s", "relay: websocket packet of client", sender_id, "dropped: websocket media is not allowed, or the socket is not the client's current one");
             goto done;
         }
     }
     else if (video_webrtc__is_data_channel_current(sender_id, data_channel) == FALSE)
     {
-        DBG_VIDEO_CHANNEL log_info("%s %llu %s", "relay: data channel packet of client", sender_id, "dropped: the channel is not the client's current one");
         goto done;
     }
 
@@ -794,7 +811,6 @@ void video_channel__relay_packet(uint64 sender_id, ws_cli_conn_t *socket, int da
     body_size = crypto_media__decrypt_from_client(sender, MEDIA_STREAM_VIDEO, data, size, body, sizeof(body));
     if (body_size == 0)
     {
-        DBG_VIDEO_CHANNEL log_info("%s %llu %s", "relay: packet of client", sender_id, "dropped: the authentication code or the sender id inside did not match");
         goto done;
     }
 
@@ -833,8 +849,125 @@ void video_channel__relay_packet(uint64 sender_id, ws_cli_conn_t *socket, int da
         }
     }
 done:
-    // unlock channels, peers, clients
-    clib__unlock(&g_channels_global_rwlock_guard);
+    // unlock peers, channels and clients
     clib__unlock(&g_webrtc_peers_rwlock_guard);
+    clib__unlock(&g_channels_global_rwlock_guard);
     clib__unlock(&g_clients_global_rwlock_guard);
+}
+
+/**
+ * @brief reports a viewer joining or leaving to the streamer and allowed members
+ *
+ * @param channel_t* channel -> the channel of the stream
+ * @param uint64 viewer_client_id -> client slot of the viewer
+ * @param uint64 viewer_id -> viewing permission associated with this change
+ * @param boole is_watching -> TRUE when it started watching, FALSE when it stopped
+ *
+ * @attention the caller holds the clients and channels write locks
+ *
+ * @return void
+ */
+static void _video_channel_internal__announce_viewer_state(channel_t *channel, uint64 viewer_client_id, uint64 viewer_id, boole is_watching)
+{
+    client_t *member = NULL_POINTER;
+    uint64 i = 0;
+
+    // check the stream
+    if (channel == NULL_POINTER || channel->is_video_stream_active == FALSE || base__is_client_valid(channel->video_streamer_client_id) == FALSE)
+    {
+        return;
+    }
+
+    // send to allowed members
+    for (i = 0; i < g_server_settings.max_client_count; i++)
+    {
+        member = &g_clients_array[i];
+
+        // skip other clients
+        if (member->is_existing == FALSE || member->is_authenticated == FALSE || member->is_music_bot == TRUE || member->channel_id != channel->channel_id)
+        {
+            continue;
+        }
+
+        // skip members not allowed
+        if (member->client_id != channel->video_streamer_client_id && member->is_video_viewer_allowed == FALSE)
+        {
+            continue;
+        }
+
+        // send the viewer state
+        server_msg__video__send_viewer_state_to_single_client(member, viewer_client_id, viewer_id, is_watching);
+    }
+}
+
+/**
+ * @brief clears viewing permission and playback state without sending messages
+ *
+ * @param client_t* viewer -> borrowed client slot
+ *
+ * @attention the caller holds the clients write lock
+ *
+ * @return void
+ */
+static void _video_channel_internal__reset_viewer_state(client_t *viewer)
+{
+    viewer->is_video_viewer_allowed = FALSE;
+    viewer->is_video_viewer_watching = FALSE;
+    viewer->video_viewer_id = 0;
+    atomic_store_explicit(&viewer->timestamp_last_video_feedback_ms, 0, memory_order_relaxed);
+}
+
+/**
+ * @brief withdraws a pending request or announces a viewer leaving
+ *
+ * @param client_t* client -> borrowed viewer slot
+ * @param client_t* streamer -> borrowed streamer slot or NULL_POINTER when no announcement is needed
+ *
+ * @attention the caller holds the clients and channels write locks
+ *
+ * @return void
+ */
+static void _video_channel_internal__revoke_viewer(client_t *client, client_t *streamer)
+{
+    boole was_watching = FALSE;
+    boole was_pending = FALSE;
+    uint64 viewer_id = 0;
+
+    // retain the departing ID
+    was_watching = client->is_video_viewer_watching;
+    viewer_id = client->video_viewer_id;
+    was_pending = viewer_id != 0 && !client->is_video_viewer_allowed;
+    _video_channel_internal__reset_viewer_state(client);
+
+    // withdraw pending requests
+    if (was_pending && streamer != NULL_POINTER)
+    {
+        server_msg__video__send_viewer_state_to_single_client(streamer, client->client_id, viewer_id, FALSE);
+    }
+
+    // notify remaining viewers
+    if (was_watching && streamer != NULL_POINTER && streamer->channel_id < g_server_settings.max_channel_count)
+    {
+        _video_channel_internal__announce_viewer_state(&g_channel_array[streamer->channel_id], client->client_id, viewer_id, FALSE);
+    }
+}
+
+/**
+ * @brief assigns a fresh viewing permission when a stream starts or a member joins
+ *
+ * @param client_t* viewer -> member receiving the offer or awaiting approval
+ *
+ * @attention the caller holds the clients write lock
+ *
+ * @return void
+ */
+static void _video_channel_internal__assign_viewer_id(client_t *viewer)
+{
+    // reserve zero for clients without a current offer
+    if (g_video_viewer_id == VIDEO_VIEWER_ID_MAX)
+    {
+        g_video_viewer_id = 0;
+    }
+    viewer->video_viewer_id = ++g_video_viewer_id;
+    atomic_store_explicit(&viewer->timestamp_last_video_feedback_ms, 0, memory_order_relaxed);
 }

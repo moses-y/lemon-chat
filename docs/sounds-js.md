@@ -38,7 +38,9 @@ Convert your MP3 using step 2 above. Replace the Base64 text after `base64,` in 
 keeping its name, quotes and comma:
 
 ```json
-"channel_switched": "data:audio/mpeg;base64,<your MP3 as Base64>"
+{
+    "channel_switched": "data:audio/mpeg;base64,<your MP3 as Base64>"
+}
 ```
 
 Save the file. The running desktop client reloads it automatically; no rebuild is needed.

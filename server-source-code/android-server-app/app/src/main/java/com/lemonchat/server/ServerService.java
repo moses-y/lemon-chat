@@ -38,14 +38,16 @@ public class ServerService extends Service
     private int generation;
     private String funnelFailure = "";
 
-    @Override public IBinder onBind(Intent intent)
+    @Override
+    public IBinder onBind(Intent intent)
     {
         return null;
     }
 
     // Keep locks while hosting and release them whenever the session ends.
     @SuppressLint("WakelockTimeout")
-    @Override public int onStartCommand(Intent intent, int flags, int startId)
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId)
     {
         if (intent != null && ACTION_STOP.equals(intent.getAction()))
         {
@@ -89,8 +91,7 @@ public class ServerService extends Service
             {
                 log.write("Starting Lemon Chat Server…\n".getBytes(StandardCharsets.UTF_8));
             }
-            wakeLock =
-                getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lemonchat:hosting");
+            wakeLock = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lemonchat:hosting");
             wakeLock.acquire();
             WifiManager wifi = (WifiManager)getApplicationContext().getSystemService(WIFI_SERVICE);
             if (wifi != null)
@@ -115,13 +116,11 @@ public class ServerService extends Service
      */
     private void PrepareServer(int session, File executable)
     {
-        new Thread(() ->
-        {
+        new Thread(() -> {
             try
             {
                 JSONObject settings = HostingSettings.Prepare(this);
-                handler.post(() ->
-                {
+                handler.post(() -> {
                     if (session != generation || !active)
                     {
                         return;
@@ -136,8 +135,7 @@ public class ServerService extends Service
             }
             catch (Exception error)
             {
-                handler.post(() ->
-                {
+                handler.post(() -> {
                     if (session == generation && active)
                     {
                         Finish("Could not prepare hosting: " + error.getMessage());
@@ -149,111 +147,106 @@ public class ServerService extends Service
 
     private void LaunchNativeServer(int session, File executable, JSONObject settings)
     {
-        runner.Start(Collections.singletonList(executable.getAbsolutePath()), getFilesDir(),
-            new File(getFilesDir(), "server.log"), new ServerProcess.Listener()
+        runner.Start(Collections.singletonList(executable.getAbsolutePath()), getFilesDir(), new File(getFilesDir(), "server.log"), new ServerProcess.Listener() {
+            @Override
+            public void Ready()
             {
-                @Override public void Ready()
-                {
-                    handler.post(() ->
+                handler.post(() -> {
+                    if (session != generation || stopping || !active)
                     {
-                        if (session != generation || stopping || !active)
+                        return;
+                    }
+                    hosting = true;
+                    status = "Hosting";
+                    if (HostingSettings.IsFunnelEnabled(ServerService.this))
+                    {
+                        try
                         {
-                            return;
+                            StartFunnel(session, settings);
                         }
-                        hosting = true;
-                        status = "Hosting";
-                        if (HostingSettings.IsFunnelEnabled(ServerService.this))
+                        catch (Exception error)
                         {
-                            try
-                            {
-                                StartFunnel(session, settings);
-                            }
-                            catch (Exception error)
-                            {
-                                funnelFailure = "Could not start Funnel: " + error.getMessage();
-                                runner.Stop();
-                            }
+                            funnelFailure = "Could not start Funnel: " + error.getMessage();
+                            runner.Stop();
                         }
-                        UpdateNotification();
-                    });
-                }
+                    }
+                    UpdateNotification();
+                });
+            }
 
-                @Override public void Finished(int code, String error)
-                {
-                    handler.post(() ->
+            @Override
+            public void Finished(int code, String error)
+            {
+                handler.post(() -> {
+                    if (session != generation)
                     {
-                        if (session != generation)
-                        {
-                            return;
-                        }
-                        AppendError((stopping ? "Server stopped by request" : "Server exited unexpectedly") + " (exit code " + code + ")");
-                        Finish(stopping ? "Stopped" : !funnelFailure.isEmpty() ? funnelFailure
-                            : "Server stopped unexpectedly (exit code " + code + "). Open View log for details.");
-                        if (error != null)
-                        {
-                            AppendError(error);
-                        }
-                    });
-                }
-            });
+                        return;
+                    }
+                    AppendError((stopping ? "Server stopped by request" : "Server exited unexpectedly") + " (exit code " + code + ")");
+                    Finish(stopping ? "Stopped" : !funnelFailure.isEmpty() ? funnelFailure : "Server stopped unexpectedly (exit code " + code + "). Open View log for details.");
+                    if (error != null)
+                    {
+                        AppendError(error);
+                    }
+                });
+            }
+        });
     }
 
     private void StartFunnel(int session, JSONObject settings)
     {
         status = "Connecting Tailscale";
-        funnel.Start(new File(getApplicationInfo().nativeLibraryDir, "liblemon-funnel.so"), getFilesDir(),
-            settings.optInt("http_port", 8080), settings.optInt("websocket_port", 1111), new FunnelProcess.Listener()
+        funnel.Start(new File(getApplicationInfo().nativeLibraryDir, "liblemon-funnel.so"), getFilesDir(), settings.optInt("http_port", 8080), settings.optInt("websocket_port", 1111), new FunnelProcess.Listener() {
+            @Override
+            public void Update(String type, String value)
             {
-                @Override public void Update(String type, String value)
-                {
-                    handler.post(() ->
+                handler.post(() -> {
+                    if (session != generation || stopping || !active)
                     {
-                        if (session != generation || stopping || !active)
-                        {
-                            return;
-                        }
-                        if (type.equals("login"))
-                        {
-                            funnelLogin = value;
-                            status = "Sign in to Tailscale";
-                        }
-                        else if (type.equals("ready"))
-                        {
-                            funnelLogin = "";
-                            funnelAddress = value;
-                            status = "Hosting publicly";
-                        }
-                        else if (type.equals("status"))
-                        {
-                            status = value;
-                        }
-                        else if (type.equals("error"))
-                        {
-                            funnelFailure = "Funnel: " + value;
-                            funnelAddress = "";
-                            funnel.Stop();
-                            runner.Stop();
-                        }
-                        UpdateNotification();
-                    });
-                }
+                        return;
+                    }
+                    if (type.equals("login"))
+                    {
+                        funnelLogin = value;
+                        status = "Sign in to Tailscale";
+                    }
+                    else if (type.equals("ready"))
+                    {
+                        funnelLogin = "";
+                        funnelAddress = value;
+                        status = "Hosting publicly";
+                    }
+                    else if (type.equals("status"))
+                    {
+                        status = value;
+                    }
+                    else if (type.equals("error"))
+                    {
+                        funnelFailure = "Funnel: " + value;
+                        funnelAddress = "";
+                        funnel.Stop();
+                        runner.Stop();
+                    }
+                    UpdateNotification();
+                });
+            }
 
-                @Override public void Finished()
-                {
-                    handler.post(() ->
+            @Override
+            public void Finished()
+            {
+                handler.post(() -> {
+                    if (session == generation && active && !stopping)
                     {
-                        if (session == generation && active && !stopping)
+                        funnelAddress = "";
+                        if (funnelFailure.isEmpty())
                         {
-                            funnelAddress = "";
-                            if (funnelFailure.isEmpty())
-                            {
-                                funnelFailure = "Tailscale stopped. Start hosting again to reconnect.";
-                            }
-                            runner.Stop();
+                            funnelFailure = "Tailscale stopped. Start hosting again to reconnect.";
                         }
-                    });
-                }
-            });
+                        runner.Stop();
+                    }
+                });
+            }
+        });
     }
 
     private void AppendError(String message)
@@ -297,23 +290,10 @@ public class ServerService extends Service
     private Notification BuildNotification()
     {
         NotificationManager manager = getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(
-            new NotificationChannel(CHANNEL, "Chat server", NotificationManager.IMPORTANCE_LOW));
-        PendingIntent open =
-            PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
-                                      PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        PendingIntent stop =
-            PendingIntent.getService(this, 1, new Intent(this, ServerService.class).setAction(ACTION_STOP),
-                                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        return new Notification.Builder(this, CHANNEL)
-            .setContentTitle("Lemon Chat Server")
-            .setContentText(status)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentIntent(open)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .addAction(new Notification.Action.Builder(null, "Stop server", stop).build())
-            .build();
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Chat server", NotificationManager.IMPORTANCE_LOW));
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, ServerService.class).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return new Notification.Builder(this, CHANNEL).setContentTitle("Lemon Chat Server").setContentText(status).setSmallIcon(android.R.drawable.stat_notify_sync).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).addAction(new Notification.Action.Builder(null, "Stop server", stop).build()).build();
     }
 
     private void UpdateNotification()
@@ -321,7 +301,8 @@ public class ServerService extends Service
         getSystemService(NotificationManager.class).notify(1, BuildNotification());
     }
 
-    @Override public void onDestroy()
+    @Override
+    public void onDestroy()
     {
         boolean wasActive = active;
         ++generation;

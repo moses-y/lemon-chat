@@ -6,7 +6,14 @@ const assert = require("node:assert/strict");
 const root = path.resolve(__dirname, "../../../browser/main");
 const context = vm.createContext(
 {
-    Uint8Array, ArrayBuffer, DataView, Int32Array, Float32Array, WebAssembly, TextEncoder, TextDecoder,
+    Uint8Array,
+    ArrayBuffer,
+    DataView,
+    Int32Array,
+    Float32Array,
+    WebAssembly,
+    TextEncoder,
+    TextDecoder,
     crypto: crypto.webcrypto,
     console,
     atob(value)
@@ -16,13 +23,14 @@ const context = vm.createContext(
 });
 context.self = context;
 context.global = context;
+
 function load(relative, suffix = "")
 {
     const source = fs.readFileSync(path.join(root, relative), "utf8").replace(/'@@WASM:([^@]+)@@'/g, function(match, binary)
     {
         return JSON.stringify(fs.readFileSync(path.join(root, binary)).toString("base64"));
     });
-    vm.runInContext(source + suffix, context, {filename: relative});
+    vm.runInContext(source + suffix, context, { filename: relative });
 }
 load("scripts/vendor/aes-js.js", "\nreturn {}; }));");
 load("scripts/vendor/sha256.js");
@@ -37,32 +45,31 @@ context.opus_decoder_pool.push(new context.OpusDecoder(48000, 2));
 context.opus_decoder_pool_free_indices.push(0);
 context.g_metadata_keys = [];
 context.g_media_server_key_layers_from_host = [];
-context.g_session = {bytes_received: 0};
+context.g_session = { bytes_received: 0 };
 context.g_current_channel_id = 0;
+context.voice_channel_paused = false;
 context.g_local_client_id = 42;
-context.g_client_list = [{client_id: 41, channel_id: 0}];
+context.g_client_list = [{ client_id: 41, channel_id: 0 }];
 context.channel_tree__get_client_index_in_array_by_client_id = function(id)
 {
     return id === 41 ? 0 : -1;
 };
 const key = Array.from(crypto.randomBytes(32));
 const mac = Array.from(crypto.randomBytes(32));
-context.g_media_keys_from_host = {key_bytes: key, mac_bytes: mac};
+context.g_media_keys_from_host = { key_bytes: key, mac_bytes: mac };
 let received = null;
 let pcm = null;
-context.opus_decoder_direct_worklet_port =
-{
+context.opus_decoder_direct_worklet_port = {
     postMessage(message)
     {
         pcm = message.pcm;
     }
 };
-context.g_opus_decoder_worker =
-{
+context.g_opus_decoder_worker = {
     postMessage(message)
     {
         received = message;
-        context.audio_opus_glue__opus_decoder_worker_onmessage({data: message});
+        context.audio_opus_glue__opus_decoder_worker_onmessage({ data: message });
     }
 };
 const fixtures = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));

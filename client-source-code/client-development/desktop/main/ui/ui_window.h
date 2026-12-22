@@ -1,8 +1,9 @@
+// this file declares the desktop window and overlay controls
+
 #ifndef LEMON_DESKTOP_UI_WINDOW_H
 #define LEMON_DESKTOP_UI_WINDOW_H
 
 #include "../definitions.h"
-
 #include "session/session.h"
 #include "settings/settings.h"
 #include "overlay_controller.h"

@@ -1,7 +1,6 @@
 // shows public server information and the admin banner controls
 
-var g_server_info =
-{
+var g_server_info = {
     uptime_seconds: null,
     received_at: 0,
     used_slots: null,
@@ -18,8 +17,7 @@ var g_server_info =
     banner_timer: null
 };
 
-var SERVER_INFO_FEATURES =
-[
+var SERVER_INFO_FEATURES = [
     ["is_voice_chat_active", "Voice chat", "Allows users to talk to others in the same channel. Individual channels can still disable audio."],
     ["is_music_bot_audio_active", "Music bot audio", "Allows music bots to play audio to users in their channel."],
     ["is_video_streaming_allowed", "Video streaming", "Allows screen sharing and video-file streams within a channel. Individual channels can still disable video."],
@@ -120,7 +118,7 @@ function server_info__request(include_banner = false)
  */
 function server_info__request_admin_settings(memory_only = false)
 {
-    if (!g_is_authenticated || !g_is_local_client_admin)
+    if (!g_is_authenticated || (!g_is_local_client_admin && (memory_only || !server_settings_tab__can_edit_access())))
     {
         return;
     }
@@ -240,8 +238,9 @@ function server_info__apply(data)
             g_server_info.features[field[0]] = data.features[field[0]];
         }
     }
-    if (g_server_info.features.is_identity_storage_enabled === false)
+    if (g_server_info.visibility.features && data.features)
     {
+        g_server_info.features.chat_picture_scope = data.features.chat_picture_scope ?? "all";
     }
     if (!g_server_info.visibility.uptime)
     {
@@ -449,7 +448,7 @@ function server_info__apply_admin_memory(data)
             total /= 1024;
             unit++;
         }
-        element.textContent = total.toLocaleString(undefined, {maximumFractionDigits: 1}) + " " + units[unit];
+        element.textContent = total.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " " + units[unit];
         element.title = "WebSocket: " + websocket.toLocaleString() + " bytes; WebRTC: " + webrtc.toLocaleString() + " bytes";
     }
 }
@@ -519,6 +518,11 @@ function server_info__render_features()
         label.className = "server-info-help-label";
         label.tabIndex = 0;
         value.textContent = g_server_info.features[field[0]] ? "Enabled" : "Disabled";
+        if (field[0] === "is_chat_picture_allowed" && g_server_info.features.is_chat_picture_allowed)
+        {
+            const scope = g_server_info.features.chat_picture_scope;
+            value.textContent = scope === "channel" ? "Channels only" : scope === "private" ? "Private chats only" : "All chats";
+        }
         row.append(label, value);
         if (field[0] === "is_audio_over_webrtc_allowed")
         {
@@ -604,8 +608,7 @@ async function server_info__upload_banner(event)
         canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
         canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
         canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-        do
-        {
+        do {
             banner = canvas.toDataURL("image/webp", quality);
             quality -= 0.1;
         }

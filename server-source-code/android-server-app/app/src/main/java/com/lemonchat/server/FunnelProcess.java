@@ -19,8 +19,7 @@ final class FunnelProcess
     private Process process;
     private boolean stopping;
     private Thread worker;
-    private static final java.util.concurrent.atomic.AtomicBoolean running =
-        new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.atomic.AtomicBoolean running = new java.util.concurrent.atomic.AtomicBoolean();
 
     synchronized void Start(File executable, File directory, int httpPort, int websocketPort, Listener listener)
     {
@@ -51,10 +50,7 @@ final class FunnelProcess
             {
                 if (!stopping)
                 {
-                    child = new ProcessBuilder(executable.getAbsolutePath(), "--state",
-                        new File(directory, "tailscale-state").getAbsolutePath(), "--http-port", String.valueOf(httpPort),
-                        "--websocket-port", String.valueOf(websocketPort))
-                        .directory(directory).redirectErrorStream(true).start();
+                    child = new ProcessBuilder(executable.getAbsolutePath(), "--state", new File(directory, "tailscale-state").getAbsolutePath(), "--http-port", String.valueOf(httpPort), "--websocket-port", String.valueOf(websocketPort)).directory(directory).redirectErrorStream(true).start();
                     process = child;
                 }
             }
@@ -118,8 +114,7 @@ final class FunnelProcess
         {
             return;
         }
-        new Thread(() ->
-        {
+        new Thread(() -> {
             try
             {
                 child.getOutputStream().close();

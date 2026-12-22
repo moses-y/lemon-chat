@@ -107,13 +107,12 @@ build options.
 The build runs in this order:
 
 1. Compile all four projects into a temporary build directory.
-2. Test the compiled modules. If compilation or a test fails, keep the previous
-   modules in `../main/wasm` and leave the existing HTML unchanged.
-3. Replace `../main/wasm` with the tested set, then assemble the page's source
+2. Use `--wasm-tests` to test the modules. If compilation or a test fails, keep the previous
+   modules in `buildresult/intermediate/browser/wasm` and leave the existing HTML unchanged.
+3. Replace `buildresult/intermediate/browser/wasm` with the tested set, then assemble the page's source
    files and embed the modules as Base64.
 4. Validate the assembled scripts, apply minification if selected, and write
-   `client-source-code/client.html`. Also update `buildresult/client.html` when
-   that directory exists.
+   `buildresult/browser/client.html`. Existing server packages receive the same page unless you specify `--no-server-copy`.
 
 Base64 stores the binary wasm data as text inside the HTML. The browser converts
 it back to bytes before loading the modules, so no separate wasm download is
@@ -166,7 +165,7 @@ physical microphone or speakers.
 ## When a build fails
 
 A build does not fall back to older modules. On failure it reports the error,
-leaves `../main/wasm` as it was and keeps the existing HTML.
+leaves `buildresult/intermediate/browser/wasm` as it was and keeps the existing HTML.
 
 A failed client build does not stop a server build. The server scripts warn and
 continue, packaging an existing `client.html` when available. Node and Zig are
@@ -182,8 +181,8 @@ node connection-crypto/build.cjs
 node connection-crypto/test/ciphers.cjs
 ```
 
-These commands write `connection-crypto/build/connection_crypto.wasm` and test
-that file. They do not update `../main/wasm` or `client.html`. Run the normal
+These commands write `buildresult/intermediate/browser/modules/connection_crypto.wasm` and test
+that file. They do not update `buildresult/intermediate/browser/wasm` or `client.html`. Run the normal
 browser build to publish the tested modules and rebuild the page.
 
 The commands for the other projects are:

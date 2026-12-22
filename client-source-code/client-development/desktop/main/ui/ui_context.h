@@ -1,8 +1,9 @@
+// this file declares the channel and member context menus
+
 #ifndef LEMON_DESKTOP_UI_CONTEXT_H
 #define LEMON_DESKTOP_UI_CONTEXT_H
 
 #include "../definitions.h"
-
 #include "session/session.h"
 
 void desktop_ui_context__initialize(desktop_session_t *session, const desktop_session_view_t *view, void (*show_info)(void), void (*join_channel)(int64));

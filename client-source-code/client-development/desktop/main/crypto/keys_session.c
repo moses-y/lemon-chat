@@ -1,16 +1,16 @@
+// this file builds the session transcript and derives the negotiated keys
+
 #include "keys_session.h"
 #include "../clib/clib.h"
-#include <stdio.h>
-#include <string.h>
 #include "mbedtls/sha256.h"
 
 /**
  * @brief starts the transcript with policy, nonce and client public key
  *
- * @param ubyte [32] transcript -> receives the initial 32 byte transcript hash
- * @param const lemon_session_policy * policy -> session policy to validate and include
- * @param const char * nonce -> 32 character negotiation nonce
- * @param const char * public_key -> terminated client public key
+ * @param ubyte[32] transcript -> receives the initial 32 byte transcript hash
+ * @param const lemon_session_policy* policy -> session policy to validate and include
+ * @param const char* nonce -> 32 character negotiation nonce
+ * @param const char* public_key -> terminated client public key
  *
  * @return boole -> TRUE when the policy is valid and both transcript inputs are mixed
  */
@@ -20,24 +20,24 @@ boole keys_session__begin_transcript(ubyte transcript[32], const lemon_session_p
     int64 size = 0;
 
     // check policy and nonce
-    if (policy->exchanges < 1 || policy->exchanges > LEMON_MAX_DH_EXCHANGES || policy->layers < 1 || policy->layers > LEMON_MAX_SESSION_LAYERS || ciphers__name(policy->cipher) == NULL || strlen(nonce) != 32)
+    if (policy->exchanges < 1 || policy->exchanges > LEMON_MAX_DH_EXCHANGES || policy->layers < 1 || policy->layers > LEMON_MAX_SESSION_LAYERS || ciphers__name(policy->cipher) == NULL_POINTER || clib__strlen(nonce) != 32)
     {
-        return 0;
+        return FALSE;
     }
 
     // clear the transcript
-    memset(transcript, 0, 32);
+    clib__null_memory(transcript, 32);
 
     // add header and key
-    size = snprintf(header, sizeof(header), "lemonchat-v2|%s|%llu|%llu|%s|%u", nonce, policy->exchanges, policy->layers, ciphers__name(policy->cipher), policy->random_layer ? 1u : 0u);
-    return size > 0 && (uint64)size < sizeof(header) && keys_session__mix(transcript, (const ubyte *)header, (uint64)size) && keys_session__mix(transcript, (const ubyte *)public_key, strlen(public_key));
+    size = clib__string_format(header, sizeof(header), "lemonchat-v2|%s|%llu|%llu|%s|%u", nonce, policy->exchanges, policy->layers, ciphers__name(policy->cipher), policy->random_layer ? 1u : 0u);
+    return size > 0 && (uint64)size < sizeof(header) && keys_session__mix(transcript, (const ubyte *)header, (uint64)size) && keys_session__mix(transcript, (const ubyte *)public_key, clib__strlen(public_key));
 }
 
 /**
  * @brief derives separate keys for each direction and cipher layer
  *
- * @param const ubyte* secret -> combined exchange secret containing 32 bytes
- * @param const ubyte* transcript -> handshake hash containing 32 bytes
+ * @param const ubyte[32] secret -> combined exchange secret containing 32 bytes
+ * @param const ubyte[32] transcript -> handshake hash containing 32 bytes
  * @param int64 type -> cipher for the required layers
  * @param uint64 count -> number of required layers
  * @param int64 random_type -> extra cipher, or zero to omit the extra layer
@@ -56,9 +56,9 @@ boole keys_session__derive(const ubyte secret[32], const ubyte transcript[32], i
     ciphers__clear(output, sizeof(*output));
 
     // check arguments
-    if (count < 1 || count > LEMON_MAX_SESSION_LAYERS || ciphers__name(type) == NULL || (random_type != 0 && ciphers__name(random_type) == NULL))
+    if (count < 1 || count > LEMON_MAX_SESSION_LAYERS || ciphers__name(type) == NULL_POINTER || (random_type != 0 && ciphers__name(random_type) == NULL_POINTER))
     {
-        return 0;
+        return FALSE;
     }
 
     // set the layer count
@@ -73,9 +73,9 @@ boole keys_session__derive(const ubyte secret[32], const ubyte transcript[32], i
         cipher = index < count ? type : random_type;
         output->client_to_server[index].type = cipher;
         output->server_to_client[index].type = cipher;
-        snprintf(purpose, sizeof(purpose), "lemonchat/v2/client-to-server/layer/%llu/%s", index, ciphers__name(cipher));
+        clib__string_format(purpose, sizeof(purpose), "lemonchat/v2/client-to-server/layer/%llu/%s", index, ciphers__name(cipher));
         status = keys_session__hkdf(secret, transcript, purpose, output->client_to_server[index].bytes);
-        snprintf(purpose, sizeof(purpose), "lemonchat/v2/server-to-client/layer/%llu/%s", index, ciphers__name(cipher));
+        clib__string_format(purpose, sizeof(purpose), "lemonchat/v2/server-to-client/layer/%llu/%s", index, ciphers__name(cipher));
         status = status && keys_session__hkdf(secret, transcript, purpose, output->server_to_client[index].bytes);
     }
 
@@ -90,11 +90,11 @@ boole keys_session__derive(const ubyte secret[32], const ubyte transcript[32], i
 /**
  * @brief applies all directional session cipher layers in place
  *
- * @param const lemon_session_keys * session -> derived session layer keys
+ * @param const lemon_session_keys* session -> derived session layer keys
  * @param boole server_to_client -> TRUE for server to client keys, otherwise client to server keys
  * @param boole encrypt -> TRUE to encrypt or FALSE to decrypt
- * @param const ubyte [16] iv -> message initialization vector
- * @param ubyte * data -> bytes to transform
+ * @param const ubyte[16] iv -> message initialization vector
+ * @param ubyte* data -> bytes to transform
  * @param uint64 size -> byte count
  *
  * @return boole -> TRUE when the layer count and every cipher operation succeed
@@ -102,13 +102,15 @@ boole keys_session__derive(const ubyte secret[32], const ubyte transcript[32], i
 boole keys_session__crypt(const lemon_session_keys *session, boole server_to_client, boole encrypt, const ubyte iv[16], ubyte *data, uint64 size)
 {
     uint64 selected = 0;
-    const lemon_session_layer *layers = server_to_client ? session->server_to_client : session->client_to_server;
+    const lemon_session_layer *layers = NULL_POINTER;
     uint64 index = 0;
+
+    layers = server_to_client ? session->server_to_client : session->client_to_server;
 
     // check the layer count
     if (session->count < 1 || session->count > LEMON_MAX_CONNECTION_LAYERS)
     {
-        return 0;
+        return FALSE;
     }
 
     // apply every layer
@@ -117,20 +119,20 @@ boole keys_session__crypt(const lemon_session_keys *session, boole server_to_cli
         selected = encrypt ? index : session->count - index - 1;
         if (!ciphers__crypt(layers[selected].type, layers[selected].bytes, iv, data, size))
         {
-            return 0;
+            return FALSE;
         }
     }
-    return 1;
+    return TRUE;
 }
 
 /**
  * @brief encrypts or decrypts a probe with the selected candidate cipher
  *
- * @param const ubyte* secret -> combined exchange secret containing 32 bytes
- * @param const ubyte* transcript -> handshake hash containing 32 bytes
+ * @param const ubyte[32] secret -> combined exchange secret containing 32 bytes
+ * @param const ubyte[32] transcript -> handshake hash containing 32 bytes
  * @param int64 type -> candidate cipher identifier
- * @param const ubyte* iv -> starting value containing 16 bytes
- * @param ubyte* data -> probe buffer containing 32 bytes. Transformed in place
+ * @param const ubyte[16] iv -> starting value containing 16 bytes
+ * @param ubyte[32] data -> probe buffer containing 32 bytes. Transformed in place
  *
  * @return boole -> TRUE if key derivation and the cipher operation succeeded
  */
@@ -139,12 +141,14 @@ boole keys_session__random_probe(const ubyte secret[32], const ubyte transcript[
     char purpose[128] = { 0 };
     ubyte key[32] = { 0 };
     boole status = FALSE;
-    const char *name = ciphers__name(type);
+    const char *name = NULL_POINTER;
+
+    name = ciphers__name(type);
 
     // apply cipher to probe
-    if (name != NULL)
+    if (name != NULL_POINTER)
     {
-        snprintf(purpose, sizeof(purpose), "lemonchat/v2/random-cipher/probe/%s", name);
+        clib__string_format(purpose, sizeof(purpose), "lemonchat/v2/random-cipher/probe/%s", name);
         status = keys_session__hkdf(secret, transcript, purpose, key) && ciphers__crypt(type, key, iv, data, 32);
     }
 
@@ -156,10 +160,10 @@ boole keys_session__random_probe(const ubyte secret[32], const ubyte transcript[
 /**
  * @brief authenticates a cipher probe together with the handshake transcript
  *
- * @param const ubyte [32] secret -> combined 32 byte shared secret
- * @param const ubyte [32] transcript -> 32 byte transcript hash
- * @param const ubyte [32] plaintext -> 32 byte unencrypted probe
- * @param ubyte [32] tag -> receives the 32 byte authentication tag
+ * @param const ubyte[32] secret -> combined 32 byte shared secret
+ * @param const ubyte[32] transcript -> 32 byte transcript hash
+ * @param const ubyte[32] plaintext -> 32 byte unencrypted probe
+ * @param ubyte[32] tag -> receives the 32 byte authentication tag
  *
  * @return boole -> TRUE when key derivation and authentication succeed
  */
@@ -185,10 +189,10 @@ boole keys_session__random_probe_tag(const ubyte secret[32], const ubyte transcr
 /**
  * @brief derives one key with HKDF SHA256
  *
- * @param const ubyte* input -> secret containing 32 bytes
- * @param const ubyte* salt -> salt containing 32 bytes
+ * @param const ubyte[32] input -> secret containing 32 bytes
+ * @param const ubyte[32] salt -> salt containing 32 bytes
  * @param const char* purpose -> terminated purpose label shorter than 256 bytes
- * @param ubyte* output -> buffer receiving the 32 byte key
+ * @param ubyte[32] output -> buffer receiving the 32 byte key
  *
  * @return boole -> TRUE if the key was derived successfully
  */
@@ -196,8 +200,10 @@ boole keys_session__hkdf(const ubyte input[32], const ubyte salt[32], const char
 {
     ubyte extracted[32] = { 0 };
     ubyte info[256] = { 0 };
-    uint64 size = strlen(purpose);
+    uint64 size = 0;
     boole status = FALSE;
+
+    size = clib__strlen(purpose);
 
     // calculate the output key
     if (size < sizeof(info))
@@ -216,7 +222,7 @@ boole keys_session__hkdf(const ubyte input[32], const ubyte salt[32], const char
 /**
  * @brief hashes the current state with a field's length and contents
  *
- * @param ubyte* state -> current 32 byte hash. Receives the updated hash
+ * @param ubyte[32] state -> current 32 byte hash. Receives the updated hash
  * @param const ubyte* data -> field bytes to include
  * @param uint64 size -> field length, at most UINT32_MAX bytes
  *
@@ -231,7 +237,7 @@ boole keys_session__mix(ubyte state[32], const ubyte *data, uint64 size)
     // check the size
     if (size > UINT32_MAX)
     {
-        return 0;
+        return FALSE;
     }
 
     // write the length bytes

@@ -1,8 +1,9 @@
+// this file declares the channel and member row controls
+
 #ifndef LEMON_DESKTOP_UI_TREE_H
 #define LEMON_DESKTOP_UI_TREE_H
 
 #include "../definitions.h"
-
 #include "session/session.h"
 
 typedef struct gui_node_t gui_node_t;

@@ -1,3 +1,5 @@
+// this file reads the push to talk key state on a separate X11 connection
+
 #include "platform/memory.h"
 #include "clib.h"
 #include <stdlib.h>
@@ -6,26 +8,23 @@
 #include <X11/keysym.h>
 #include "platform/hotkey.h"
 
-static pthread_once_t g_initialize = PTHREAD_ONCE_INIT;
-static boole g_available;
+// local structs
+struct desktop_hotkey_t
+{
+    Display *display;
+};
 
-// declarations
+// static function declarations
 static void _hotkey_internal__initialize(void);
 
-/**
- * @brief initializes Xlib threading before any GUI or key state display is opened
- *
- * @return void
- */
-static void _hotkey_internal__initialize(void)
-{
-    g_available = XInitThreads() != 0;
-}
+// file globals
+static pthread_once_t g_initialize = PTHREAD_ONCE_INIT;
+static boole g_available;
 
 /**
  * @brief enables safe concurrent use of the GUI display and separate key state display
  *
- * @return boole -> nonzero when Xlib threading initialized
+ * @return boole -> TRUE when Xlib threading initialized
  */
 boole desktop_hotkey__initialize(void)
 {
@@ -33,29 +32,26 @@ boole desktop_hotkey__initialize(void)
     return g_available;
 }
 
-struct desktop_hotkey_t
-{
-    Display *display;
-};
-
 /**
  * @brief opens a worker-owned X11 connection for push to talk key state queries
  *
- * @return desktop_hotkey_t* -> owned context, or NULL without an X11 display
+ * @return desktop_hotkey_t* -> owned context, or NULL_POINTER without an X11 display
  */
 desktop_hotkey_t *desktop_hotkey__create(void)
 {
-    desktop_hotkey_t *hotkey = calloc(1, sizeof(*hotkey));
+    desktop_hotkey_t *hotkey = NULL_POINTER;
+
+    hotkey = calloc(1, sizeof(*hotkey));
 
     // open the X11 display
     if (hotkey)
     {
-        hotkey->display = desktop_hotkey__initialize() ? XOpenDisplay(NULL) : NULL;
+        hotkey->display = desktop_hotkey__initialize() ? XOpenDisplay(NULL_POINTER) : NULL_POINTER;
         if (!hotkey->display)
         {
             desktop_memory__erase(hotkey, sizeof(*hotkey));
             free(hotkey);
-            hotkey = NULL;
+            hotkey = NULL_POINTER;
         }
     }
     return hotkey;
@@ -64,7 +60,7 @@ desktop_hotkey_t *desktop_hotkey__create(void)
 /**
  * @brief closes the worker's separate X11 connection
  *
- * @param desktop_hotkey_t* hotkey -> owned context, or NULL
+ * @param desktop_hotkey_t* hotkey -> owned context, or NULL_POINTER
  *
  * @return void
  */
@@ -85,7 +81,7 @@ void desktop_hotkey__destroy(desktop_hotkey_t *hotkey)
  * @param desktop_hotkey_t* hotkey -> context used only by its creating worker
  * @param int64 key -> printable ASCII key or legacy F key number
  *
- * @return boole -> nonzero while the key is held. Native Wayland apps may require compositor support
+ * @return boole -> TRUE while the key is held. Native Wayland apps may require compositor support
  */
 boole desktop_hotkey__down(desktop_hotkey_t *hotkey, int64 key)
 {
@@ -97,7 +93,7 @@ boole desktop_hotkey__down(desktop_hotkey_t *hotkey, int64 key)
     // check arguments
     if (!hotkey || desktop_hotkey__index(key) < 0)
     {
-        return 0;
+        return FALSE;
     }
 
     // choose the key symbol
@@ -115,4 +111,14 @@ boole desktop_hotkey__down(desktop_hotkey_t *hotkey, int64 key)
     // erase the key states
     desktop_memory__erase(keys, sizeof(keys));
     return down;
+}
+
+/**
+ * @brief initializes Xlib threading before any GUI or key state display is opened
+ *
+ * @return void
+ */
+static void _hotkey_internal__initialize(void)
+{
+    g_available = XInitThreads() != 0;
 }

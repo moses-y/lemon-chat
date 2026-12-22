@@ -84,7 +84,12 @@ because it needs these fields to send the message to the recipient.
 
 It's also worth noting that the direct message itself (`"type": "direct_chat_message"`)
 has multiple sub-message types. They are part of `message_value` itself, so the server cannot read them.
-They are used by the receiver of the message.
+The receiver reads the subtype after decryption.
+
+The sender also supplies a visible `purpose` field. For example, a direct text message has
+`"purpose": "conversation"`. A read receipt uses `"seen_receipt"` and a channel key
+delivery uses `"channel_keys"`. The server can distinguish these purposes while the
+message text stays encrypted. See the [direct message fields](messages.md#client-request-direct_chat_message).
 
 `message_keys` and `message_value` are visible to the server, but their contents are encrypted.
 The outer `value` field is a JSON string, shown expanded below.
@@ -94,6 +99,7 @@ The outer `value` field is a JSON string, shown expanded below.
     "message":
     {
         "type": "direct_chat_message",
+        "purpose": "conversation",
         "receiver_id": 8,
         "local_message_id": 41,
         "value":
@@ -1578,7 +1584,7 @@ shows how to open the administration window.
 
 The form has controls for **DH exchanges per new connection**, **session encryption layers**,
 **session cipher**, and the optional random cipher.
-Change the values and select **Save all settings** in the fixed footer.
+Change the values and select **Save settings** in the fixed footer.
 They take effect for new logins as explained above, without disconnecting existing users.
 
 To change the static passwords too:
@@ -1586,7 +1592,7 @@ To change the static passwords too:
 1. Select **replace the connection passwords when saving**.
 2. Use **Add connection password** to enter the complete new list, with a cipher for each password.
    Put them in the order clients must use.
-3. Select **Save all settings**.
+3. Select **Save settings**.
 
 Leaving the replacement checkbox off keeps the existing password list.
 Selecting it and saving an empty list removes the static password requirement.

@@ -1,59 +1,30 @@
-// this file creates the WebRTC connection between a Lemon Chat client and the server
-// it exchanges connection details through the client's encrypted chat connection, handles
-// reconnects and cleanup, and sends and receives audio through its audio data channel
-// received audio goes to audio_channel.c for delivery to the other clients in the channel
-//
-// audio and video use the same WebRTC connection. This file owns that connection's lifetime,
-// while video_webrtc.c creates and handles the separate data channel used for video
-#include "definitions.h"
+// this file manages the WebRTC connection used by audio and video
 
+#include "definitions.h"
 #include "../third-party/dave-g-json/cJSON.h" // needed by base.h
 #include "base.h"
 #include "crypto/crypto_metadata.h"
-
-#include "../third-party/libdatachannel-0.24.2/include/rtc/rtc.h"
+#include "../third-party/libdatachannel-0.25.0/include/rtc/rtc.h"
 #include "../third-party/rxi-log/log.h"
-
 #include "clib/clib.h"
-
 #include "memory_manager.h"
 #include "msg/server/server_msg.h"
-
 #include "core/audio_channel.h"
 #include "audio_webrtc.h"
 #include "core/video_channel.h"
 #include "video_webrtc.h"
-
 #include "util.h"
 
-webrtc_peer_t *g_webrtc_peers_array = NULL_POINTER;
-
-// reserved before creating a peer, then transferred to the persistent cleanup worker
+// local structs
 typedef struct webrtc_teardown_arg_t
 {
     struct webrtc_teardown_arg_t *next;
-    int peer_connection_handle;
-    int data_channel_handle; // the audio channel
-    int video_data_channel_handle; // the video channel (see video_webrtc.c), 0 when none
+    int32 peer_connection_handle;
+    int32 data_channel_handle; // the audio channel
+    int32 video_data_channel_handle; // the video channel (see video_webrtc.c), 0 when none
 } webrtc_teardown_arg_t;
 
-static pthread_mutex_t g_webrtc_teardown_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_webrtc_teardown_changed = PTHREAD_COND_INITIALIZER;
-static webrtc_teardown_arg_t *g_webrtc_teardown_head = NULL_POINTER;
-static webrtc_teardown_arg_t *g_webrtc_teardown_tail = NULL_POINTER;
-static boole g_webrtc_teardown_started = FALSE;
-
-// declarations
-void RTC_API audio_webrtc__peerconnection_on_setlocaldescription_callback(int pc, const char *sdp, const char *type, void *ptr);
-void RTC_API audio_webrtc__peerconnection_on_icecandidate_callback(int pc, const char *cand, const char *mid, void *ptr);
-void RTC_API audio_webrtc__peerconnection_on_statechanged_callback(int pc, rtcState state, void *ptr);
-void RTC_API audio_webrtc__peerconnection_on_gatheringstatechanged_callback(int pc, rtcGatheringState state, void *ptr);
-void RTC_API audio_webrtc__peerconnection_on_datachannel_callback(int pc, int dc, void *ptr);
-void RTC_API audio_webrtc__datachannel_on_open_callback(int id, void *ptr);
-void RTC_API audio_webrtc__datachannel_on_closed_callback(int id, void *ptr);
-void RTC_API audio_webrtc__datachannel_on_message_callback(int id, const char *message, int size, void *ptr);
-
-// declarations
+// static function declarations
 static void _audio_webrtc_internal__send_public_candidate(const char *candidate, const char *mid, client_t *client);
 static char *_audio_webrtc_internal__state_print(rtcState state);
 static char *_audio_webrtc_internal__gathering_state_print(rtcGatheringState state);
@@ -62,32 +33,49 @@ static boole _audio_webrtc_internal__start_teardown_worker(void);
 static webrtc_teardown_arg_t *_audio_webrtc_internal__detach_peer(webrtc_peer_t *peer);
 static void _audio_webrtc_internal__queue_teardown(webrtc_teardown_arg_t *cleanup);
 
+// file globals
+webrtc_peer_t *g_webrtc_peers_array = NULL_POINTER;
+
+static pthread_mutex_t g_webrtc_teardown_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_webrtc_teardown_changed = PTHREAD_COND_INITIALIZER;
+static webrtc_teardown_arg_t *g_webrtc_teardown_head = NULL_POINTER;
+static webrtc_teardown_arg_t *g_webrtc_teardown_tail = NULL_POINTER;
+static boole g_webrtc_teardown_started = FALSE;
+
+void RTC_API audio_webrtc__peerconnection_on_setlocaldescription_callback(int32 pc, const char *sdp, const char *type, void *ptr);
+void RTC_API audio_webrtc__peerconnection_on_icecandidate_callback(int32 pc, const char *cand, const char *mid, void *ptr);
+void RTC_API audio_webrtc__peerconnection_on_statechanged_callback(int32 pc, rtcState state, void *ptr);
+void RTC_API audio_webrtc__peerconnection_on_gatheringstatechanged_callback(int32 pc, rtcGatheringState state, void *ptr);
+void RTC_API audio_webrtc__peerconnection_on_datachannel_callback(int32 pc, int32 dc, void *ptr);
+void RTC_API audio_webrtc__datachannel_on_open_callback(int32 id, void *ptr);
+void RTC_API audio_webrtc__datachannel_on_closed_callback(int32 id, void *ptr);
+void RTC_API audio_webrtc__datachannel_on_message_callback(int32 id, const char *message, int32 size, void *ptr);
+
 /**
  * @brief error callback
  *
- * @param int id -> data channel handle
+ * @param int32 id -> data channel handle
  * @param const char* error -> the error description string
  * @param void* ptr -> the webrtc_peer_t this data channel belongs to
  *
  * @return void
  */
-void RTC_API audio_webrtc__datachannel_on_error_callback(int id, const char *error, void *ptr)
+void RTC_API audio_webrtc__datachannel_on_error_callback(int32 id, const char *error, void *ptr)
 {
     DBG_AUDIO_WEBRTC log_info("%s %s %s", "DataChannel from %s error: %s\n", error, "\n");
 }
 
 /**
- * @brief queues the server's WebRTC connection details when they are ready, so they can be
- *        encrypted and delivered through the client's current chat socket
+ * @brief queues the WebRTC connection details for the client
  *
- * @param int pc -> peer connection handle
+ * @param int32 pc -> peer connection handle
  * @param const char* sdp -> the local SDP description string
  * @param const char* type -> the description type ("offer" / "answer")
  * @param void* ptr -> the webrtc_peer_t this description belongs to
  *
  * @return void
  */
-void RTC_API audio_webrtc__peerconnection_on_setlocaldescription_callback(int pc, const char *sdp, const char *type, void *ptr)
+void RTC_API audio_webrtc__peerconnection_on_setlocaldescription_callback(int32 pc, const char *sdp, const char *type, void *ptr)
 {
     cJSON *json_root_object = NULL_POINTER;
     cJSON *json_message_object = NULL_POINTER;
@@ -116,8 +104,7 @@ void RTC_API audio_webrtc__peerconnection_on_setlocaldescription_callback(int pc
         goto label_descriptionCallback_end;
     }
 
-    // a stale peer connection (slot re-initialized since) must not send its offer to the client - it would
-    // overwrite the live handshake's remote description on the client side
+    // ignore obsolete peer callbacks
     if (peer->peer_connection_handle != pc)
     {
         goto label_descriptionCallback_end;
@@ -161,7 +148,7 @@ void RTC_API audio_webrtc__peerconnection_on_setlocaldescription_callback(int pc
         json_root_object_string = cJSON_PrintUnformatted(json_root_object);
         if (json_root_object_string != NULL_POINTER)
         {
-            server_msg__delivery__queue_text_to_client(&g_clients_array[peer->client_id], json_root_object_string);
+            server_msg__delivery__queue_control(&g_clients_array[peer->client_id], json_root_object_string);
         }
 
         DBG_AUDIO_WEBRTC log_info("%s", "test 3");
@@ -181,22 +168,18 @@ label_descriptionCallback_end:
 /**
  * @brief rejects an unsolicited remote-created data channel without replacing an owned channel
  *
- * @param int pc -> peer connection handle
- * @param int dc -> data channel handle
+ * @param int32 pc -> peer connection handle
+ * @param int32 dc -> data channel handle
  * @param void* ptr -> the webrtc_peer_t this data channel belongs to
  *
  * @return void
  */
-void RTC_API audio_webrtc__peerconnection_on_datachannel_callback(int pc, int dc, void *ptr)
+void RTC_API audio_webrtc__peerconnection_on_datachannel_callback(int32 pc, int32 dc, void *ptr)
 {
     (void)pc;
     (void)ptr;
 
-    // the protocol uses only server-created audio/video channels. this handle
-    // has never had application callbacks installed, so deleting it cannot wait
-    // for a callback that needs an application lock. the public RTC contract
-    // waits for callbacks of dc, not for this incoming callback on pc
-    // reject stale and null-peer deliveries in exactly the same way
+    // accept server channels only
     if (dc > 0)
     {
         rtcSetUserPointer(dc, NULL_POINTER);
@@ -205,87 +188,9 @@ void RTC_API audio_webrtc__peerconnection_on_datachannel_callback(int pc, int dc
 }
 
 /**
- * @brief wireguard mode: resends a host candidate with the router's public address, same port
- *
- * @param const char* candidate -> the candidate string from libdatachannel
- * @param const char* mid -> its sdpMid
- * @param client_t* client -> the client to send the copy to
- *
- * @return void
- */
-static void _audio_webrtc_internal__send_public_candidate(const char *candidate, const char *mid, client_t *client)
-{
-    char foundation[64] = { 0 };
-    char component[8] = { 0 };
-    char transport[8] = { 0 };
-    char ip[64] = { 0 };
-    char port[16] = { 0 };
-    char typ[8] = { 0 }; // the literal "typ" field marker
-    char type[16] = { 0 }; // candidate type, such as "host"
-    uint64 priority = 0;
-    char rewritten[512] = { 0 };
-    uint64 i = 0;
-
-    // require WireGuard mode, a public address and a candidate
-    if (g_server_settings.is_wireguard_mode_active == FALSE || g_server_settings.webrtc_public_address[0] == 0 || candidate == NULL_POINTER)
-    {
-        return;
-    }
-
-    // read the eight candidate fields; the width limits protect the buffers
-    if (sscanf(candidate, "%63s %7s %7s %llu %63s %15s %7s %15s", foundation, component, transport, &priority, ip, port, typ, type) != 8)
-    {
-        return;
-    }
-
-    // only rewrite local interface addresses marked "typ host"
-    if (clib__is_string_equal(type, "host") == FALSE || clib__is_string_equal(typ, "typ") == FALSE)
-    {
-        return;
-    }
-
-    // accept UDP candidates only
-    if (clib__is_string_equal(transport, "UDP") == FALSE && clib__is_string_equal(transport, "udp") == FALSE)
-    {
-        return;
-    }
-
-    // skip IPv6 addresses, which contain colons
-    for (i = 0; ip[i] != 0; i++)
-    {
-        if (ip[i] == ':')
-        {
-            return;
-        }
-    }
-
-    // skip candidates that already use the public address
-    if (clib__is_string_equal(ip, g_server_settings.webrtc_public_address) == TRUE)
-    {
-        return;
-    }
-
-    // lower the priority from host (126) to public-address (100) preference
-    // the preference occupies the upper 8 bits of the 32-bit priority
-    if (priority > ((uint64)26 << 24))
-    {
-        priority = priority - ((uint64)26 << 24);
-    }
-
-    // use the public IP and the same port; keep the original IP and port as raddr/rport
-    clib__null_memory(rewritten, sizeof(rewritten));
-    clib__string_format(rewritten, sizeof(rewritten), "%sp %s %s %llu %s %s typ srflx raddr %s rport %s", foundation, component, transport, priority, g_server_settings.webrtc_public_address, port, ip, port);
-
-    DBG_AUDIO_WEBRTC log_info("%s %s", "public candidate:", rewritten);
-
-    // send this extra address to the client for the same SDP media section
-    server_msg__audio__send_webrtc_sdp_offer_to_single_client(client, rewritten, mid);
-}
-
-/**
  * @brief forwards a locally-gathered ICE candidate to the client so it can add it on its side
  *
- * @param int pc -> peer connection handle
+ * @param int32 pc -> peer connection handle
  * @param const char* cand -> the ICE candidate string
  * @param const char* mid -> the sdpMid: id of the SDP media section (m= line) this candidate belongs to
  * @param void* ptr -> the webrtc_peer_t the candidate was gathered for
@@ -294,7 +199,7 @@ static void _audio_webrtc_internal__send_public_candidate(const char *candidate,
  *
  * @return void
  */
-void RTC_API audio_webrtc__peerconnection_on_icecandidate_callback(int pc, const char *cand, const char *mid, void *ptr)
+void RTC_API audio_webrtc__peerconnection_on_icecandidate_callback(int32 pc, const char *cand, const char *mid, void *ptr)
 {
     webrtc_peer_t *peer = NULL_POINTER;
     boole is_client_valid = FALSE;
@@ -349,21 +254,18 @@ _label_peerconnection_on_icecandidate_callback_end:
 void audio_webrtc__set_is_client_sending_audio(uint64 client_id, boole is_active)
 {
     g_webrtc_peers_array[client_id].is_sending_audio_right_now = is_active;
-
-    // to add lock?
 }
 
 /**
- * @brief runs when the peer connection state changes; updates the client's audio state and
- *        broadcasts it to the channel
+ * @brief handles a change in the peer connection state
  *
- * @param int pc -> peer connection handle
+ * @param int32 pc -> peer connection handle
  * @param rtcState state -> the new rtcState
  * @param void* ptr -> the webrtc_peer_t whose connection changed
  *
  * @return void
  */
-void RTC_API audio_webrtc__peerconnection_on_statechanged_callback(int pc, rtcState state, void *ptr)
+void RTC_API audio_webrtc__peerconnection_on_statechanged_callback(int32 pc, rtcState state, void *ptr)
 {
     webrtc_peer_t *peer = NULL_POINTER;
     client_t *client = NULL_POINTER;
@@ -378,17 +280,18 @@ void RTC_API audio_webrtc__peerconnection_on_statechanged_callback(int pc, rtcSt
     {
         DBG_AUDIO_WEBRTC log_info("%s %lld %s %s %s", "audio_webrtc__peerconnection_on_statechanged_callback ", peer->client_id, " to client ", _audio_webrtc_internal__state_print(state), "\n");
 
-        // lock clients and peers
+        // protect transport changes
         clib__write_lock(&g_clients_global_rwlock_guard);
+        if (state != RTC_CONNECTED)
+        {
+            clib__write_lock(&g_channels_global_rwlock_guard);
+        }
         clib__write_lock(&g_webrtc_peers_rwlock_guard);
 
-        // a state change from a peer connection that is no longer the slot's current one (the slot was
-        // re-initialized since) must be ignored - a callback of a replaced connection used to flip the live client's audio_state
-        // to disabled here
+        // ignore replaced transport state
         if (peer->is_existing == TRUE && peer->peer_connection_handle == pc)
         {
-            // connected was set on datachannel open and never cleared anywhere; the re-create gate
-            // reads it, so a transport that stopped working silently must drop it here
+            // clear the connected flag
             peer->connected = (boole)(state == RTC_CONNECTED);
 
             // a transport that came up clears the attempt count and any cooldown behind it
@@ -413,12 +316,9 @@ void RTC_API audio_webrtc__peerconnection_on_statechanged_callback(int pc, rtcSt
                 // update the video state
                 if (state != RTC_CONNECTED)
                 {
-                    // the video channel uses the same transport: a streamer's stream ends, a viewer
-                    // drops to disconnected (the channels lock comes after the webrtc peers lock in the lock order)
+                    // notify video listeners
                     peer->is_video_channel_connected = FALSE;
-                    clib__write_lock(&g_channels_global_rwlock_guard);
                     video_channel__process_transport_lost(peer->client_id);
-                    clib__unlock(&g_channels_global_rwlock_guard);
                 }
 
                 // send the changed state
@@ -430,8 +330,12 @@ void RTC_API audio_webrtc__peerconnection_on_statechanged_callback(int pc, rtcSt
             }
         }
 
-        // unlock peers and clients
+        // release in reverse order
         clib__unlock(&g_webrtc_peers_rwlock_guard);
+        if (state != RTC_CONNECTED)
+        {
+            clib__unlock(&g_channels_global_rwlock_guard);
+        }
         clib__unlock(&g_clients_global_rwlock_guard);
     }
 }
@@ -439,13 +343,13 @@ void RTC_API audio_webrtc__peerconnection_on_statechanged_callback(int pc, rtcSt
 /**
  * @brief runs when the peer connection's ICE gathering state changes (currently only logged)
  *
- * @param int pc -> peer connection handle
+ * @param int32 pc -> peer connection handle
  * @param rtcGatheringState state -> the new rtcGatheringState
  * @param void* ptr -> the webrtc_peer_t whose gathering state changed
  *
  * @return void
  */
-void RTC_API audio_webrtc__peerconnection_on_gatheringstatechanged_callback(int pc, rtcGatheringState state, void *ptr)
+void RTC_API audio_webrtc__peerconnection_on_gatheringstatechanged_callback(int32 pc, rtcGatheringState state, void *ptr)
 {
     // log_info("%s %s %s", "audio_webrtc__peerconnection_on_gatheringstatechanged_callback", _audio_webrtc_internal__gathering_state_print(state), "\n");
 
@@ -464,17 +368,19 @@ void RTC_API audio_webrtc__peerconnection_on_gatheringstatechanged_callback(int 
 }
 
 /**
- * @brief runs when the data channel opens; marks the peer connected
+ * @brief runs when the data channel opens. Marks the peer connected
  *
- * @param int id -> data channel handle
+ * @param int32 id -> data channel handle
  * @param void* ptr -> the webrtc_peer_t this data channel belongs to
  *
  * @return void
  */
-void RTC_API audio_webrtc__datachannel_on_open_callback(int id, void *ptr)
+void RTC_API audio_webrtc__datachannel_on_open_callback(int32 id, void *ptr)
 {
-    webrtc_peer_t *peer = (webrtc_peer_t *)ptr;
+    webrtc_peer_t *peer = NULL_POINTER;
     char buffer[256] = { 0 };
+
+    peer = (webrtc_peer_t *)ptr;
 
     // clear the buffer
     clib__null_memory(buffer, sizeof(buffer));
@@ -502,24 +408,25 @@ void RTC_API audio_webrtc__datachannel_on_open_callback(int id, void *ptr)
 /**
  * @brief clears a peer only when the closed data channel still owns its slot
  *
- * @param int id -> closed data channel handle
+ * @param int32 id -> closed data channel handle
  * @param void* ptr -> peer associated with the callback
  *
  * @return void
  */
-void RTC_API audio_webrtc__datachannel_on_closed_callback(int id, void *ptr)
+void RTC_API audio_webrtc__datachannel_on_closed_callback(int32 id, void *ptr)
 {
     webrtc_peer_t *peer = NULL_POINTER;
     client_t *client = NULL_POINTER;
     webrtc_teardown_arg_t *cleanup = NULL_POINTER;
     uint64 client_id = 0;
-    boole status = FALSE;
+    boole is_current_client = FALSE;
 
     // log the callback
     DBG_AUDIO_WEBRTC log_info("%s %s", "audio_webrtc__datachannel_on_closed_callback", "\n");
 
-    // lock clients and peers
+    // lock clients, channels and peers
     clib__write_lock(&g_clients_global_rwlock_guard);
+    clib__write_lock(&g_channels_global_rwlock_guard);
     clib__write_lock(&g_webrtc_peers_rwlock_guard);
 
     // check peer and handle
@@ -527,17 +434,15 @@ void RTC_API audio_webrtc__datachannel_on_closed_callback(int id, void *ptr)
 
     if (peer != NULL_POINTER && peer->data_channel_handle == id)
     {
-        // this close can beat the go_to_idle / disconnect paths, which then find an empty slot
-        // and skip their teardown - so the dying pair must be detached and deleted from here
+        // avoid duplicate disconnect notices
         client_id = peer->client_id;
         cleanup = _audio_webrtc_internal__detach_peer(peer);
 
-        // the transport is gone, say so - the statechange callback skips cleared slots, so a client
-        // still believing it is connected would otherwise never learn and never re-create
-        status = base__is_client_valid(client_id);
+        // report lost transport
+        is_current_client = base__is_client_valid(client_id);
 
         // send the disabled state
-        if (status == TRUE)
+        if (is_current_client == TRUE)
         {
             if (g_clients_array[client_id].is_audio_websocket_authenticated == FALSE && g_clients_array[client_id].audio_state != AUDIO_STATE__AUDIO_COMPLETELY_DISABLED)
             {
@@ -547,40 +452,38 @@ void RTC_API audio_webrtc__datachannel_on_closed_callback(int id, void *ptr)
             }
         }
 
-        // the whole transport goes with the slot: a streamer's stream ends, a viewer drops to
-        // disconnected (the channels lock comes after the webrtc peers lock in the lock order)
-        if (status == TRUE)
+        // end associated video sessions
+        if (is_current_client == TRUE)
         {
-            clib__write_lock(&g_channels_global_rwlock_guard);
             video_channel__process_transport_lost(client_id);
-            clib__unlock(&g_channels_global_rwlock_guard);
         }
     }
 
-    // unlock peers and clients
+    // unlock peers, channels and clients
     clib__unlock(&g_webrtc_peers_rwlock_guard);
+    clib__unlock(&g_channels_global_rwlock_guard);
     clib__unlock(&g_clients_global_rwlock_guard);
 
-    // deleting inline would deadlock: rtcDelete* blocks on libdatachannel threads whose
-    // callbacks take the locks used above
+    // defer blocking peer cleanup
     _audio_webrtc_internal__queue_teardown(cleanup);
 }
 
 /**
- * @brief a voice frame from a client's data channel, handed to the shared relay with the handle it
- *        arrived on, or the client's one-byte liveness probe, which goes straight back
+ * @brief handles incoming voice data
  *
- * @param int id -> data channel handle the message arrived on
+ * @param int32 id -> data channel handle the message arrived on
  * @param const char* message -> the received audio data
- * @param int size -> length in bytes of the received audio data
+ * @param int32 size -> length in bytes of the received audio data
  * @param void* ptr -> the webrtc_peer_t of the sending client
  *
  * @return void
  */
-void RTC_API audio_webrtc__datachannel_on_message_callback(int id, const char *message, int size, void *ptr)
+void RTC_API audio_webrtc__datachannel_on_message_callback(int32 id, const char *message, int32 size, void *ptr)
 {
-    webrtc_peer_t *peer = ptr;
+    webrtc_peer_t *peer = NULL_POINTER;
     uint64 sender_id = 0;
+
+    peer = ptr;
 
     // check arguments
     if (peer == NULL_POINTER || size <= 0)
@@ -588,8 +491,7 @@ void RTC_API audio_webrtc__datachannel_on_message_callback(int id, const char *m
         return;
     }
 
-    // a one-byte frame is the client's liveness probe: it comes back on the same channel, so the client can
-    // tell a transport that no longer works, while the browser still reports it open, from a quiet one
+    // echo the connection probe
     if (size == 1)
     {
         base__count_webrtc_bytes(1, rtcSendMessage(id, message, 1) >= 0 ? 1 : 0);
@@ -603,81 +505,11 @@ void RTC_API audio_webrtc__datachannel_on_message_callback(int id, const char *m
     sender_id = (uint64)(peer - g_webrtc_peers_array);
 
     // relay the voice frame
-    audio_channel__relay_voice(sender_id, NULL_POINTER, id, (const ubyte *)message, (uint64)size);
+    audio_channel__relay_voice(sender_id, NULL_POINTER, id, (const uint8 *)message, (uint64)size);
 }
 
 /**
- * @brief returns a human-readable name for an rtcState value
- *
- * @param rtcState state -> the rtcState to name
- *
- * @return char* static string naming the state, or 0 if unknown
- */
-static char *_audio_webrtc_internal__state_print(rtcState state)
-{
-    char *str = NULL_POINTER;
-
-    // choose the state name
-    switch (state)
-    {
-    case RTC_NEW:
-        str = "RTC_NEW";
-        break;
-    case RTC_CONNECTING:
-        str = "RTC_CONNECTING";
-        break;
-    case RTC_CONNECTED:
-        str = "RTC_CONNECTED";
-        break;
-    case RTC_DISCONNECTED:
-        str = "RTC_DISCONNECTED";
-        break;
-    case RTC_FAILED:
-        str = "RTC_FAILED";
-        break;
-    case RTC_CLOSED:
-        str = "RTC_CLOSED";
-        break;
-    default:
-        break;
-    }
-
-    return str;
-}
-
-/**
- * @brief returns a human-readable name for an rtcGatheringState value
- *
- * @param rtcGatheringState state -> the rtcGatheringState to name
- *
- * @return char* static string naming the state, or 0 if unknown
- */
-static char *_audio_webrtc_internal__gathering_state_print(rtcGatheringState state)
-{
-    char *str = NULL_POINTER;
-
-    // choose the state name
-    switch (state)
-    {
-    case RTC_GATHERING_NEW:
-        str = "RTC_GATHERING_NEW";
-        break;
-    case RTC_GATHERING_INPROGRESS:
-        str = "RTC_GATHERING_INPROGRESS";
-        break;
-    case RTC_GATHERING_COMPLETE:
-        str = "RTC_GATHERING_COMPLETE";
-        break;
-    default:
-        break;
-    }
-
-    return str;
-}
-
-/**
- * @brief updates the client's webrtc peer with its new channel id when the client joins or switches
- *        a channel
+ * @brief updates the audio peer when the client changes channels
  *
  * @attention takes the peers write lock
  *
@@ -713,147 +545,6 @@ label_audio_webrtc__process_client_channel_join_end:
 }
 
 /**
- * @brief deletes queued RTC objects without holding application or queue locks
- *
- * @param arg_void Unused thread argument
- *
- * @return void* -> does not return during normal operation
- */
-static void *_audio_webrtc_internal__teardown_thread(void *arg_void)
-{
-    webrtc_teardown_arg_t *cleanup = NULL_POINTER;
-
-    (void)arg_void;
-
-    // delete each queued job
-    for (;;)
-    {
-        // wait for a job
-        pthread_mutex_lock(&g_webrtc_teardown_mutex);
-        while (g_webrtc_teardown_head == NULL_POINTER)
-        {
-            pthread_cond_wait(&g_webrtc_teardown_changed, &g_webrtc_teardown_mutex);
-        }
-
-        // take the first job
-        cleanup = g_webrtc_teardown_head;
-        g_webrtc_teardown_head = cleanup->next;
-        if (g_webrtc_teardown_head == NULL_POINTER)
-        {
-            g_webrtc_teardown_tail = NULL_POINTER;
-        }
-        pthread_mutex_unlock(&g_webrtc_teardown_mutex);
-
-        // delete the RTC objects
-        if (cleanup->data_channel_handle > 0)
-        {
-            rtcDeleteDataChannel(cleanup->data_channel_handle);
-        }
-        if (cleanup->video_data_channel_handle > 0)
-        {
-            rtcDeleteDataChannel(cleanup->video_data_channel_handle);
-        }
-        if (cleanup->peer_connection_handle > 0)
-        {
-            rtcDeletePeerConnection(cleanup->peer_connection_handle);
-        }
-
-        // free the job
-        memorymanager__free((nuint)cleanup);
-    }
-    return NULL_POINTER;
-}
-
-/**
- * @brief starts the RTC cleanup worker once
- *
- * @return boole -> TRUE if the worker is running, otherwise FALSE so startup can be retried
- */
-static boole _audio_webrtc_internal__start_teardown_worker(void)
-{
-    boole started = FALSE;
-
-    // start the thread once
-    pthread_mutex_lock(&g_webrtc_teardown_mutex);
-    if (g_webrtc_teardown_started == FALSE)
-    {
-        g_webrtc_teardown_started = util__start_detached_thread(_audio_webrtc_internal__teardown_thread, NULL_POINTER);
-    }
-    started = g_webrtc_teardown_started;
-    pthread_mutex_unlock(&g_webrtc_teardown_mutex);
-    return started;
-}
-
-/**
- * @brief moves a peer's handles to its reserved cleanup job and clears the peer
- *
- * @param webrtc_peer_t* peer -> peer to detach with the peers write lock held
- *
- * @return webrtc_teardown_arg_t* -> reserved cleanup job, or NULL if the peer has none
- */
-static webrtc_teardown_arg_t *_audio_webrtc_internal__detach_peer(webrtc_peer_t *peer)
-{
-    webrtc_teardown_arg_t *cleanup = peer->teardown;
-
-    // copy the handles
-    if (cleanup != NULL_POINTER)
-    {
-        cleanup->peer_connection_handle = peer->peer_connection_handle;
-        cleanup->data_channel_handle = peer->data_channel_handle;
-        cleanup->video_data_channel_handle = peer->video_data_channel_handle;
-    }
-
-    // clear the user pointers
-    if (peer->data_channel_handle > 0)
-    {
-        rtcSetUserPointer(peer->data_channel_handle, NULL_POINTER);
-    }
-    if (peer->video_data_channel_handle > 0)
-    {
-        rtcSetUserPointer(peer->video_data_channel_handle, NULL_POINTER);
-    }
-    if (peer->peer_connection_handle > 0)
-    {
-        rtcSetUserPointer(peer->peer_connection_handle, NULL_POINTER);
-    }
-
-    // clear the peer slot
-    clib__null_memory(peer, sizeof(*peer));
-    return cleanup;
-}
-
-/**
- * @brief gives a reserved cleanup job to the RTC worker
- *
- * @param webrtc_teardown_arg_t* cleanup -> job whose ownership passes to the worker, or NULL for no work
- */
-static void _audio_webrtc_internal__queue_teardown(webrtc_teardown_arg_t *cleanup)
-{
-    // nothing to queue
-    if (cleanup == NULL_POINTER)
-    {
-        return;
-    }
-
-    // add to the queue
-    cleanup->next = NULL_POINTER;
-    pthread_mutex_lock(&g_webrtc_teardown_mutex);
-    if (g_webrtc_teardown_tail == NULL_POINTER)
-    {
-        g_webrtc_teardown_head = cleanup;
-    }
-    else
-    {
-        g_webrtc_teardown_tail->next = cleanup;
-    }
-    g_webrtc_teardown_tail = cleanup;
-
-    // signal the worker thread
-    pthread_cond_signal(&g_webrtc_teardown_changed);
-    pthread_mutex_unlock(&g_webrtc_teardown_mutex);
-}
-
-/**
  * @brief tears down a client's webrtc peer when the client disconnects
  *
  * @param client_t* client -> the client that disconnected
@@ -878,6 +569,8 @@ void audio_webrtc__process_client_disconnect(client_t *client)
  *
  * @param client_t* client -> client that owns the connection
  * @param cstring candidate -> checked candidate from the client's message
+ *
+ * @return void
  */
 void audio_webrtc__add_remote_candidate(client_t *client, cstring candidate)
 {
@@ -899,6 +592,8 @@ void audio_webrtc__add_remote_candidate(client_t *client, cstring candidate)
  * @param client_t* client -> client that owns the connection
  * @param cstring sdp -> checked session description from the client's message
  * @param cstring type -> checked description type from the client's message
+ *
+ * @return void
  */
 void audio_webrtc__set_remote_description(client_t *client, cstring sdp, cstring type)
 {
@@ -917,11 +612,8 @@ void audio_webrtc__set_remote_description(client_t *client, cstring sdp, cstring
 /**
  * @brief creates the client's WebRTC connection and audio data channel
  *
- * reconnecting detaches the previous connection and channels before replacing
- * the slot, so their callbacks cannot change the new connection's state
- * their reserved cleanup jobs are then passed to the cleanup worker
- *
  * @param client_t* client -> client requesting the connection
+ *
  * @attention the caller holds the clients read or write lock. This function takes the peers write lock while rebuilding the slot
  *
  * @return boole -> TRUE when both resources were created; FALSE when the client is missing, inactive or unauthenticated, or setup fails
@@ -951,8 +643,7 @@ boole audio_webrtc__initialize_datachannel_connection(client_t *client)
         return FALSE;
     }
 
-    // both failure-prone cleanup prerequisites come before creating any RTC
-    // object or replacing the client's current transport
+    // reserve cleanup resources first
     reserved = (webrtc_teardown_arg_t *)memorymanager__allocate(sizeof(*reserved), MEMALLOC_WEBRTC_PEERS);
     if (reserved == NULL_POINTER)
     {
@@ -972,8 +663,8 @@ boole audio_webrtc__initialize_datachannel_connection(client_t *client)
     config.iceServersCount = 1;
     if (g_server_settings.is_wireguard_mode_active == TRUE)
     {
-        config.portRangeBegin = (ushort)g_server_settings.webrtc_port_range_begin;
-        config.portRangeEnd = (ushort)g_server_settings.webrtc_port_range_end;
+        config.portRangeBegin = (uint16)g_server_settings.webrtc_port_range_begin;
+        config.portRangeEnd = (uint16)g_server_settings.webrtc_port_range_end;
     }
 
     // remove the old peer
@@ -1055,11 +746,13 @@ end:
  *
  * @attention the caller holds the WebRTC peers read lock
  *
- * @return boole -> TRUE when the peer exists and is connected; otherwise FALSE
+ * @return boole -> TRUE when the peer exists and is connected. Otherwise FALSE
  */
 boole audio_webrtc__is_connected(uint64 client_id)
 {
-    webrtc_peer_t *peer = &g_webrtc_peers_array[client_id];
+    webrtc_peer_t *peer = NULL_POINTER;
+
+    peer = &g_webrtc_peers_array[client_id];
 
     return peer->is_existing == TRUE && peer->connected == TRUE;
 }
@@ -1068,15 +761,17 @@ boole audio_webrtc__is_connected(uint64 client_id)
  * @brief checks whether a packet came from the client's current connected voice channel
  *
  * @param uint64 client_id -> valid index of the client's WebRTC peer
- * @param int data_channel -> channel handle the packet arrived on
+ * @param int32 data_channel -> channel handle the packet arrived on
  *
  * @attention the caller holds the WebRTC peers read lock. Packets from a replaced channel are ignored
  *
- * @return boole -> TRUE when the peer is connected and the handle matches; otherwise FALSE
+ * @return boole -> TRUE when the peer is connected and the handle matches. Otherwise FALSE
  */
-boole audio_webrtc__is_data_channel_current(uint64 client_id, int data_channel)
+boole audio_webrtc__is_data_channel_current(uint64 client_id, int32 data_channel)
 {
-    webrtc_peer_t *peer = &g_webrtc_peers_array[client_id];
+    webrtc_peer_t *peer = NULL_POINTER;
+
+    peer = &g_webrtc_peers_array[client_id];
 
     return peer->is_existing == TRUE && peer->connected == TRUE && peer->data_channel_handle == data_channel;
 }
@@ -1085,16 +780,18 @@ boole audio_webrtc__is_data_channel_current(uint64 client_id, int data_channel)
  * @brief sends one relayed audio packet over the client's data channel
  *
  * @param uint64 client_id -> slot of the receiving client
- * @param const ubyte* packet -> the framed packet
+ * @param const uint8* packet -> the framed packet
  * @param uint64 size -> its length in bytes
  *
  * @attention peers read lock required
  *
  * @return boole -> TRUE when the packet was handed to libdatachannel
  */
-boole audio_webrtc__send(uint64 client_id, const ubyte *packet, uint64 size)
+boole audio_webrtc__send(uint64 client_id, const uint8 *packet, uint64 size)
 {
-    webrtc_peer_t *peer = &g_webrtc_peers_array[client_id];
+    webrtc_peer_t *peer = NULL_POINTER;
+
+    peer = &g_webrtc_peers_array[client_id];
 
     // check the peer
     if (peer->is_existing == FALSE || peer->connected == FALSE || peer->data_channel_handle == 0)
@@ -1103,7 +800,7 @@ boole audio_webrtc__send(uint64 client_id, const ubyte *packet, uint64 size)
     }
 
     // send the packet
-    if (rtcSendMessage(peer->data_channel_handle, (const char *)packet, (int)size) < 0)
+    if (rtcSendMessage(peer->data_channel_handle, (const char *)packet, (int32)size) < 0)
     {
         return FALSE;
     }
@@ -1111,4 +808,295 @@ boole audio_webrtc__send(uint64 client_id, const ubyte *packet, uint64 size)
     // count sent bytes
     base__count_webrtc_bytes(0, size);
     return TRUE;
+}
+
+/**
+ * @brief wireguard mode: resends a host candidate with the router's public address, same port
+ *
+ * @param const char* candidate -> the candidate string from libdatachannel
+ * @param const char* mid -> its sdpMid
+ * @param client_t* client -> the client to send the copy to
+ *
+ * @return void
+ */
+static void _audio_webrtc_internal__send_public_candidate(const char *candidate, const char *mid, client_t *client)
+{
+    char foundation[64] = { 0 };
+    char component[8] = { 0 };
+    char transport[8] = { 0 };
+    char ip[64] = { 0 };
+    char port[16] = { 0 };
+    char typ[8] = { 0 }; // the literal "typ" field marker
+    char type[16] = { 0 }; // candidate type, such as "host"
+    uint64 priority = 0;
+    char rewritten[512] = { 0 };
+    uint64 i = 0;
+
+    // require WireGuard mode, a public address and a candidate
+    if (g_server_settings.is_wireguard_mode_active == FALSE || g_server_settings.webrtc_public_address[0] == 0 || candidate == NULL_POINTER)
+    {
+        return;
+    }
+
+    // read the eight candidate fields; the width limits protect the buffers
+    if (sscanf(candidate, "%63s %7s %7s %llu %63s %15s %7s %15s", foundation, component, transport, &priority, ip, port, typ, type) != 8)
+    {
+        return;
+    }
+
+    // only rewrite local interface addresses marked "typ host"
+    if (clib__is_string_equal(type, "host") == FALSE || clib__is_string_equal(typ, "typ") == FALSE)
+    {
+        return;
+    }
+
+    // accept UDP candidates only
+    if (clib__is_string_equal(transport, "UDP") == FALSE && clib__is_string_equal(transport, "udp") == FALSE)
+    {
+        return;
+    }
+
+    // skip IPv6 addresses, which contain colons
+    for (i = 0; ip[i] != 0; i++)
+    {
+        if (ip[i] == ':')
+        {
+            return;
+        }
+    }
+
+    // skip candidates that already use the public address
+    if (clib__is_string_equal(ip, g_server_settings.webrtc_public_address) == TRUE)
+    {
+        return;
+    }
+
+    // prefer the public address
+    if (priority > ((uint64)26 << 24))
+    {
+        priority = priority - ((uint64)26 << 24);
+    }
+
+    // use the public IP and the same port; keep the original IP and port as raddr/rport
+    clib__null_memory(rewritten, sizeof(rewritten));
+    clib__string_format(rewritten, sizeof(rewritten), "%sp %s %s %llu %s %s typ srflx raddr %s rport %s", foundation, component, transport, priority, g_server_settings.webrtc_public_address, port, ip, port);
+
+    DBG_AUDIO_WEBRTC log_info("%s %s", "public candidate:", rewritten);
+
+    // send this extra address to the client for the same SDP media section
+    server_msg__audio__send_webrtc_sdp_offer_to_single_client(client, rewritten, mid);
+}
+
+/**
+ * @brief returns a human-readable name for an rtcState value
+ *
+ * @param rtcState state -> the rtcState to name
+ *
+ * @return char* -> static string naming the state, or 0 if unknown
+ */
+static char *_audio_webrtc_internal__state_print(rtcState state)
+{
+    char *str = NULL_POINTER;
+
+    // choose the state name
+    switch (state)
+    {
+    case RTC_NEW:
+        str = "RTC_NEW";
+        break;
+    case RTC_CONNECTING:
+        str = "RTC_CONNECTING";
+        break;
+    case RTC_CONNECTED:
+        str = "RTC_CONNECTED";
+        break;
+    case RTC_DISCONNECTED:
+        str = "RTC_DISCONNECTED";
+        break;
+    case RTC_FAILED:
+        str = "RTC_FAILED";
+        break;
+    case RTC_CLOSED:
+        str = "RTC_CLOSED";
+        break;
+    default:
+        break;
+    }
+
+    return str;
+}
+
+/**
+ * @brief returns a human-readable name for an rtcGatheringState value
+ *
+ * @param rtcGatheringState state -> the rtcGatheringState to name
+ *
+ * @return char* -> static string naming the state, or 0 if unknown
+ */
+static char *_audio_webrtc_internal__gathering_state_print(rtcGatheringState state)
+{
+    char *str = NULL_POINTER;
+
+    // choose the state name
+    switch (state)
+    {
+    case RTC_GATHERING_NEW:
+        str = "RTC_GATHERING_NEW";
+        break;
+    case RTC_GATHERING_INPROGRESS:
+        str = "RTC_GATHERING_INPROGRESS";
+        break;
+    case RTC_GATHERING_COMPLETE:
+        str = "RTC_GATHERING_COMPLETE";
+        break;
+    default:
+        break;
+    }
+
+    return str;
+}
+
+/**
+ * @brief deletes queued RTC objects without holding application or queue locks
+ *
+ * @param void* arg_void -> unused thread argument
+ *
+ * @return void* -> does not return during normal operation
+ */
+static void *_audio_webrtc_internal__teardown_thread(void *arg_void)
+{
+    webrtc_teardown_arg_t *cleanup = NULL_POINTER;
+
+    (void)arg_void;
+
+    // delete each queued job
+    for (;;)
+    {
+        // wait for a job
+        pthread_mutex_lock(&g_webrtc_teardown_mutex);
+        while (g_webrtc_teardown_head == NULL_POINTER)
+        {
+            pthread_cond_wait(&g_webrtc_teardown_changed, &g_webrtc_teardown_mutex);
+        }
+
+        // take the first job
+        cleanup = g_webrtc_teardown_head;
+        g_webrtc_teardown_head = cleanup->next;
+        if (g_webrtc_teardown_head == NULL_POINTER)
+        {
+            g_webrtc_teardown_tail = NULL_POINTER;
+        }
+        pthread_mutex_unlock(&g_webrtc_teardown_mutex);
+
+        // delete the RTC objects
+        if (cleanup->data_channel_handle > 0)
+        {
+            rtcDeleteDataChannel(cleanup->data_channel_handle);
+        }
+        if (cleanup->video_data_channel_handle > 0)
+        {
+            rtcDeleteDataChannel(cleanup->video_data_channel_handle);
+        }
+        if (cleanup->peer_connection_handle > 0)
+        {
+            rtcDeletePeerConnection(cleanup->peer_connection_handle);
+        }
+
+        // free the job
+        memorymanager__free((nuint)cleanup);
+    }
+    return NULL_POINTER;
+}
+
+/**
+ * @brief starts the RTC cleanup worker once
+ *
+ * @return boole -> TRUE if the worker is running, otherwise FALSE so startup can be retried
+ */
+static boole _audio_webrtc_internal__start_teardown_worker(void)
+{
+    boole started = FALSE;
+
+    // start the thread once
+    pthread_mutex_lock(&g_webrtc_teardown_mutex);
+    if (g_webrtc_teardown_started == FALSE)
+    {
+        g_webrtc_teardown_started = util__start_detached_thread(_audio_webrtc_internal__teardown_thread, NULL_POINTER);
+    }
+    started = g_webrtc_teardown_started;
+    pthread_mutex_unlock(&g_webrtc_teardown_mutex);
+    return started;
+}
+
+/**
+ * @brief moves a peer's handles to its reserved cleanup job and clears the peer
+ *
+ * @param webrtc_peer_t* peer -> peer to detach with the peers write lock held
+ *
+ * @return webrtc_teardown_arg_t* -> reserved cleanup job, or NULL if the peer has none
+ */
+static webrtc_teardown_arg_t *_audio_webrtc_internal__detach_peer(webrtc_peer_t *peer)
+{
+    webrtc_teardown_arg_t *cleanup = NULL_POINTER;
+
+    cleanup = peer->teardown;
+
+    // copy the handles
+    if (cleanup != NULL_POINTER)
+    {
+        cleanup->peer_connection_handle = peer->peer_connection_handle;
+        cleanup->data_channel_handle = peer->data_channel_handle;
+        cleanup->video_data_channel_handle = peer->video_data_channel_handle;
+    }
+
+    // clear the user pointers
+    if (peer->data_channel_handle > 0)
+    {
+        rtcSetUserPointer(peer->data_channel_handle, NULL_POINTER);
+    }
+    if (peer->video_data_channel_handle > 0)
+    {
+        rtcSetUserPointer(peer->video_data_channel_handle, NULL_POINTER);
+    }
+    if (peer->peer_connection_handle > 0)
+    {
+        rtcSetUserPointer(peer->peer_connection_handle, NULL_POINTER);
+    }
+
+    // clear the peer slot
+    clib__null_memory(peer, sizeof(*peer));
+    return cleanup;
+}
+
+/**
+ * @brief gives a reserved cleanup job to the RTC worker
+ *
+ * @param webrtc_teardown_arg_t* cleanup -> job whose ownership passes to the worker, or NULL for no work
+ *
+ * @return void
+ */
+static void _audio_webrtc_internal__queue_teardown(webrtc_teardown_arg_t *cleanup)
+{
+    // nothing to queue
+    if (cleanup == NULL_POINTER)
+    {
+        return;
+    }
+
+    // add to the queue
+    cleanup->next = NULL_POINTER;
+    pthread_mutex_lock(&g_webrtc_teardown_mutex);
+    if (g_webrtc_teardown_tail == NULL_POINTER)
+    {
+        g_webrtc_teardown_head = cleanup;
+    }
+    else
+    {
+        g_webrtc_teardown_tail->next = cleanup;
+    }
+    g_webrtc_teardown_tail = cleanup;
+
+    // signal the worker thread
+    pthread_cond_signal(&g_webrtc_teardown_changed);
+    pthread_mutex_unlock(&g_webrtc_teardown_mutex);
 }

@@ -1,3 +1,5 @@
+// this file handles the authentication handshake
+
 #include "auth_handshake.h"
 #include "keys_session.h"
 #include "ciphers.h"
@@ -7,38 +9,16 @@
 #include "../msg/server/server_msg.h"
 #include <string.h>
 
-/**
- * @brief encodes bytes as lowercase hexadecimal with a final zero byte
- *
- * @param const ubyte * bytes -> source bytes
- * @param uint64 size -> source byte count
- * @param char * output -> destination with at least twice size plus one bytes
- *
- * @return void
- */
-static void auth_handshake__hex(const ubyte *bytes, uint64 size, char *output)
-{
-    uint64 index = 0;
-    static const char digits[] = "0123456789abcdef";
-
-    // write the hex digits
-    for (index = 0; index < size; index++)
-    {
-        output[index * 2] = digits[bytes[index] >> 4];
-        output[index * 2 + 1] = digits[bytes[index] & 15];
-    }
-
-    // end the string
-    output[size * 2] = 0;
-}
+// static function declarations
+static void _auth_handshake_internal__hex(const uint8 *bytes, uint64 size, char *output);
 
 // caller holds the clients lock. -1 rejects; 0 is legacy; 1 is negotiated;
 // 2 means a policy reply was sent and the client must submit its fresh mixes
 /**
  * @brief validates handshake negotiation or sends the initial crypto policy
  *
- * @param client_t * client -> connection holding the negotiation nonce and policy
- * @param cJSON * message -> incoming authentication message
+ * @param client_t* client -> connection holding the negotiation nonce and policy
+ * @param cJSON* message -> incoming authentication message
  *
  * @return int64 -> -1 on rejection, 0 for legacy mode, 1 for a valid response, or 2 after sending policy
  */
@@ -46,13 +26,17 @@ int64 auth_handshake__prepare(client_t *client, cJSON *message)
 {
     cJSON *root = NULL_POINTER;
     cJSON *reply = NULL_POINTER;
-    cJSON *version = cJSON_GetObjectItemCaseSensitive(message, "crypto_version");
-    cJSON *nonce = cJSON_GetObjectItemCaseSensitive(message, "crypto_nonce");
-    cJSON *mixes = cJSON_GetObjectItemCaseSensitive(message, "dh_public_mixes");
+    cJSON *version = NULL_POINTER;
+    cJSON *nonce = NULL_POINTER;
+    cJSON *mixes = NULL_POINTER;
     cJSON *mix = NULL_POINTER;
-    ubyte random[16] = { 0 };
+    uint8 random[16] = { 0 };
     uint64 length = 0;
     uint64 index = 0;
+
+    version = cJSON_GetObjectItemCaseSensitive(message, "crypto_version");
+    nonce = cJSON_GetObjectItemCaseSensitive(message, "crypto_nonce");
+    mixes = cJSON_GetObjectItemCaseSensitive(message, "dh_public_mixes");
 
     // old protocol without version
     if (version == NULL_POINTER)
@@ -74,7 +58,7 @@ int64 auth_handshake__prepare(client_t *client, cJSON *message)
         {
             return -1;
         }
-        auth_handshake__hex(random, sizeof(random), client->crypto_policy_nonce);
+        _auth_handshake_internal__hex(random, sizeof(random), client->crypto_policy_nonce);
         ciphers__clear(random, sizeof(random));
 
         // store the policy
@@ -98,7 +82,7 @@ int64 auth_handshake__prepare(client_t *client, cJSON *message)
     }
 
     // check nonce and mixes
-    if (!cJSON_IsString(nonce) || strlen(nonce->valuestring) != 32 || client->crypto_policy_nonce[0] == 0 || !crypto_metadata__equal((const ubyte *)nonce->valuestring, (const ubyte *)client->crypto_policy_nonce, 32) || !cJSON_IsArray(mixes) || (uint64)cJSON_GetArraySize(mixes) != client->crypto_policy.exchanges)
+    if (!cJSON_IsString(nonce) || strlen(nonce->valuestring) != 32 || client->crypto_policy_nonce[0] == 0 || !crypto_metadata__equal((const uint8 *)nonce->valuestring, (const uint8 *)client->crypto_policy_nonce, 32) || !cJSON_IsArray(mixes) || (uint64)cJSON_GetArraySize(mixes) != client->crypto_policy.exchanges)
     {
         return -1;
     }
@@ -137,25 +121,25 @@ int64 auth_handshake__prepare(client_t *client, cJSON *message)
 /**
  * @brief derives session keys and adds the handshake proof to the reply
  *
- * @param const lemon_session_policy * policy -> negotiated session policy
- * @param const ubyte [32] secret -> combined 32 byte shared secret
- * @param const ubyte [32] transcript -> 32 byte handshake transcript hash
- * @param crypto_session_keys_t * session -> session keys to replace and mark ready
- * @param cJSON * reply -> reply receiving the proof and optional cipher probe
+ * @param const lemon_session_policy* policy -> negotiated session policy
+ * @param const uint8 [32] secret -> combined 32 byte shared secret
+ * @param const uint8 [32] transcript -> 32 byte handshake transcript hash
+ * @param crypto_session_keys_t* session -> session keys to replace and mark ready
+ * @param cJSON* reply -> reply receiving the proof and optional cipher probe
  *
  * @return boole -> TRUE when keys and reply fields are ready, otherwise FALSE with session keys cleared
  */
-boole auth_handshake__finish(const lemon_session_policy *policy, const ubyte secret[32], const ubyte transcript[32], crypto_session_keys_t *session, cJSON *reply)
+boole auth_handshake__finish(const lemon_session_policy *policy, const uint8 secret[32], const uint8 transcript[32], crypto_session_keys_t *session, cJSON *reply)
 {
     static const int64 candidates[] = { LEMON_AES256, LEMON_CHACHA20, LEMON_CAMELLIA256, LEMON_TWOFISH256, LEMON_SERPENT256, LEMON_TRIVIUM80 };
-    ubyte selection = 0;
-    ubyte probe[32] = { 0 };
-    ubyte iv[16] = { 0 };
-    ubyte tag[32] = { 0 };
+    uint8 selection = 0;
+    uint8 probe[32] = { 0 };
+    uint8 iv[16] = { 0 };
+    uint8 tag[32] = { 0 };
     char hex[65] = { 0 };
     cJSON *random_probe = NULL_POINTER;
     int64 cipher = 0;
-    boole status = FALSE;
+    boole succeeded = FALSE;
 
     // clear the session keys
     crypto_metadata__clear_session_keys(session);
@@ -181,21 +165,21 @@ boole auth_handshake__finish(const lemon_session_policy *policy, const ubyte sec
 
         // add the probe IV
         random_probe = cJSON_AddObjectToObject(reply, "random_probe");
-        auth_handshake__hex(iv, sizeof(iv), hex);
+        _auth_handshake_internal__hex(iv, sizeof(iv), hex);
         if (random_probe == NULL_POINTER || !cJSON_AddStringToObject(random_probe, "iv", hex))
         {
             goto done;
         }
 
         // add the probe data
-        auth_handshake__hex(probe, sizeof(probe), hex);
+        _auth_handshake_internal__hex(probe, sizeof(probe), hex);
         if (!cJSON_AddStringToObject(random_probe, "data", hex))
         {
             goto done;
         }
 
         // add the probe tag
-        auth_handshake__hex(tag, sizeof(tag), hex);
+        _auth_handshake_internal__hex(tag, sizeof(tag), hex);
         if (!cJSON_AddStringToObject(random_probe, "tag", hex))
         {
             goto done;
@@ -209,7 +193,7 @@ boole auth_handshake__finish(const lemon_session_policy *policy, const ubyte sec
     }
 
     // add version and tag
-    auth_handshake__hex(tag, sizeof(tag), hex);
+    _auth_handshake_internal__hex(tag, sizeof(tag), hex);
     if (!cJSON_AddNumberToObject(reply, "version", 2) || !cJSON_AddStringToObject(reply, "finished", hex))
     {
         goto done;
@@ -217,7 +201,7 @@ boole auth_handshake__finish(const lemon_session_policy *policy, const ubyte sec
 
     // mark the session ready
     session->is_ready = TRUE;
-    status = 1;
+    succeeded = TRUE;
 done:
     // clear the buffers
     ciphers__clear(probe, sizeof(probe));
@@ -225,9 +209,34 @@ done:
     ciphers__clear(tag, sizeof(tag));
 
     // clear keys on failure
-    if (!status)
+    if (!succeeded)
     {
         crypto_metadata__clear_session_keys(session);
     }
-    return status;
+    return succeeded;
+}
+
+/**
+ * @brief encodes bytes as lowercase hexadecimal with a final zero byte
+ *
+ * @param const uint8* bytes -> source bytes
+ * @param uint64 size -> source byte count
+ * @param char* output -> destination with at least twice size plus one bytes
+ *
+ * @return void
+ */
+static void _auth_handshake_internal__hex(const uint8 *bytes, uint64 size, char *output)
+{
+    uint64 index = 0;
+    static const char digits[] = "0123456789abcdef";
+
+    // write the hex digits
+    for (index = 0; index < size; index++)
+    {
+        output[index * 2] = digits[bytes[index] >> 4];
+        output[index * 2 + 1] = digits[bytes[index] & 15];
+    }
+
+    // end the string
+    output[size * 2] = 0;
 }

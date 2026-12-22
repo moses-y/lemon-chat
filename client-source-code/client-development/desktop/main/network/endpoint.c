@@ -1,4 +1,5 @@
-// bounded parsing of TCP WebSocket addresses used by the native client
+// this file parses and builds WebSocket addresses for the desktop client
+
 #if defined(_WIN32)
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -53,7 +54,7 @@ boole desktop_endpoint__compose(const char *host, const char *port, const char *
     }
 
     // check the host format
-    ipv6 = clib__strchr(host, ':') != NULL;
+    ipv6 = clib__strchr(host, ':') != NULL_POINTER;
     if (ipv6)
     {
         if (inet_pton(AF_INET6, host, address) != 1)
@@ -135,21 +136,12 @@ boole desktop_endpoint__compose(const char *host, const char *port, const char *
 }
 
 /**
- * @brief validates a TCP WebSocket address and separates its host, port and path
- *
- * @param const char* url -> ws:// or wss:// endpoint
- * @param desktop_endpoint_t* endpoint -> destination for the validated endpoint
- *
- * @return boole -> 1 on success. 0 for a malformed address or a field that exceeds its buffer
- */
-/* ws/wss only. No embedded credentials, fragments or whitespace. */
-/**
  * @brief parses a WebSocket URL into bounded host, port and path fields
  *
  * @param const char* url -> ws or wss URL
  * @param desktop_endpoint_t* endpoint -> destination endpoint
  *
- * @return boole -> true for a supported URL that fits the endpoint buffers
+ * @return boole -> TRUE for a supported URL that fits the endpoint buffers
  */
 boole desktop_endpoint__parse(const char *url, desktop_endpoint_t *endpoint)
 {
@@ -163,7 +155,7 @@ boole desktop_endpoint__parse(const char *url, desktop_endpoint_t *endpoint)
     // check arguments
     if (!url || !endpoint)
     {
-        return 0;
+        return FALSE;
     }
 
     // read the scheme
@@ -171,7 +163,7 @@ boole desktop_endpoint__parse(const char *url, desktop_endpoint_t *endpoint)
     endpoint->secure = clib__strncmp(url, "wss://", 6) == 0;
     if (!endpoint->secure && clib__strncmp(url, "ws://", 5) != 0)
     {
-        return 0;
+        return FALSE;
     }
 
     // refuse forbidden characters
@@ -179,7 +171,7 @@ boole desktop_endpoint__parse(const char *url, desktop_endpoint_t *endpoint)
     {
         if ((ubyte)*cursor <= 32 || *cursor == '#' || *cursor == '\\' || (ubyte)*cursor == 127)
         {
-            return 0;
+            return FALSE;
         }
     }
 
@@ -193,7 +185,7 @@ boole desktop_endpoint__parse(const char *url, desktop_endpoint_t *endpoint)
         end = clib__strchr(cursor, ']');
         if (!end || end == host || !clib__strchr(host, ':'))
         {
-            return 0;
+            return FALSE;
         }
         cursor = end + 1;
     }
@@ -210,13 +202,13 @@ boole desktop_endpoint__parse(const char *url, desktop_endpoint_t *endpoint)
     // copy the host
     if (end == host || !clib__string_copy_n(endpoint->host, sizeof(endpoint->host), host, end - host))
     {
-        return 0;
+        return FALSE;
     }
 
     // refuse forbidden host characters
     if (clib__strchr(endpoint->host, '@') || clib__strchr(endpoint->host, '[') || clib__strchr(endpoint->host, ']'))
     {
-        return 0;
+        return FALSE;
     }
 
     // read the port
@@ -227,7 +219,7 @@ boole desktop_endpoint__parse(const char *url, desktop_endpoint_t *endpoint)
         cursor++;
         if (!clib__isdigit(*cursor))
         {
-            return 0;
+            return FALSE;
         }
 
         // read the port digits
@@ -236,14 +228,14 @@ boole desktop_endpoint__parse(const char *url, desktop_endpoint_t *endpoint)
             port = port * 10 + (int64)(*cursor++ - '0');
             if (port > 65535)
             {
-                return 0;
+                return FALSE;
             }
         }
 
         // refuse port zero
         if (!port)
         {
-            return 0;
+            return FALSE;
         }
 
         // store the port
@@ -253,7 +245,7 @@ boole desktop_endpoint__parse(const char *url, desktop_endpoint_t *endpoint)
     // check the path start
     if (*cursor != 0 && *cursor != '/' && *cursor != '?')
     {
-        return 0;
+        return FALSE;
     }
 
     // add a missing slash

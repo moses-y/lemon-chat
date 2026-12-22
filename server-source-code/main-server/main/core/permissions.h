@@ -1,3 +1,5 @@
+// this file declares permission checks and group power calculations
+
 #pragma once
 
 #include "../definitions.h"

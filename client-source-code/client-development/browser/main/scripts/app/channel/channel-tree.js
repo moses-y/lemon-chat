@@ -1,5 +1,40 @@
 // provides channel and client lookups, row markup and avatar loading
 
+/**
+ * @brief draws the channel audio status in tree rows and compact channel pickers
+ *
+ * @param boolean enabled -> audio setting received from the server
+ * @return string -> status icon markup or an empty string when audio is available
+ */
+function channel_tree__audio_status_markup(enabled)
+{
+    if (enabled == false)
+    {
+        return '<span class="single-channel-is-audio-disabled" role="img" aria-label="Channel audio disabled" title="Channel audio disabled"></span>';
+    }
+    return "";
+}
+
+/**
+ * @brief updates just the audio mark when a channel setting changes
+ */
+function channel_tree__update_audio_status(container, enabled)
+{
+    if (container == null)
+    {
+        return;
+    }
+    const mark = container.querySelector(":scope > .single-channel-is-audio-disabled");
+    if (mark == null)
+    {
+        container.insertAdjacentHTML("beforeend", channel_tree__audio_status_markup(enabled));
+    }
+    else if (enabled != false)
+    {
+        mark.remove();
+    }
+}
+
 // keep the current or first visible row in place when other rows change
 /**
  * @brief applies a server update and restores a visible channel row's scroll position
@@ -66,12 +101,17 @@ function channel_tree__apply_server_update(handler, message)
  * @brief removes a client from the rows and rebuilds the client ID index
  *
  * @param number|string client_id -> client ID to remove
+ * @param object|null replacement -> new record when replacing an existing row
  *
  * @return void
  */
-function channel_tree__forget_client(client_id)
+function channel_tree__forget_client(client_id, replacement = null)
 {
     client_id = Number(client_id);
+    if (typeof audio__forget_client_volume === "function" && g_map_client_id_to_array_index.has(client_id))
+    {
+        audio__forget_client_volume(client_id, replacement);
+    }
     if (typeof document !== "undefined")
     {
         for (let row of document.querySelectorAll('.connected-client[data-connected-client-id="' + client_id + '"]'))
@@ -609,19 +649,19 @@ function channel_tree__generate_html_for_single_client(client, is_local_client)
         result = "<div class=\"connected-local-client connected-client " + is_channel_collapsed + "\" data-connected-client-id=\"" + client_id + "\">\n\
                     <div style=\"width: " + indentation_level * 20 + "px; height: 1px; vertical-align:top; display: inline-block;\">\n\
                     </div>\n\
-                    <div class='client-audio-state "+ client_audio_state_html_class + "' id=\"client-audio-state-" + client_id + "\"" + avatar_inline_style + "><div class=\"client-audio-availability\"></div>\n\
+                    <div class='client-audio-state " + client_audio_state_html_class + "' id=\"client-audio-state-" + client_id + "\"" + avatar_inline_style + "><div class=\"client-audio-availability\"></div>\n\
                     </div>\n\
                     <input maxlength=\"40\" id=\"connected-local-client-input\" value=\"" + username + "\" style=\"--own-name-length: " + username.length + ";\">\n\
-                    <div class=\"connected-client-country-flag country-flag-"+(country_iso_code ? (""+country_iso_code).toLowerCase() : "")+"\"></div>\n\
-                    <div class=\"marquee-music-playing-container\" data-marquee-music-playing-container-id='"+ client_id + "'\>\n\
+                    <span class=\"client-video-stream-icon\" data-client-id=\"" + client_id + "\" title=\"streaming - click to open the stream window\" hidden></span>\n\
+                    <span class=\"client-video-watching-icon\" data-client-id=\"" + client_id + "\" title=\"watching the stream\" hidden></span>\n\
+                    <div class=\"connected-client-country-flag country-flag-" + (country_iso_code ? ("" + country_iso_code).toLowerCase() : "") + "\"></div>\n\
+                    <div class=\"marquee-music-playing-container\" data-marquee-music-playing-container-id='" + client_id + "'\>\n\
                         <p class='p-marquee-song-icon'>[</p>\n\
                         <div class=\"marquee\">\n\
-                            <div id='marquee-song-name-client-id-"+ client_id + "'></div>\n\
+                            <div id='marquee-song-name-client-id-" + client_id + "'></div>\n\
                         </div>\n\
                         <p>]</p>\n\
                     </div>\n\
-                    <span class=\"client-video-stream-icon\" data-client-id=\"" + client_id + "\" title=\"streaming - click to open the stream window\" style=\"display: none;\"></span>\n\
-                    <span class=\"client-video-watching-icon\" data-client-id=\"" + client_id + "\" title=\"watching the stream\" style=\"display: none;\"></span>\n\
                     <div class='client-groups' id =\"client-groups-" + client_id + "\"></div>\n\
                 </div>";
     }
@@ -637,20 +677,20 @@ function channel_tree__generate_html_for_single_client(client, is_local_client)
                     <div style=\"width: " + indentation_level * 20 + "px; height: 1px; vertical-align:top; display: inline-block;\">\n\
                     </div>\n\
                     " + chat__generate_unread_badge_html(unread_count) + "\n\
-                    <div class='client-audio-state "+ client_audio_state_html_class + "' id=\"client-audio-state-" + client_id + "\"" + avatar_inline_style + "><div class=\"client-audio-availability\"></div>\n\
-                    <div class=\"client-mute-state\" title=\"Muted by you\" style=\"display: "+client_mute_state_display+";\"></div>\n\
+                    <div class='client-audio-state " + client_audio_state_html_class + "' id=\"client-audio-state-" + client_id + "\"" + avatar_inline_style + "><div class=\"client-audio-availability\"></div>\n\
+                    <div class=\"client-mute-state\" title=\"Muted by you\" style=\"display: " + client_mute_state_display + ";\"></div>\n\
                     </div>\n\
-                    <p class=\"connected-client-p "+additional_client_type_html_class+"\"><span class=\"client-name-text\">" + username + "<svg class=\"client-ignore-state\" aria-hidden=\"true\" style=\"display: "+client_ignore_state_display+";\" viewBox=\"0 0 100 20\" preserveAspectRatio=\"none\"><path d=\"M1 2L99 18M1 18L99 2\"></path></svg></span></p>\n\
-                    <div class=\"connected-client-country-flag country-flag-"+(country_iso_code ? (""+country_iso_code).toLowerCase() : "")+"\"></div>\n\
-                    <div class=\"marquee-music-playing-container\" data-marquee-music-playing-container-id='"+ client_id + "'\>\n\
+                    <p class=\"connected-client-p " + additional_client_type_html_class + "\"><span class=\"client-name-text\">" + username + "<svg class=\"client-ignore-state\" aria-hidden=\"true\" style=\"display: " + client_ignore_state_display + ";\" viewBox=\"0 0 100 20\" preserveAspectRatio=\"none\"><path d=\"M1 2L99 18M1 18L99 2\"></path></svg></span></p>\n\
+                    <span class=\"client-video-stream-icon\" data-client-id=\"" + client_id + "\" title=\"streaming - click to open the stream window\" hidden></span>\n\
+                    <span class=\"client-video-watching-icon\" data-client-id=\"" + client_id + "\" title=\"watching the stream\" hidden></span>\n\
+                    <div class=\"connected-client-country-flag country-flag-" + (country_iso_code ? ("" + country_iso_code).toLowerCase() : "") + "\"></div>\n\
+                    <div class=\"marquee-music-playing-container\" data-marquee-music-playing-container-id='" + client_id + "'\>\n\
                         <p class='p-marquee-song-icon'>[</p>\n\
                         <div class=\"marquee\">\n\
-                            <div id='marquee-song-name-client-id-"+ client_id + "'></div>\n\
+                            <div id='marquee-song-name-client-id-" + client_id + "'></div>\n\
                         </div>\n\
                         <p>]</p>\n\
                     </div>\n\
-                    <span class=\"client-video-stream-icon\" data-client-id=\"" + client_id + "\" title=\"streaming - click to open the stream window\" style=\"display: none;\"></span>\n\
-                    <span class=\"client-video-watching-icon\" data-client-id=\"" + client_id + "\" title=\"watching the stream\" style=\"display: none;\"></span>\n\
                     <div class='client-groups' id=\"client-groups-" + client_id + "\"></div>\n\
                 </div>";
     }
@@ -1270,5 +1310,33 @@ function channel_tree__setup_flag_preference()
     if (button != null)
     {
         button.addEventListener("click", follow_change);
+    }
+}
+
+/**
+ * @brief marks empty channels for the toolbar filter without changing their collapse state
+ */
+function channel_tree__mark_empty_channels()
+{
+    const occupied = new Set(g_client_list.map(client => Number(client.channel_id)));
+    const parents = new Set(g_channel_list.map(channel => Number(channel.parent_channel_id)));
+    occupied.add(Number(g_current_channel_id));
+    const clients = new Set(occupied);
+    for (const id of Array.from(occupied))
+    {
+        let channel = g_channel_list.find(item => Number(item.channel_id) === id);
+        const visited = new Set();
+        while (channel != null && !visited.has(channel.channel_id))
+        {
+            visited.add(channel.channel_id);
+            occupied.add(Number(channel.channel_id));
+            channel = g_channel_list.find(item => Number(item.channel_id) === Number(channel.parent_channel_id));
+        }
+    }
+    for (const row of document.querySelectorAll("#channel-list-container .single-channel"))
+    {
+        const id = Number(row.dataset.channelId);
+        row.classList.toggle("channel-tree-empty", !occupied.has(id));
+        row.classList.toggle("channel-tree-leaf", !parents.has(id) && !clients.has(id));
     }
 }

@@ -1,6 +1,8 @@
+// this file checks what a client's groups let them do and reads and saves group permissions
+
+#include "../../third-party/rxi-log/log.h"
 #include "../clib/clib_vector.h"
 #include "../clib/clib.h"
-// this file checks what a client's groups let them do and reads and saves group permissions
 #include "permissions.h"
 #include "identity_store.h"
 #include "channel_groups.h"
@@ -9,27 +11,36 @@
 #include "../../third-party/eteran-cvector/cvector.h"
 #include <string.h>
 
+// static function declarations
+static boole _permissions_internal__is_password_permission(permission_t permission);
+static void _permissions_internal__combine_value(uint64 *result, uint64 *result_flags, uint64 value, uint64 flags);
+static uint64 _permissions_internal__action_value(permission_t permission, uint64 value);
+static void _permissions_internal__combine(group_permissions_t *result, const group_permissions_t *group);
+static void _permissions_internal__resolve_change(const client_t *client, uint64 group_id, const group_permissions_t *replacement, group_permissions_t *result);
+static void _permissions_internal__resolve(const client_t *client, group_permissions_t *result);
+static void _permissions_internal__combine_channel(group_permissions_t *result, uint64 role);
+static boole _permissions_internal__is_allowed(const client_t *client, const group_permissions_t *result, permission_t permission);
+static boole _permissions_internal__has_group(const client_t *client, uint64 group_id);
+static boole _permissions_internal__allows_change(const client_t *sender, const client_t *target, uint64 group_id, const group_permissions_t *replacement);
+static boole _permissions_internal__allows_group_members_change(const client_t *sender, uint64 group_id, const group_permissions_t *proposed);
+
+// file globals
 uint64 g_guest_group_id = MAX_GROUPS;
 
-static const char *g_permission_names[PERMISSION_COUNT] = { "create_channel", "create_temp_channel", "kick", "ban", "view_stored_users", "view_group_permissions", "view_group_members", "create_groups", "edit_groups", "delete_groups", "assign_groups", "remove_groups", "edit_group_permissions", "upload_icons", "view_client_details", "view_server_logs", "view_server_info", "send_offline_messages", "receive_offline_messages", "message_idle_clients", "call_idle_clients", "delete_icons", "upload_emojis", "delete_emojis", "view_ip_addresses", "view_bans", "remove_bans", "move_clients", "kick_from_channel", "mute_clients", "stop_client_streams", "edit_channel_name", "edit_channel_description", "edit_channel_password", "edit_channel_powers", "edit_channel_options", "delete_channel", "assign_channel_groups", "send_direct_pictures", "send_direct_files", "send_channel_pictures", "send_channel_files", "create_music_bots", "delete_music_bots", "upload_music_tracks", "delete_music_tracks", "control_music_playback", "use_reserved_slots", "create_channel_groups", "edit_channel_groups", "delete_channel_groups", "view_client_connection_time", "bypass_channel_password", "send_direct_messages", "send_channel_messages", "send_pokes", "view_channel_members", "view_channel_descriptions" };
+static const char *g_permission_names[PERMISSION_COUNT] = { "create_channel", "create_temp_channel", "kick", "ban", "view_stored_users", "view_group_permissions", "view_group_members", "create_groups", "edit_groups", "delete_groups", "assign_groups", "remove_groups", "edit_group_permissions", "upload_icons", "view_client_details", "view_server_logs", "view_server_info", "send_offline_messages", "receive_offline_messages", "message_idle_clients", "call_idle_clients", "delete_icons", "upload_emojis", "delete_emojis", "view_ip_addresses", "view_bans", "remove_bans", "move_clients", "kick_from_channel", "mute_clients", "stop_client_streams", "edit_channel_name", "edit_channel_description", "edit_channel_password", "edit_channel_powers", "edit_channel_options", "delete_channel", "assign_channel_groups", "send_direct_pictures", "send_direct_files", "send_channel_pictures", "send_channel_files", "create_music_bots", "delete_music_bots", "upload_music_tracks", "delete_music_tracks", "control_music_playback", "use_reserved_slots", "create_channel_groups", "edit_channel_groups", "delete_channel_groups", "view_client_connection_time", "bypass_channel_password", "send_direct_messages", "send_channel_messages", "send_pokes", "view_channel_members", "view_channel_descriptions", "change_admin_password", "manage_admin_password_login" };
+
 static const char *g_permission_power_names[PERMISSION_POWER_COUNT] = { "kick_power", "kick_protection", "ban_power", "ban_protection", "group_management_power", "group_protection", "talk_power", "channel_message_power", "channel_picture_power", "stream_power", "move_power", "move_protection", "moderation_power", "moderation_protection", "permission_edit_power", "direct_message_power", "direct_message_protection", "direct_picture_power", "direct_picture_protection", "direct_file_power", "direct_file_protection", "poke_power", "poke_protection", "channel_file_power", "channel_view_power", "channel_create_power" };
 
 // usage powers default to 25 when a group does not set them
 static const permission_power_t g_permission_usage_powers[] = { PERMISSION_TALK_POWER, PERMISSION_CHANNEL_MESSAGE_POWER, PERMISSION_CHANNEL_PICTURE_POWER, PERMISSION_STREAM_POWER, PERMISSION_DIRECT_MESSAGE_POWER, PERMISSION_DIRECT_PICTURE_POWER, PERMISSION_DIRECT_FILE_POWER, PERMISSION_POKE_POWER, PERMISSION_CHANNEL_FILE_POWER, PERMISSION_CHANNEL_VIEW_POWER, PERMISSION_CHANNEL_CREATE_POWER };
 
-static void _permissions_internal__resolve(const client_t *client, group_permissions_t *result);
-static void _permissions_internal__resolve_change(const client_t *client, uint64 group_id, const group_permissions_t *replacement, group_permissions_t *result);
-static boole _permissions_internal__has_group(const client_t *client, uint64 group_id);
-static boole _permissions_internal__allows_group_members_change(const client_t *sender, uint64 group_id, const group_permissions_t *proposed);
-static boole _permissions_internal__allows_change(const client_t *sender, const client_t *target, uint64 group_id, const group_permissions_t *replacement);
-static boole _permissions_internal__is_allowed(const client_t *client, const group_permissions_t *result, permission_t permission);
-static void _permissions_internal__combine(group_permissions_t *result, const group_permissions_t *group);
-
 /**
  * @brief fills a new group's permissions from the selected preset
  *
- * @param type Preset selected when creating the group
- * @param permissions Receives the initial permissions and powers
+ * @param group_type_t type -> preset selected when creating the group
+ * @param group_permissions_t* permissions -> receives the initial permissions and powers
+ *
+ * @return void
  */
 void permissions__set_preset(group_type_t type, group_permissions_t *permissions)
 {
@@ -129,8 +140,8 @@ void permissions__set_preset(group_type_t type, group_permissions_t *permissions
 /**
  * @brief reads the preset name used in saved groups and creation requests
  *
- * @param name Preset name to check
- * @param type Receives the preset when the name is valid
+ * @param cstring name -> preset name to check
+ * @param group_type_t* type -> receives the preset when the name is valid
  *
  * @return boole -> TRUE if the name was recognized and type was set
  */
@@ -159,7 +170,7 @@ boole permissions__parse_group_type(cstring name, group_type_t *type)
 /**
  * @brief returns the saved name of a group preset
  *
- * @param type Preset whose name is needed
+ * @param group_type_t type -> preset whose name is needed
  *
  * @return cstring -> the preset name, or "normal" for an unknown type
  */
@@ -182,9 +193,11 @@ cstring permissions__group_type_name(group_type_t type)
 /**
  * @brief adds Guest when no other group remains and removes Guest otherwise
  *
- * @param client Client to update with the clients and groups locks held
+ * @param client_t* client -> client to update
  *
- * @return TRUE when the membership list changed
+ * @attention the caller holds the clients and groups locks
+ *
+ * @return boole -> TRUE when the membership list changed
  */
 boole permissions__refresh_guest_membership(client_t *client)
 {
@@ -231,7 +244,15 @@ boole permissions__refresh_guest_membership(client_t *client)
     // add the Guest group
     if (has_other == FALSE && has_guest == FALSE)
     {
-        changed = clib__int_vector_push(&client->group_ids, (int)g_guest_group_id);
+        changed = clib__int_vector_push(&client->group_ids, (int32)g_guest_group_id);
+    }
+
+    DBG_IDENTITIES
+    {
+        if (changed)
+        {
+            log_info("%s", "updated guest membership");
+        }
     }
 
     // update the client powers
@@ -240,208 +261,13 @@ boole permissions__refresh_guest_membership(client_t *client)
 }
 
 /**
- * @brief combines ordinary values by maximum, or uses the lowest negated value
- *
- * @param uint64* result -> value collected so far. Receives the combined value
- * @param uint64* result_flags -> flags collected so far. Receives the combined flags
- * @param uint64 value -> value to include
- * @param uint64 flags -> flags belonging to value
- */
-static void _permissions_internal__combine_value(uint64 *result, uint64 *result_flags, uint64 value, uint64 flags)
-{
-    // update the result value
-    if (flags & PERMISSION_FLAG_NEGATE)
-    {
-        if (!(*result_flags & PERMISSION_FLAG_NEGATE) || value < *result)
-        {
-            *result = value;
-        }
-    }
-    else if (!(*result_flags & PERMISSION_FLAG_NEGATE) && value > *result)
-    {
-        *result = value;
-    }
-
-    // add the flags
-    *result_flags |= flags;
-}
-
-/**
- * @brief uses the action's default when value is PERMISSION_DEFAULT
- *
- * @param permission_t permission -> action to resolve
- * @param uint64 value -> configured permission value
- *
- * @return uint64 -> the value unchanged if set, otherwise PERMISSION_GRANT or PERMISSION_DENY
- */
-static uint64 _permissions_internal__action_value(permission_t permission, uint64 value)
-{
-    // value is already set
-    if (value != PERMISSION_DEFAULT)
-    {
-        return value;
-    }
-
-    // grant the default actions
-    if (permission == PERMISSION_CREATE_TEMP_CHANNEL || permission == PERMISSION_VIEW_SERVER_INFO || permission == PERMISSION_VIEW_CLIENT_CONNECTION_TIME || permission == PERMISSION_MESSAGE_IDLE_CLIENTS || permission == PERMISSION_CALL_IDLE_CLIENTS || permission == PERMISSION_SEND_DIRECT_PICTURES || permission == PERMISSION_SEND_DIRECT_FILES || permission == PERMISSION_SEND_CHANNEL_PICTURES || permission == PERMISSION_SEND_CHANNEL_FILES)
-    {
-        return PERMISSION_GRANT;
-    }
-
-    // preserve access for groups saved before these permissions existed
-    if (permission == PERMISSION_SEND_DIRECT_MESSAGES || permission == PERMISSION_SEND_CHANNEL_MESSAGES || permission == PERMISSION_SEND_POKES || permission == PERMISSION_VIEW_CHANNEL_MEMBERS || permission == PERMISSION_VIEW_CHANNEL_DESCRIPTIONS)
-    {
-        return PERMISSION_GRANT;
-    }
-
-    // deny other actions
-    return PERMISSION_DENY;
-}
-
-/**
- * @brief combines server group values and their optional conflict flags
- *
- * @param result Permissions collected so far
- * @param group Permissions to include
- */
-static void _permissions_internal__combine(group_permissions_t *result, const group_permissions_t *group)
-{
-    uint64 p = 0;
-
-    // check the group
-    if (group == NULL_POINTER)
-    {
-        return;
-    }
-
-    // combine the action values
-    for (p = 0; p < PERMISSION_COUNT; p++)
-    {
-        _permissions_internal__combine_value(&result->values[p], &result->flags[p], group->values[p], group->flags[p]);
-    }
-
-    // combine the powers
-    for (p = 0; p < PERMISSION_POWER_COUNT; p++)
-    {
-        _permissions_internal__combine_value(&result->powers[p], &result->power_flags[p], group->powers[p], group->power_flags[p]);
-    }
-}
-
-/**
- * @brief combines group permissions, optionally replacing one group to check a proposed change
- *
- * @param client -> client whose groups are read with the clients and groups locks held
- * @param group_id -> group to replace, or MAX_GROUPS to leave all groups unchanged
- * @param replacement -> proposed permissions, or NULL to remove the group
- * @param result -> combined permissions
- */
-static void _permissions_internal__resolve_change(const client_t *client, uint64 group_id, const group_permissions_t *replacement, group_permissions_t *result)
-{
-    uint64 i = 0;
-    uint64 group_count = 0;
-    int64 id = 0;
-    const group_permissions_t *group = NULL_POINTER;
-
-    // clear the result
-    clib__memset(result, 0, sizeof(*result));
-
-    // permission system is off
-    if (g_server_settings.is_permission_system_enabled == FALSE)
-    {
-        return;
-    }
-
-    // combine the client groups
-    for (i = 0; i <= cvector_size(client->group_ids); i++)
-    {
-        // choose the next group
-        if (i == cvector_size(client->group_ids))
-        {
-            group = group_id == g_guest_group_id ? NULL_POINTER : replacement;
-        }
-        else
-        {
-            id = client->group_ids[i];
-            if (id < 0 || id >= MAX_GROUPS || (uint64)id == group_id || (uint64)id == g_guest_group_id || g_groups_array[id].is_existing == FALSE)
-            {
-                continue;
-            }
-            group = &g_groups_array[id].permissions;
-        }
-
-        // nothing to combine
-        if (group == NULL_POINTER)
-        {
-            continue;
-        }
-
-        // combine this group
-        group_count++;
-        _permissions_internal__combine(result, group);
-    }
-
-    // use the Guest group
-    if (group_count == 0 && g_guest_group_id < MAX_GROUPS && g_groups_array[g_guest_group_id].is_existing == TRUE)
-    {
-        group = group_id == g_guest_group_id ? replacement : &g_groups_array[g_guest_group_id].permissions;
-        _permissions_internal__combine(result, group);
-    }
-}
-
-/**
- * @brief combines the client's current groups while the clients and groups locks are held
- *
- * @param client -> client whose permissions are read
- * @param result -> combined permissions
- */
-static void _permissions_internal__resolve(const client_t *client, group_permissions_t *result)
-{
-    _permissions_internal__resolve_change(client, MAX_GROUPS, NULL_POINTER, result);
-}
-
-/**
- * @brief adds the active channel group unless a server permission has Skip enabled
- * @attention caller holds the clients and groups locks
- *
- * @param group_permissions_t* result -> server permissions to combine with the channel group
- * @param uint64 role -> channel group to include
- */
-static void _permissions_internal__combine_channel(group_permissions_t *result, uint64 role)
-{
-    uint64 i = 0;
-    const group_permissions_t *local = NULL_POINTER;
-
-    // check the channel group
-    if (!g_server_settings.is_permission_system_enabled || role == CHANNEL_GROUP_MEMBER || role >= CHANNEL_GROUP_LIMIT || !g_channel_groups[role].is_existing)
-    {
-        return;
-    }
-
-    // combine the actions
-    local = &g_channel_groups[role].permissions;
-    for (i = 0; i < PERMISSION_COUNT; i++)
-    {
-        if (channel_groups__supports((permission_t)i) && !(result->flags[i] & PERMISSION_FLAG_SKIP))
-        {
-            result->values[i] = _permissions_internal__action_value((permission_t)i, result->values[i]);
-            _permissions_internal__combine_value(&result->values[i], &result->flags[i], _permissions_internal__action_value((permission_t)i, local->values[i]), local->flags[i]);
-        }
-    }
-
-    // combine the powers
-    for (i = 0; i < PERMISSION_POWER_COUNT; i++)
-    {
-        if (channel_groups__power_name((permission_power_t)i) != NULL_POINTER && !(result->power_flags[i] & PERMISSION_FLAG_SKIP))
-        {
-            _permissions_internal__combine_value(&result->powers[i], &result->power_flags[i], local->powers[i], local->power_flags[i]);
-        }
-    }
-}
-
-/**
  * @brief saves current group powers so audio and video packets need no group lookup
  *
- * @param client Client to update with the clients write lock and groups lock held
+ * @param client_t* client -> client to update
+ *
+ * @attention the caller holds the clients write lock and groups lock
+ *
+ * @return void
  */
 void permissions__refresh_client_powers(client_t *client)
 {
@@ -477,11 +303,16 @@ void permissions__refresh_client_powers(client_t *client)
 
 /**
  * @brief updates connected clients after group permissions change
+ *
  * @attention the caller holds the clients write lock and groups lock
+ *
+ * @return void
  */
 void permissions__refresh_all_client_powers(void)
 {
     uint64 i = 0;
+
+    DBG_SETTINGS log_info("%s", "refreshing client powers after a group change");
 
     // update connected clients
     for (i = 0; i < (uint64)g_server_settings.max_client_count; i++)
@@ -496,9 +327,11 @@ void permissions__refresh_all_client_powers(void)
 /**
  * @brief compares a client's saved power with the channel's current requirement
  *
- * @param client Client sending audio, video, text or a picture
- * @param channel Channel receiving the content
- * @param power Action to check while the clients and channels locks are held
+ * @param const client_t* client -> client sending audio, video, text or a picture
+ * @param const channel_t* channel -> channel receiving the content
+ * @param permission_power_t power -> action to check
+ *
+ * @attention the caller holds the clients and channels locks
  *
  * @return boole -> TRUE if the client is present, unmuted for audio and has enough power
  */
@@ -506,7 +339,7 @@ boole permissions__can_use_channel(const client_t *client, const channel_t *chan
 {
     uint64 available = 0;
     uint64 required = 0;
-    uint64 now = 0;
+    uint64 now_ms = 0;
 
     // check arguments
     if (client == NULL_POINTER || channel == NULL_POINTER)
@@ -523,9 +356,9 @@ boole permissions__can_use_channel(const client_t *client, const channel_t *chan
     // check mute time
     if (power == PERMISSION_TALK_POWER && client->muted_until_ms != 0)
     {
-        if (util__get_monotonic_ms(&now) == TRUE)
+        if (util__get_monotonic_ms(&now_ms) == TRUE)
         {
-            if (now < client->muted_until_ms)
+            if (now_ms < client->muted_until_ms)
             {
                 return FALSE;
             }
@@ -573,12 +406,13 @@ boole permissions__can_use_channel(const client_t *client, const channel_t *chan
 /**
  * @brief checks the sender's action and power against the receiver's protection
  *
- * @param sender Client making the request, with the clients lock held
- * @param target Client that would receive the content
- * @param permission Direct message, picture, file or poke permission
+ * @param const client_t* sender -> client making the request
+ * @param const client_t* target -> client that would receive the content
+ * @param permission_t permission -> direct message, picture, file or poke permission
  *
- * @return NULL if allowed, or the refusing permission or power name
- *         an unsupported action returns an empty string
+ * @attention the caller holds the clients lock
+ *
+ * @return cstring -> NULL if allowed, the refusal name if denied or an empty string for unsupported actions
  */
 cstring permissions__contact_refusal(const client_t *sender, const client_t *target, permission_t permission)
 {
@@ -637,10 +471,12 @@ cstring permissions__contact_refusal(const client_t *sender, const client_t *tar
 /**
  * @brief checks the parent channel's required creation power
  *
- * @param client Client making the request, with the clients and channels locks held
- * @param parent Channel that would contain the new channel
+ * @param const client_t* client -> client making the request
+ * @param const channel_t* parent -> channel that would contain the new channel
  *
- * @return TRUE if the power requirement is met or the client bypasses power checks
+ * @attention the caller holds the clients and channels locks
+ *
+ * @return boole -> TRUE if the power requirement is met or the client bypasses power checks
  */
 boole permissions__can_create_channel_in(const client_t *client, const channel_t *parent)
 {
@@ -661,37 +497,10 @@ boole permissions__can_create_channel_in(const client_t *client, const channel_t
 }
 
 /**
- * @brief checks an action using combined group values and the action's default
- *
- * @param client -> client making the request
- * @param result -> combined group permissions
- * @param permission -> action to check
- *
- * @return boole -> TRUE if the client is allowed to use the action
- */
-static boole _permissions_internal__is_allowed(const client_t *client, const group_permissions_t *result, permission_t permission)
-{
-    // check the client state
-    if (client->is_existing == FALSE || client->is_authenticated == FALSE || client->is_music_bot == TRUE)
-    {
-        return FALSE;
-    }
-
-    // admins are allowed
-    if (client->is_admin == TRUE)
-    {
-        return TRUE;
-    }
-
-    // check the action value
-    return (boole)(_permissions_internal__action_value(permission, result->values[permission]) == PERMISSION_GRANT);
-}
-
-/**
  * @brief checks a permission using current groups. The caller holds the clients lock
  *
- * @param client -> client making the request
- * @param permission -> action to check
+ * @param const client_t* client -> client making the request
+ * @param permission_t permission -> action to check
  *
  * @return boole -> TRUE if the client is allowed to use the action
  */
@@ -716,11 +525,12 @@ boole permissions__is_allowed(const client_t *client, permission_t permission)
 
 /**
  * @brief checks an action using the client's server and channel groups
- * @attention caller holds the clients and channels locks
  *
  * @param const client_t* client -> client making the request
  * @param const channel_t* channel -> channel affected by the request
  * @param permission_t permission -> action to check
+ *
+ * @attention caller holds the clients and channels locks
  *
  * @return boole -> TRUE if the action is allowed in this channel
  */
@@ -746,10 +556,11 @@ boole permissions__is_allowed_in_channel(const client_t *client, const channel_t
 
 /**
  * @brief checks entry using the identity's assignment in the destination channel only
- * @attention caller holds the clients and channels locks. Other channel rights still require presence
  *
  * @param const client_t* client -> client requesting entry
  * @param const channel_t* channel -> destination channel
+ *
+ * @attention caller holds the clients and channels locks. Other channel rights still require presence
  *
  * @return boole -> TRUE if the client may enter without the channel password
  */
@@ -775,11 +586,12 @@ boole permissions__can_bypass_channel_password(const client_t *client, const cha
 
 /**
  * @brief resolves a power for one channel, including restrictions and Skip
- * @attention caller holds the clients and channels locks
  *
  * @param const client_t* client -> client whose power is needed
  * @param const channel_t* channel -> channel affected by the request
  * @param permission_power_t power -> power to resolve
+ *
+ * @attention caller holds the clients and channels locks
  *
  * @return uint64 -> the combined power, PERMISSION_POWER_MAX for admins, or zero for invalid input
  */
@@ -901,11 +713,13 @@ boole permissions__read_flags(cJSON *object, group_permissions_t *permissions, b
  */
 boole permissions__write_flags(cJSON *object, const group_permissions_t *permissions, boole channel)
 {
-    cJSON *flags = cJSON_CreateObject();
+    cJSON *flags = NULL_POINTER;
     cJSON *entry = NULL_POINTER;
     cstring name = NULL_POINTER;
     uint64 value = 0;
     uint64 i = 0;
+
+    flags = cJSON_CreateObject();
 
     // check the flags object
     if (flags == NULL_POINTER)
@@ -1016,11 +830,12 @@ boole permissions__has_flags(const group_permissions_t *permissions)
 
 /**
  * @brief checks moderation rights and target protection using server groups
- * @attention caller holds the clients lock
  *
- * @param sender -> client requesting moderation
- * @param target -> client affected by the request
- * @param permission -> moderation action to check
+ * @param const client_t* sender -> client requesting moderation
+ * @param const client_t* target -> client affected by the request
+ * @param permission_t permission -> moderation action to check
+ *
+ * @attention caller holds the clients lock
  *
  * @return boole -> TRUE if the sender may perform the action on the target
  */
@@ -1032,10 +847,12 @@ boole permissions__can_moderate(const client_t *sender, const client_t *target, 
 /**
  * @brief compares moderation powers including rights limited to the affected channel
  *
- * @param sender Authenticated actor with the clients lock held
- * @param target Authenticated client affected by the request
- * @param channel Affected channel, or NULL for server moderation
- * @param permission Requested moderation action
+ * @param const client_t* sender -> authenticated actor
+ * @param const client_t* target -> authenticated client affected by the request
+ * @param const channel_t* channel -> affected channel, or NULL for server moderation
+ * @param permission_t permission -> requested moderation action
+ *
+ * @attention the caller holds the clients lock
  *
  * @return boole -> TRUE if the sender may perform the action on the target
  */
@@ -1105,6 +922,8 @@ boole permissions__can_moderate_in_channel(const client_t *sender, const client_
  * @brief sets every permission edit threshold to PERMISSION_POWER_MAX
  *
  * @param group_permissions_t* permissions -> group permissions to initialize
+ *
+ * @return void
  */
 void permissions__init_grants(group_permissions_t *permissions)
 {
@@ -1200,9 +1019,11 @@ boole permissions__read_grants(cJSON *object, group_permissions_t *permissions, 
  */
 boole permissions__write_grants(cJSON *object, const group_permissions_t *permissions, boole channel)
 {
-    cJSON *grants = cJSON_CreateObject();
+    cJSON *grants = NULL_POINTER;
     uint64 i = 0;
     cstring name = NULL_POINTER;
+
+    grants = cJSON_CreateObject();
 
     // check the grants object
     if (grants == NULL_POINTER)
@@ -1491,9 +1312,9 @@ boole permissions__read(cJSON *object, group_permissions_t *permissions)
 /**
  * @brief returns the permission that an upload of the declared attachment type needs
  *
- * @param intent Attachment type announced before the first upload part
+ * @param cstring intent -> attachment type announced before the first upload part
  *
- * @return The permission, or PERMISSION_COUNT for an unknown type
+ * @return permission_t -> the permission, or PERMISSION_COUNT for an unknown type
  */
 permission_t permissions__upload_permission(cstring intent)
 {
@@ -1530,8 +1351,10 @@ permission_t permissions__upload_permission(cstring intent)
 /**
  * @brief checks the permission for the declared attachment type
  *
- * @param sender Client uploading data with the clients lock held
- * @param intent Attachment type announced before the first upload part
+ * @param const client_t* sender -> client uploading data
+ * @param cstring intent -> attachment type announced before the first upload part
+ *
+ * @attention the caller holds the clients lock
  *
  * @return boole -> TRUE if the client may upload this kind of content
  */
@@ -1543,15 +1366,17 @@ boole permissions__can_upload(const client_t *sender, cstring intent)
 /**
  * @brief writes the same permission fields for saved settings and client messages
  *
- * @param permissions -> group permissions to write
+ * @param const group_permissions_t* permissions -> group permissions to write
  *
  * @return cJSON* -> A new JSON object, or NULL if writing failed. The caller owns the object
  */
 cJSON *permissions__write(const group_permissions_t *permissions)
 {
-    cJSON *object = cJSON_CreateObject();
+    cJSON *object = NULL_POINTER;
     const char *value = NULL_POINTER;
     uint64 i = 0;
+
+    object = cJSON_CreateObject();
 
     // check the object
     if (object == NULL_POINTER)
@@ -1594,7 +1419,7 @@ json_failure:
 /**
  * @brief returns the wire name of a known permission
  *
- * @param permission Action to name
+ * @param permission_t permission -> action to name
  *
  * @return cstring -> the permission name, or an empty string for an unknown action
  */
@@ -1606,7 +1431,7 @@ cstring permissions__name(permission_t permission)
 /**
  * @brief returns the wire name of a known power or protection
  *
- * @param power Power to name
+ * @param permission_power_t power -> power to name
  *
  * @return cstring -> the power name, or an empty string for an unknown power
  */
@@ -1617,10 +1442,11 @@ cstring permissions__power_name(permission_power_t power)
 
 /**
  * @brief combines server group powers, including Negate flags
- * @attention caller holds the clients lock
  *
- * @param client Authenticated client
- * @param power Numerical permission being checked
+ * @param const client_t* client -> authenticated client
+ * @param permission_power_t power -> numerical permission being checked
+ *
+ * @attention caller holds the clients lock
  *
  * @return uint64 -> the combined power, PERMISSION_POWER_MAX for admins, or zero for invalid input
  */
@@ -1650,8 +1476,8 @@ uint64 permissions__power(const client_t *client, permission_power_t power)
 /**
  * @brief checks a permission when the caller already holds the clients and groups locks
  *
- * @param client -> client making the request
- * @param permission -> action to check
+ * @param const client_t* client -> client making the request
+ * @param permission_t permission -> action to check
  *
  * @return boole -> TRUE if the client is allowed to use the action
  */
@@ -1671,49 +1497,11 @@ boole permissions__is_allowed_in_groups(const client_t *client, permission_t per
 }
 
 /**
- * @brief checks membership, including automatic Guest membership
- *
- * @param client -> client whose memberships are read under the clients lock
- * @param group_id -> group to find
- *
- * @return boole -> TRUE if the client belongs to the group
- */
-static boole _permissions_internal__has_group(const client_t *client, uint64 group_id)
-{
-    uint64 i = 0;
-    int64 id = 0;
-
-    // check the Guest group
-    if (group_id == g_guest_group_id && g_guest_group_id < MAX_GROUPS)
-    {
-        for (i = 0; i < cvector_size(client->group_ids); i++)
-        {
-            id = client->group_ids[i];
-            if (id >= 0 && id < MAX_GROUPS && (uint64)id != g_guest_group_id && g_groups_array[id].is_existing == TRUE)
-            {
-                return FALSE;
-            }
-        }
-        return TRUE;
-    }
-
-    // find the group
-    for (i = 0; i < cvector_size(client->group_ids); i++)
-    {
-        if ((uint64)client->group_ids[i] == group_id)
-        {
-            return TRUE;
-        }
-    }
-    return FALSE;
-}
-
-/**
  * @brief checks an action against the group's protection with the clients and groups locks held
  *
- * @param sender -> client making the change
- * @param group_id -> existing group affected by the change
- * @param permission -> required management permission
+ * @param const client_t* sender -> client making the change
+ * @param uint64 group_id -> existing group affected by the change
+ * @param permission_t permission -> required management permission
  *
  * @return boole -> TRUE if the sender may perform the action on the group
  */
@@ -1755,6 +1543,12 @@ boole permissions__can_manage_group(const client_t *sender, uint64 group_id, per
         return TRUE;
     }
 
+    // protect delegated password access
+    if ((permission == PERMISSION_ASSIGN_GROUPS || permission == PERMISSION_REMOVE_GROUPS || permission == PERMISSION_DELETE_GROUPS) && (g_groups_array[group_id].permissions.values[PERMISSION_CHANGE_ADMIN_PASSWORD] == PERMISSION_GRANT || g_groups_array[group_id].permissions.values[PERMISSION_MANAGE_ADMIN_PASSWORD_LOGIN] == PERMISSION_GRANT))
+    {
+        return FALSE;
+    }
+
     // refuse groups with flags
     if (permission != PERMISSION_EDIT_GROUPS && permissions__has_flags(&g_groups_array[group_id].permissions))
     {
@@ -1776,86 +1570,14 @@ boole permissions__can_manage_group(const client_t *sender, uint64 group_id, per
 }
 
 /**
- * @brief rejects changes that give a user rights or powers the sender does not have
- *
- * @param sender -> client requesting the change
- * @param target -> affected user with the clients and groups locks held
- * @param group_id -> group being added, removed or edited
- * @param replacement -> new permissions, or NULL when removing the group
- *
- * @return boole -> TRUE if the sender may change this user's permissions
- */
-static boole _permissions_internal__allows_change(const client_t *sender, const client_t *target, uint64 group_id, const group_permissions_t *replacement)
-{
-    group_permissions_t actor;
-    group_permissions_t before;
-    group_permissions_t after;
-    uint64 i = 0;
-
-    // admins skip this
-    if (sender->is_admin == TRUE)
-    {
-        return TRUE;
-    }
-
-    // refuse self and admins
-    if (target == sender || target->is_admin == TRUE)
-    {
-        return FALSE;
-    }
-
-    // refuse Admin group members
-    if (_permissions_internal__has_group(target, ADMIN_GROUP_ID) == TRUE)
-    {
-        return FALSE;
-    }
-
-    // combine the permissions
-    _permissions_internal__resolve(sender, &actor);
-    _permissions_internal__resolve(target, &before);
-    _permissions_internal__resolve_change(target, group_id, replacement, &after);
-
-    // compare with protection
-    if (actor.powers[PERMISSION_GROUP_MANAGEMENT_POWER] < before.powers[PERMISSION_GROUP_PROTECTION])
-    {
-        return FALSE;
-    }
-
-    // check the added actions
-    for (i = 0; i < PERMISSION_COUNT; i++)
-    {
-        if (_permissions_internal__is_allowed(target, &after, (permission_t)i) == FALSE)
-        {
-            continue;
-        }
-        if (_permissions_internal__is_allowed(target, &before, (permission_t)i) == TRUE)
-        {
-            continue;
-        }
-        if (_permissions_internal__is_allowed(sender, &actor, (permission_t)i) == FALSE)
-        {
-            return FALSE;
-        }
-    }
-
-    // check the raised powers
-    for (i = 0; i < PERMISSION_POWER_COUNT; i++)
-    {
-        if (after.powers[i] > before.powers[i] && after.powers[i] > actor.powers[i == PERMISSION_GROUP_PROTECTION ? PERMISSION_GROUP_MANAGEMENT_POWER : i])
-        {
-            return FALSE;
-        }
-    }
-    return TRUE;
-}
-
-/**
  * @brief checks an assignment or removal without changing memberships
  *
- * @param sender -> client making the request
- * @param target -> affected user with the clients and groups locks held
- * @param group_id -> group being assigned or removed
- * @param add -> TRUE for assignment, FALSE for removal
+ * @param const client_t* sender -> client making the request
+ * @param const client_t* target -> affected user
+ * @param uint64 group_id -> group being assigned or removed
+ * @param boole add -> TRUE for assignment, FALSE for removal
+ *
+ * @attention the caller holds the clients and groups locks
  *
  * @return boole -> TRUE if the membership change is allowed
  */
@@ -1918,9 +1640,11 @@ boole permissions__can_change_member(const client_t *sender, const client_t *tar
 /**
  * @brief checks every value before a group edit, including users who already hold the group
  *
- * @param sender -> client making the edit
- * @param group_id -> group being edited with the clients and groups locks held
- * @param proposed -> complete proposed permissions
+ * @param const client_t* sender -> client making the edit
+ * @param uint64 group_id -> group being edited
+ * @param const group_permissions_t* proposed -> complete proposed permissions
+ *
+ * @attention the caller holds the clients and groups locks
  *
  * @return boole -> TRUE if the edit and its effects on members are allowed
  */
@@ -1967,9 +1691,17 @@ boole permissions__can_edit_group_permissions(const client_t *sender, uint64 gro
     // check the changed actions
     for (i = 0; i < PERMISSION_COUNT; i++)
     {
+        if (_permissions_internal__is_password_permission((permission_t)i) && proposed->grants[i] != g_groups_array[group_id].permissions.grants[i])
+        {
+            return FALSE;
+        }
         if (_permissions_internal__action_value((permission_t)i, proposed->values[i]) == _permissions_internal__action_value((permission_t)i, g_groups_array[group_id].permissions.values[i]))
         {
             continue;
+        }
+        if (_permissions_internal__is_password_permission((permission_t)i))
+        {
+            return FALSE;
         }
         if (_permissions_internal__is_allowed(sender, proposed, (permission_t)i) == FALSE)
         {
@@ -2002,8 +1734,10 @@ boole permissions__can_edit_group_permissions(const client_t *sender, uint64 gro
 /**
  * @brief checks deletion and any Guest permissions that members would receive afterwards
  *
- * @param sender -> client requesting deletion
- * @param group_id -> group to delete with the clients and groups locks held
+ * @param const client_t* sender -> client requesting deletion
+ * @param uint64 group_id -> group to delete
+ *
+ * @attention the caller holds the clients and groups locks
  *
  * @return boole -> TRUE if deletion and its effects on members are allowed
  */
@@ -2034,8 +1768,10 @@ boole permissions__can_delete_group(const client_t *sender, uint64 group_id)
 /**
  * @brief rejects group presets that grant permissions or powers the creator does not have
  *
- * @param sender Client creating the group with the clients and groups locks held
- * @param proposed Initial permissions of the new group
+ * @param const client_t* sender -> client creating the group
+ * @param const group_permissions_t* proposed -> initial permissions of the new group
+ *
+ * @attention the caller holds the clients and groups locks
  *
  * @return boole -> TRUE if the sender may create a group with these permissions
  */
@@ -2073,7 +1809,7 @@ boole permissions__can_create_group(const client_t *sender, const group_permissi
     // compare the actions
     for (i = 0; i < PERMISSION_COUNT; i++)
     {
-        if (_permissions_internal__is_allowed(sender, proposed, (permission_t)i) == TRUE && _permissions_internal__is_allowed(sender, &actor, (permission_t)i) == FALSE)
+        if (_permissions_internal__is_allowed(sender, proposed, (permission_t)i) && (_permissions_internal__is_password_permission((permission_t)i) || !_permissions_internal__is_allowed(sender, &actor, (permission_t)i)))
         {
             return FALSE;
         }
@@ -2092,11 +1828,552 @@ boole permissions__can_create_group(const client_t *sender, const group_permissi
 }
 
 /**
+ * @brief writes the current user's rights without revealing other groups' permission values
+ *
+ * @param const client_t* client -> user receiving the result
+ *
+ * @attention the caller holds the clients and groups locks
+ *
+ * @return cJSON* -> A new access JSON object, or NULL if initial allocation fails. The caller owns it
+ */
+cJSON *permissions__write_access(const client_t *client)
+{
+    cJSON *object = NULL_POINTER;
+    cJSON *powers = NULL_POINTER;
+    group_permissions_t effective;
+    uint64 i = 0;
+
+    object = cJSON_CreateObject();
+    powers = cJSON_CreateObject();
+
+    // check both objects
+    if (object == NULL_POINTER || powers == NULL_POINTER || !cJSON_AddItemToObject(object, "powers", powers))
+    {
+        cJSON_Delete(powers);
+        cJSON_Delete(object);
+        return NULL_POINTER;
+    }
+
+    // write the actions
+    _permissions_internal__resolve(client, &effective);
+    for (i = 0; i < PERMISSION_COUNT; i++)
+    {
+        cJSON_AddBoolToObject(object, g_permission_names[i], _permissions_internal__is_allowed(client, &effective, (permission_t)i));
+    }
+
+    // write the powers
+    for (i = 0; i < PERMISSION_POWER_COUNT; i++)
+    {
+        cJSON_AddNumberToObject(powers, g_permission_power_names[i], client->is_admin == TRUE ? PERMISSION_POWER_MAX : effective.powers[i]);
+    }
+
+    // write channel and role
+    cJSON_AddNumberToObject(object, "channel_id", (double)client->channel_id);
+    cJSON_AddNumberToObject(object, "channel_group_role", client->channel_group_role);
+
+    // use saved channel powers
+    cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(powers, "talk_power"), client->talk_power);
+    cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(powers, "channel_message_power"), client->channel_message_power);
+    cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(powers, "channel_picture_power"), client->channel_picture_power);
+    cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(powers, "stream_power"), client->stream_power);
+
+    // write the temporary channel
+    if (client->is_temp_admin_channel == TRUE)
+    {
+        cJSON_AddNumberToObject(object, "temp_channel_id", (double)client->temp_channel_id);
+    }
+    else
+    {
+        cJSON_AddNullToObject(object, "temp_channel_id");
+    }
+    return object;
+}
+
+/**
+ * @brief writes which group controls this user may use
+ *
+ * @param const client_t* client -> user receiving the controls
+ * @param uint64 group_id -> group displayed in the window
+ *
+ * @attention the caller holds the clients and groups locks
+ *
+ * @return cJSON* -> A new access JSON object, or NULL if allocation fails. The caller owns it
+ */
+cJSON *permissions__write_group_access(const client_t *client, uint64 group_id)
+{
+    cJSON *object = NULL_POINTER;
+    permission_t actions[] = { PERMISSION_EDIT_GROUPS, PERMISSION_DELETE_GROUPS, PERMISSION_ASSIGN_GROUPS, PERMISSION_REMOVE_GROUPS, PERMISSION_EDIT_GROUP_PERMISSIONS };
+    uint64 i = 0;
+
+    object = cJSON_CreateObject();
+
+    // check the object
+    if (object == NULL_POINTER)
+    {
+        return NULL_POINTER;
+    }
+
+    // write the allowed actions
+    for (i = 0; i < sizeof(actions) / sizeof(actions[0]); i++)
+    {
+        cJSON_AddBoolToObject(object, g_permission_names[actions[i]], permissions__can_manage_group(client, group_id, actions[i]));
+    }
+    return object;
+}
+
+/**
+ * @brief checks a saved user's groups while the clients, groups and identity store locks are held
+ *
+ * @param const client_stored_data_t* stored -> saved identity whose permission is checked
+ * @param permission_t permission -> action to check
+ *
+ * @return boole -> TRUE if the saved user's groups allow the action
+ */
+boole permissions__is_stored_client_allowed(const client_stored_data_t *stored, permission_t permission)
+{
+    client_t client;
+    uint64 i = 0;
+    boole allowed = FALSE;
+
+    // clear the client
+    clib__memset(&client, 0, sizeof(client));
+
+    // check the stored client
+    if (stored == NULL_POINTER || stored->public_key[0] == 0)
+    {
+        return FALSE;
+    }
+
+    // reserve the group list
+    if (stored->group_id_count > MAX_GROUPS_FOR_SINGLE_CLIENT || !clib__int_vector_reserve(&client.group_ids, MAX_GROUPS_FOR_SINGLE_CLIENT))
+    {
+        return FALSE;
+    }
+
+    // build a temporary client
+    client.is_existing = TRUE;
+    client.is_authenticated = TRUE;
+    for (i = 0; i < stored->group_id_count && i < MAX_GROUPS_FOR_SINGLE_CLIENT; i++)
+    {
+        cvector_push_back(client.group_ids, (int32)stored->group_ids[i]);
+        if (g_server_settings.is_permission_system_enabled == TRUE && stored->group_ids[i] == 0)
+        {
+            client.is_admin = TRUE;
+        }
+    }
+
+    // check the permission
+    allowed = permissions__is_allowed_in_groups(&client, permission);
+
+    // free the group ids
+    cvector_free(client.group_ids);
+    return allowed;
+}
+
+/**
+ * @brief checks a saved identity's permission while the caller holds the clients lock
+ *
+ * @param const char* identity_hash -> saved identity to find
+ * @param permission_t permission -> action to check
+ *
+ * @return boole -> TRUE if the saved identity exists and its groups allow the action
+ */
+boole permissions__is_identity_allowed(const char *identity_hash, permission_t permission)
+{
+    uint64 i = 0;
+    boole allowed = FALSE;
+
+    // check the saved identity
+    clib__read_lock(&g_groups_global_rwlock_guard);
+    pthread_mutex_lock(&g_client_stored_data_mutex);
+    for (i = 0; i < MAX_CLIENT_STORED_DATA; i++)
+    {
+        if (clib__strcmp(g_client_stored_data[i].public_key, identity_hash) == 0)
+        {
+            allowed = permissions__is_stored_client_allowed(&g_client_stored_data[i], permission);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_client_stored_data_mutex);
+    clib__unlock(&g_groups_global_rwlock_guard);
+    return allowed;
+}
+
+/**
+ * @brief identifies rights that only full administrators may delegate
+ *
+ * @param permission_t permission -> server group action being edited
+ *
+ * @return boole -> TRUE for either administrator password control
+ */
+static boole _permissions_internal__is_password_permission(permission_t permission)
+{
+    return permission == PERMISSION_CHANGE_ADMIN_PASSWORD || permission == PERMISSION_MANAGE_ADMIN_PASSWORD_LOGIN;
+}
+
+/**
+ * @brief combines ordinary values by maximum, or uses the lowest negated value
+ *
+ * @param uint64* result -> value collected so far. Receives the combined value
+ * @param uint64* result_flags -> flags collected so far. Receives the combined flags
+ * @param uint64 value -> value to include
+ * @param uint64 flags -> flags belonging to value
+ *
+ * @return void
+ */
+static void _permissions_internal__combine_value(uint64 *result, uint64 *result_flags, uint64 value, uint64 flags)
+{
+    // update the result value
+    if (flags & PERMISSION_FLAG_NEGATE)
+    {
+        if (!(*result_flags & PERMISSION_FLAG_NEGATE) || value < *result)
+        {
+            *result = value;
+        }
+    }
+    else if (!(*result_flags & PERMISSION_FLAG_NEGATE) && value > *result)
+    {
+        *result = value;
+    }
+
+    // add the flags
+    *result_flags |= flags;
+}
+
+/**
+ * @brief uses the action's default when value is PERMISSION_DEFAULT
+ *
+ * @param permission_t permission -> action to resolve
+ * @param uint64 value -> configured permission value
+ *
+ * @return uint64 -> the value unchanged if set, otherwise PERMISSION_GRANT or PERMISSION_DENY
+ */
+static uint64 _permissions_internal__action_value(permission_t permission, uint64 value)
+{
+    // value is already set
+    if (value != PERMISSION_DEFAULT)
+    {
+        return value;
+    }
+
+    // grant the default actions
+    if (permission == PERMISSION_CREATE_TEMP_CHANNEL || permission == PERMISSION_VIEW_SERVER_INFO || permission == PERMISSION_VIEW_CLIENT_CONNECTION_TIME || permission == PERMISSION_MESSAGE_IDLE_CLIENTS || permission == PERMISSION_CALL_IDLE_CLIENTS || permission == PERMISSION_SEND_DIRECT_PICTURES || permission == PERMISSION_SEND_DIRECT_FILES || permission == PERMISSION_SEND_CHANNEL_PICTURES || permission == PERMISSION_SEND_CHANNEL_FILES)
+    {
+        return PERMISSION_GRANT;
+    }
+
+    // preserve access for groups saved before these permissions existed
+    if (permission == PERMISSION_SEND_DIRECT_MESSAGES || permission == PERMISSION_SEND_CHANNEL_MESSAGES || permission == PERMISSION_SEND_POKES || permission == PERMISSION_VIEW_CHANNEL_MEMBERS || permission == PERMISSION_VIEW_CHANNEL_DESCRIPTIONS)
+    {
+        return PERMISSION_GRANT;
+    }
+
+    // deny other actions
+    return PERMISSION_DENY;
+}
+
+/**
+ * @brief combines server group values and their optional conflict flags
+ *
+ * @param group_permissions_t* result -> permissions collected so far
+ * @param const group_permissions_t* group -> permissions to include
+ *
+ * @return void
+ */
+static void _permissions_internal__combine(group_permissions_t *result, const group_permissions_t *group)
+{
+    uint64 p = 0;
+
+    // check the group
+    if (group == NULL_POINTER)
+    {
+        return;
+    }
+
+    // combine the action values
+    for (p = 0; p < PERMISSION_COUNT; p++)
+    {
+        _permissions_internal__combine_value(&result->values[p], &result->flags[p], group->values[p], group->flags[p]);
+    }
+
+    // combine the powers
+    for (p = 0; p < PERMISSION_POWER_COUNT; p++)
+    {
+        _permissions_internal__combine_value(&result->powers[p], &result->power_flags[p], group->powers[p], group->power_flags[p]);
+    }
+}
+
+/**
+ * @brief combines group permissions, optionally replacing one group to check a proposed change
+ *
+ * @param const client_t* client -> client whose groups are read
+ * @param uint64 group_id -> group to replace, or MAX_GROUPS to leave all groups unchanged
+ * @param const group_permissions_t* replacement -> proposed permissions, or NULL to remove the group
+ * @param group_permissions_t* result -> combined permissions
+ *
+ * @attention the caller holds the clients and groups locks
+ *
+ * @return void
+ */
+static void _permissions_internal__resolve_change(const client_t *client, uint64 group_id, const group_permissions_t *replacement, group_permissions_t *result)
+{
+    uint64 i = 0;
+    uint64 group_count = 0;
+    int64 id = 0;
+    const group_permissions_t *group = NULL_POINTER;
+
+    // clear the result
+    clib__memset(result, 0, sizeof(*result));
+
+    // permission system is off
+    if (g_server_settings.is_permission_system_enabled == FALSE)
+    {
+        return;
+    }
+
+    // combine the client groups
+    for (i = 0; i <= cvector_size(client->group_ids); i++)
+    {
+        // choose the next group
+        if (i == cvector_size(client->group_ids))
+        {
+            group = group_id == g_guest_group_id ? NULL_POINTER : replacement;
+        }
+        else
+        {
+            id = client->group_ids[i];
+            if (id < 0 || id >= MAX_GROUPS || (uint64)id == group_id || (uint64)id == g_guest_group_id || g_groups_array[id].is_existing == FALSE)
+            {
+                continue;
+            }
+            group = &g_groups_array[id].permissions;
+        }
+
+        // nothing to combine
+        if (group == NULL_POINTER)
+        {
+            continue;
+        }
+
+        // combine this group
+        group_count++;
+        _permissions_internal__combine(result, group);
+    }
+
+    // use the Guest group
+    if (group_count == 0 && g_guest_group_id < MAX_GROUPS && g_groups_array[g_guest_group_id].is_existing == TRUE)
+    {
+        group = group_id == g_guest_group_id ? replacement : &g_groups_array[g_guest_group_id].permissions;
+        _permissions_internal__combine(result, group);
+    }
+}
+
+/**
+ * @brief combines the client's current groups while the clients and groups locks are held
+ *
+ * @param const client_t* client -> client whose permissions are read
+ * @param group_permissions_t* result -> combined permissions
+ *
+ * @return void
+ */
+static void _permissions_internal__resolve(const client_t *client, group_permissions_t *result)
+{
+    _permissions_internal__resolve_change(client, MAX_GROUPS, NULL_POINTER, result);
+}
+
+/**
+ * @brief adds the active channel group unless a server permission has Skip enabled
+ *
+ * @param group_permissions_t* result -> server permissions to combine with the channel group
+ * @param uint64 role -> channel group to include
+ *
+ * @attention caller holds the clients and groups locks
+ *
+ * @return void
+ */
+static void _permissions_internal__combine_channel(group_permissions_t *result, uint64 role)
+{
+    uint64 i = 0;
+    const group_permissions_t *local = NULL_POINTER;
+
+    // check the channel group
+    if (!g_server_settings.is_permission_system_enabled || role == CHANNEL_GROUP_MEMBER || role >= CHANNEL_GROUP_LIMIT || !g_channel_groups[role].is_existing)
+    {
+        return;
+    }
+
+    // combine the actions
+    local = &g_channel_groups[role].permissions;
+    for (i = 0; i < PERMISSION_COUNT; i++)
+    {
+        if (channel_groups__supports((permission_t)i) && !(result->flags[i] & PERMISSION_FLAG_SKIP))
+        {
+            result->values[i] = _permissions_internal__action_value((permission_t)i, result->values[i]);
+            _permissions_internal__combine_value(&result->values[i], &result->flags[i], _permissions_internal__action_value((permission_t)i, local->values[i]), local->flags[i]);
+        }
+    }
+
+    // combine the powers
+    for (i = 0; i < PERMISSION_POWER_COUNT; i++)
+    {
+        if (channel_groups__power_name((permission_power_t)i) != NULL_POINTER && !(result->power_flags[i] & PERMISSION_FLAG_SKIP))
+        {
+            _permissions_internal__combine_value(&result->powers[i], &result->power_flags[i], local->powers[i], local->power_flags[i]);
+        }
+    }
+}
+
+/**
+ * @brief checks an action using combined group values and the action's default
+ *
+ * @param const client_t* client -> client making the request
+ * @param const group_permissions_t* result -> combined group permissions
+ * @param permission_t permission -> action to check
+ *
+ * @return boole -> TRUE if the client is allowed to use the action
+ */
+static boole _permissions_internal__is_allowed(const client_t *client, const group_permissions_t *result, permission_t permission)
+{
+    // check the client state
+    if (client->is_existing == FALSE || client->is_authenticated == FALSE || client->is_music_bot == TRUE)
+    {
+        return FALSE;
+    }
+
+    // admins are allowed
+    if (client->is_admin == TRUE)
+    {
+        return TRUE;
+    }
+
+    // check the action value
+    return (boole)(_permissions_internal__action_value(permission, result->values[permission]) == PERMISSION_GRANT);
+}
+
+/**
+ * @brief checks membership, including automatic Guest membership
+ *
+ * @param const client_t* client -> client whose memberships are read
+ * @param uint64 group_id -> group to find
+ *
+ * @attention the caller holds the clients lock
+ *
+ * @return boole -> TRUE if the client belongs to the group
+ */
+static boole _permissions_internal__has_group(const client_t *client, uint64 group_id)
+{
+    uint64 i = 0;
+    int64 id = 0;
+
+    // check the Guest group
+    if (group_id == g_guest_group_id && g_guest_group_id < MAX_GROUPS)
+    {
+        for (i = 0; i < cvector_size(client->group_ids); i++)
+        {
+            id = client->group_ids[i];
+            if (id >= 0 && id < MAX_GROUPS && (uint64)id != g_guest_group_id && g_groups_array[id].is_existing == TRUE)
+            {
+                return FALSE;
+            }
+        }
+        return TRUE;
+    }
+
+    // find the group
+    for (i = 0; i < cvector_size(client->group_ids); i++)
+    {
+        if ((uint64)client->group_ids[i] == group_id)
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/**
+ * @brief rejects changes that give a user rights or powers the sender does not have
+ *
+ * @param const client_t* sender -> client requesting the change
+ * @param const client_t* target -> affected user
+ * @param uint64 group_id -> group being added, removed or edited
+ * @param const group_permissions_t* replacement -> new permissions, or NULL when removing the group
+ *
+ * @attention the caller holds the clients and groups locks
+ *
+ * @return boole -> TRUE if the sender may change this user's permissions
+ */
+static boole _permissions_internal__allows_change(const client_t *sender, const client_t *target, uint64 group_id, const group_permissions_t *replacement)
+{
+    group_permissions_t actor;
+    group_permissions_t before;
+    group_permissions_t after;
+    uint64 i = 0;
+
+    // admins skip this
+    if (sender->is_admin == TRUE)
+    {
+        return TRUE;
+    }
+
+    // refuse self and admins
+    if (target == sender || target->is_admin == TRUE)
+    {
+        return FALSE;
+    }
+
+    // refuse Admin group members
+    if (_permissions_internal__has_group(target, ADMIN_GROUP_ID) == TRUE)
+    {
+        return FALSE;
+    }
+
+    // combine the permissions
+    _permissions_internal__resolve(sender, &actor);
+    _permissions_internal__resolve(target, &before);
+    _permissions_internal__resolve_change(target, group_id, replacement, &after);
+
+    // compare with protection
+    if (actor.powers[PERMISSION_GROUP_MANAGEMENT_POWER] < before.powers[PERMISSION_GROUP_PROTECTION])
+    {
+        return FALSE;
+    }
+
+    // check the added actions
+    for (i = 0; i < PERMISSION_COUNT; i++)
+    {
+        if (_permissions_internal__is_allowed(target, &after, (permission_t)i) == FALSE)
+        {
+            continue;
+        }
+        if (_permissions_internal__is_allowed(target, &before, (permission_t)i) == TRUE)
+        {
+            continue;
+        }
+        if (_permissions_internal__is_password_permission((permission_t)i) || !_permissions_internal__is_allowed(sender, &actor, (permission_t)i))
+        {
+            return FALSE;
+        }
+    }
+
+    // check the raised powers
+    for (i = 0; i < PERMISSION_POWER_COUNT; i++)
+    {
+        if (after.powers[i] > before.powers[i] && after.powers[i] > actor.powers[i == PERMISSION_GROUP_PROTECTION ? PERMISSION_GROUP_MANAGEMENT_POWER : i])
+        {
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+/**
  * @brief checks group edits against connected users and saved memberships
  *
- * @param sender -> client making the change with the clients and groups locks held
- * @param group_id -> group being edited or deleted
- * @param proposed -> new permissions, or NULL for deletion
+ * @param const client_t* sender -> client making the change
+ * @param uint64 group_id -> group being edited or deleted
+ * @param const group_permissions_t* proposed -> new permissions, or NULL for deletion
+ *
+ * @attention the caller holds the clients and groups locks
  *
  * @return boole -> TRUE if the change is allowed for every affected member
  */
@@ -2146,7 +2423,7 @@ static boole _permissions_internal__allows_group_members_change(const client_t *
         cvector_clear(stored.group_ids);
         for (i = 0; i < g_client_stored_data[c].group_id_count; i++)
         {
-            cvector_push_back(stored.group_ids, (int)g_client_stored_data[c].group_ids[i]);
+            cvector_push_back(stored.group_ids, (int32)g_client_stored_data[c].group_ids[i]);
         }
 
         // check the change
@@ -2160,168 +2437,5 @@ static boole _permissions_internal__allows_group_members_change(const client_t *
 
     // free the group ids
     cvector_free(stored.group_ids);
-    return allowed;
-}
-
-/**
- * @brief writes the current user's rights without revealing other groups' permission values
- *
- * @param client -> user receiving the result with the clients and groups locks held
- *
- * @return cJSON* -> A new access JSON object, or NULL if initial allocation fails. The caller owns it
- */
-cJSON *permissions__write_access(const client_t *client)
-{
-    cJSON *object = cJSON_CreateObject();
-    cJSON *powers = cJSON_CreateObject();
-    group_permissions_t effective;
-    uint64 i = 0;
-
-    // check both objects
-    if (object == NULL_POINTER || powers == NULL_POINTER || !cJSON_AddItemToObject(object, "powers", powers))
-    {
-        cJSON_Delete(powers);
-        cJSON_Delete(object);
-        return NULL_POINTER;
-    }
-
-    // write the actions
-    _permissions_internal__resolve(client, &effective);
-    for (i = 0; i < PERMISSION_COUNT; i++)
-    {
-        cJSON_AddBoolToObject(object, g_permission_names[i], _permissions_internal__is_allowed(client, &effective, (permission_t)i));
-    }
-
-    // write the powers
-    for (i = 0; i < PERMISSION_POWER_COUNT; i++)
-    {
-        cJSON_AddNumberToObject(powers, g_permission_power_names[i], client->is_admin == TRUE ? PERMISSION_POWER_MAX : effective.powers[i]);
-    }
-
-    // write channel and role
-    cJSON_AddNumberToObject(object, "channel_id", (double)client->channel_id);
-    cJSON_AddNumberToObject(object, "channel_group_role", client->channel_group_role);
-
-    // use saved channel powers
-    cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(powers, "talk_power"), client->talk_power);
-    cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(powers, "channel_message_power"), client->channel_message_power);
-    cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(powers, "channel_picture_power"), client->channel_picture_power);
-    cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(powers, "stream_power"), client->stream_power);
-
-    // write the temporary channel
-    if (client->is_temp_admin_channel == TRUE)
-    {
-        cJSON_AddNumberToObject(object, "temp_channel_id", (double)client->temp_channel_id);
-    }
-    else
-    {
-        cJSON_AddNullToObject(object, "temp_channel_id");
-    }
-    return object;
-}
-
-/**
- * @brief writes which group controls this user may use
- *
- * @param client -> user receiving the controls with the clients and groups locks held
- * @param group_id -> group displayed in the window
- *
- * @return cJSON* -> A new access JSON object, or NULL if allocation fails. The caller owns it
- */
-cJSON *permissions__write_group_access(const client_t *client, uint64 group_id)
-{
-    cJSON *object = cJSON_CreateObject();
-    permission_t actions[] = { PERMISSION_EDIT_GROUPS, PERMISSION_DELETE_GROUPS, PERMISSION_ASSIGN_GROUPS, PERMISSION_REMOVE_GROUPS, PERMISSION_EDIT_GROUP_PERMISSIONS };
-    uint64 i = 0;
-
-    // check the object
-    if (object == NULL_POINTER)
-    {
-        return NULL_POINTER;
-    }
-
-    // write the allowed actions
-    for (i = 0; i < sizeof(actions) / sizeof(actions[0]); i++)
-    {
-        cJSON_AddBoolToObject(object, g_permission_names[actions[i]], permissions__can_manage_group(client, group_id, actions[i]));
-    }
-    return object;
-}
-
-/**
- * @brief checks a saved user's groups while the clients, groups and identity store locks are held
- *
- * @param stored Saved identity whose permission is checked
- * @param permission Action to check
- *
- * @return boole -> TRUE if the saved user's groups allow the action
- */
-boole permissions__is_stored_client_allowed(const client_stored_data_t *stored, permission_t permission)
-{
-    client_t client;
-    uint64 i = 0;
-    boole allowed = FALSE;
-
-    // clear the client
-    clib__memset(&client, 0, sizeof(client));
-
-    // check the stored client
-    if (stored == NULL_POINTER || stored->public_key[0] == 0)
-    {
-        return FALSE;
-    }
-
-    // reserve the group list
-    if (stored->group_id_count > MAX_GROUPS_FOR_SINGLE_CLIENT || !clib__int_vector_reserve(&client.group_ids, MAX_GROUPS_FOR_SINGLE_CLIENT))
-    {
-        return FALSE;
-    }
-
-    // build a temporary client
-    client.is_existing = TRUE;
-    client.is_authenticated = TRUE;
-    for (i = 0; i < stored->group_id_count && i < MAX_GROUPS_FOR_SINGLE_CLIENT; i++)
-    {
-        cvector_push_back(client.group_ids, (int)stored->group_ids[i]);
-        if (g_server_settings.is_permission_system_enabled == TRUE && stored->group_ids[i] == 0)
-        {
-            client.is_admin = TRUE;
-        }
-    }
-
-    // check the permission
-    allowed = permissions__is_allowed_in_groups(&client, permission);
-
-    // free the group ids
-    cvector_free(client.group_ids);
-    return allowed;
-}
-
-/**
- * @brief checks a saved identity's permission while the caller holds the clients lock
- *
- * @param identity_hash Saved identity to find
- * @param permission Action to check
- *
- * @return boole -> TRUE if the saved identity exists and its groups allow the action
- */
-boole permissions__is_identity_allowed(const char *identity_hash, permission_t permission)
-{
-    uint64 i = 0;
-    boole allowed = FALSE;
-
-    // check the saved identity
-    clib__read_lock(&g_groups_global_rwlock_guard);
-    pthread_mutex_lock(&g_client_stored_data_mutex);
-    for (i = 0; i < MAX_CLIENT_STORED_DATA; i++)
-    {
-        if (clib__strcmp(g_client_stored_data[i].public_key, identity_hash) == 0)
-        {
-            allowed = permissions__is_stored_client_allowed(&g_client_stored_data[i], permission);
-            break;
-        }
-    }
-    pthread_mutex_unlock(&g_client_stored_data_mutex);
-    clib__unlock(&g_groups_global_rwlock_guard);
     return allowed;
 }

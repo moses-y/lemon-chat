@@ -16,7 +16,10 @@ BROWSER = 'client-source-code/client-development/browser'
 WASM = BROWSER + '/client-webassemblies'
 SERVER = 'server-source-code'
 MAIN_SERVER = SERVER + '/main-server'
-SCOPES = ('client-source-code', SERVER, 'buildresult', 'build', 'tests', '.audio-test-runtime')
+INTERMEDIATE = 'buildresult/intermediate'
+PUBLISHED_SERVERS = 'buildresult/server'
+WINDOWS_SERVER = INTERMEDIATE + '/server/windows-x86_64'
+SCOPES = ('client-source-code', SERVER, INTERMEDIATE, 'build', 'tests', '.audio-test-runtime')
 SKIP_DIRECTORIES = {'.git', '.idea', '.build-tools', 'build-tools', 'node_modules', '.venv', 'venv'}
 DEPENDENCY_DIRECTORIES = {
     'client-source-code/client-development/mobile/android/app/src/main/jniLibs',
@@ -34,24 +37,6 @@ COMPILED_PATTERNS = ('*.o', '*.obj', '*.a', '*.lib', '*.dll', '*.dll.a', '*.exe'
 RUNTIME_FILES = {'server_settings.json', 'desktop.json', 'stunnel.conf', 'bridge.json', 'local.properties'}
 RUNTIME_DIRECTORIES = {'uploads', 'downloads', 'music', 'playlists', 'recordings', 'keys', 'identities', 'logs'}
 RUNTIME_SUFFIXES = {'.lmn', '.pem', '.key', '.p12', '.pfx', '.sqlite', '.sqlite3', '.db', '.mp3', '.wav', '.opus'}
-WINDOWS_SERVER_LIBRARIES = (
-    'mbedtls-3.6.6', 'libdatachannel-0.24.2', 'libtom/libtommath', 'libtom/libtomcrypt',
-    'theldus-websocket', 'libviolet-0.5.4', 'libmaxminddb-1.12.2', 'libopus-1.6.1',
-)
-WINDOWS_SERVER_OUTPUTS = {'chat-server.exe', 'chat-server.pdb', 'libdatachannel.dll'}
-STUNNEL = MAIN_SERVER + '/third-party/stunnel'
-WINDOWS_PACKAGE_FILES = {
-    'libdatachannel-0.24.2/LibDataChannelConfig.cmake',
-    'libdatachannel-0.24.2/LibDataChannelConfigVersion.cmake',
-    'libtom/libtommath/libtommath-config.cmake',
-    'libtom/libtommath/libtommath-config-version.cmake',
-    'libtom/libtommath/libtommath.pc',
-    'libmaxminddb-1.12.2/maxminddb-config.cmake',
-    'libmaxminddb-1.12.2/cmake_uninstall.cmake',
-    'libmaxminddb-1.12.2/src/libmaxminddb.pc',
-    'libopus-1.6.1/OpusConfig.cmake', 'libopus-1.6.1/OpusConfigVersion.cmake',
-    'libopus-1.6.1/opus.pc',
-}
 
 
 def git(*arguments):
@@ -101,7 +86,7 @@ def build_directory(path):
         return True
     if owner == DESKTOP and name in {'out', 'dist', 'package', 'preview', 'Debug', 'Release', 'RelWithDebInfo', 'MinSizeRel'}:
         return True
-    return rel == 'buildresult'
+    return rel == INTERMEDIATE or rel.startswith(INTERMEDIATE + "/")
 
 
 def same_file(left, right):
@@ -161,7 +146,7 @@ def copied_asset(path):
                 'libfvad-PATENTS.txt': 'third-party/libfvad/PATENTS',
                 'miniaudio.txt': 'third-party/miniaudio-0.11.26/LICENSE',
                 'Opus.txt': 'third-party/libopus-1.5.2/COPYING',
-                'MbedTLS.txt': 'third-party/mbedtls-3.6.6/LICENSE',
+                'MbedTLS.txt': 'third-party/mbedtls-3.6.8/LICENSE',
                 'MinHook.txt': 'third-party/minhook/LICENSE.txt',
             }
             if path.name in originals:
@@ -203,17 +188,6 @@ def generated_file(path, in_build, in_cache):
         return stream.read(4) in (b'\x7fELF', b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe')
 
 
-def windows_server_path(path, include_stunnel):
-    rel = relative(path)
-    if rel.startswith('buildresult/'):
-        outputs = WINDOWS_SERVER_OUTPUTS | ({'stunnel.exe', 'tstunnel.exe'} if include_stunnel else set())
-        return path.parent == ROOT / 'buildresult' and path.name in outputs
-    # Shared dependency source directories can also contain Unix build output.
-    if path.suffix in {'.so', '.dylib'} or '.so.' in path.name:
-        return False
-    return True
-
-
 def plan(tracked, scope='all', include_stunnel=False):
     selected = []
     preserved = []
@@ -231,7 +205,7 @@ def plan(tracked, scope='all', include_stunnel=False):
         directories.append(folder)
         for path in sorted(folder.iterdir()):
             rel = relative(path)
-            if scope == 'server-windows' and not windows_server_path(path, include_stunnel):
+            if scope == 'server-windows' and not include_stunnel and rel == WINDOWS_SERVER + '/dependencies/stunnel':
                 continue
             if path.name in SKIP_DIRECTORIES or rel in DEPENDENCY_DIRECTORIES or rel == WASM + '/prebuilt-backup':
                 continue
@@ -254,32 +228,26 @@ def plan(tracked, scope='all', include_stunnel=False):
             # Published Wasm and browser assets remain build inputs and fallback resources.
             if rel.startswith(BROWSER + '/main/') or rel.startswith(DESKTOP + '/assets/') or rel.startswith(DESKTOP + '/fonts/'):
                 continue
-            windows_generated = scope == 'server-windows' and (
-                rel.startswith(STUNNEL + '/win-build/')
-                or rel.startswith(STUNNEL + '/stunnel-5.75/obj/MGW32/')
-                or rel.startswith(STUNNEL + '/stunnel-5.75/bin/MGW32/')
-                or rel in {MAIN_SERVER + '/third-party/' + name for name in WINDOWS_PACKAGE_FILES}
-                or (rel.startswith(MAIN_SERVER + '/third-party/') and path.suffix == '.d'))
-            if windows_generated or generated_file(path, in_build, in_cache):
+            if rel.startswith(INTERMEDIATE + '/') or generated_file(path, in_build, in_cache):
                 selected.append(path)
             elif in_build or in_cache:
                 preserved.append((rel, 'not a recognised artifact or modified live asset'))
 
     scopes = SCOPES
     if scope == 'server-windows':
-        scopes = (MAIN_SERVER + '/main', MAIN_SERVER + '/build/windows', MAIN_SERVER + '/build/linkage-files/windows', 'buildresult')
-        scopes += tuple(MAIN_SERVER + '/third-party/' + name for name in WINDOWS_SERVER_LIBRARIES)
-        if include_stunnel:
-            scopes += (STUNNEL + '/win-build', STUNNEL + '/stunnel-5.75/obj/MGW32',
-                       STUNNEL + '/stunnel-5.75/bin/MGW32')
+        scopes = (WINDOWS_SERVER,)
     for directory in scopes:
         path = ROOT / directory
         if path.exists():
+            check_path(path)
             visit(path)
     return selected, preserved, directories
 
 
 def check_path(path):
+    servers = ROOT / PUBLISHED_SERVERS
+    if path == servers or servers in path.parents:
+        raise RuntimeError('Refusing to clean a published server folder: ' + str(path))
     # Recheck the canonical parent immediately before unlinking. Directory links are never followed.
     parent = path.parent
     while parent != ROOT:

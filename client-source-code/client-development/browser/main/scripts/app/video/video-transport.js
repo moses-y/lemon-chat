@@ -8,13 +8,12 @@ var VIDEO_TRANSPORT_REQUEST_INTERVAL_MAX_MS = 60000;
 // bytes waiting in the browser's send buffer of the socket above which a packet is dropped instead of queued
 var VIDEO_TRANSPORT_SEND_BUFFER_LIMIT = 1024 * 1024;
 
-var g_video_transport =
-{
+var g_video_transport = {
     socket: null,
-    ready: false,              // the websocket is attached and acknowledged
-    pending_until: 0,          // no new session request before this time
-    request_attempts: 0,       // failed attachment count used to calculate the next retry delay
-    last_received: 0,          // last received frame time. keepalives count toward the silence deadline
+    ready: false, // the websocket is attached and acknowledged
+    pending_until: 0, // no new session request before this time
+    request_attempts: 0, // failed attachment count used to calculate the next retry delay
+    last_received: 0, // last received frame time. keepalives count toward the silence deadline
     timer: null
 };
 
@@ -318,14 +317,7 @@ function video_transport__session(message)
                     // viewing intent only after this attachment has been authenticated
                     if (g_video_stream.role === "viewer" && g_video_stream.is_watching === true)
                     {
-                        connection__send_message_object(
-                        {
-                            message:
-                            {
-                                type: "video_stream_watch",
-                                is_watching: true
-                            }
-                        });
+                        video__send_watch(true);
                         video__request_keyframe();
                     }
                     utils__custom_log("Video connected through WebSocket");

@@ -1,3 +1,5 @@
+// this file opens and saves edits to chat messages
+
 #include "ui/ui_chat.h"
 #include "ui/ui_headers.h"
 #include "ui/ui_layout.h"
@@ -5,6 +7,16 @@
 #include "widget_registry.h"
 #include "renderer.h"
 
+// static function declarations
+static void _ui_chat_internal__layout(gui_node_t *node, float x, float y, float width, float height, float scale);
+static void _ui_chat_internal__draw(gui_node_t *node, float scale);
+static const desktop_chat_t *_ui_chat_internal__message(uint64 sequence, uint64 connection);
+static void _ui_chat_internal__result(const char *text);
+static void _ui_chat_internal__open(gui_event_t *event);
+static void _ui_chat_internal__close(gui_event_t *event);
+static void _ui_chat_internal__save(gui_event_t *event);
+
+// file globals
 static desktop_session_t *g_chat_session;
 static const desktop_session_view_t *g_chat_view;
 static uint64 g_chat_sequence;
@@ -13,14 +25,62 @@ static widget_vtable_t g_chat_button_original;
 static widget_vtable_t g_chat_button;
 static boole g_chat_button_registered;
 
-// declarations
-static const desktop_chat_t *_ui_chat_internal__message(uint64 sequence, uint64 connection);
-static void _ui_chat_internal__open(gui_event_t *event);
-static void _ui_chat_internal__close(gui_event_t *event);
-static void _ui_chat_internal__save(gui_event_t *event);
-static void _ui_chat_internal__result(const char *text);
-static void _ui_chat_internal__draw(gui_node_t *node, float scale);
-static void _ui_chat_internal__layout(gui_node_t *node, float x, float y, float width, float height, float scale);
+/**
+ * @brief disables Save if its original message or connection is no longer available, preserving the draft
+ *
+ * @return void
+ */
+void desktop_ui_chat__update(void)
+{
+    gui_node_t *save = NULL_POINTER;
+    const desktop_chat_t *chat = NULL_POINTER;
+
+    save = scene__find_by_id("message-edit-save");
+    chat = _ui_chat_internal__message(g_chat_sequence, g_chat_connection);
+
+    // update the save button
+    if (save)
+    {
+        save->state = desktop_session__can_edit(g_chat_view, chat) ? GUI_NODE_STATE__DEFAULT : GUI_NODE_STATE__DISABLED;
+    }
+}
+
+/**
+ * @brief registers the message editor before scene loading
+ *
+ * @param desktop_session_t* session -> GUI owned command target
+ * @param const desktop_session_view_t* view -> lifetime stable GUI snapshot
+ *
+ * @return void
+ */
+void desktop_ui_chat__initialize(desktop_session_t *session, const desktop_session_view_t *view)
+{
+    const widget_vtable_t *original = NULL_POINTER;
+
+    original = widget_registry__get(GUI_NODE_TYPE__BUTTON);
+
+    // store the arguments
+    g_chat_session = session;
+    g_chat_view = view;
+    g_chat_sequence = 0;
+    g_chat_connection = 0;
+
+    // replace layout and drawing
+    if (!g_chat_button_registered && original)
+    {
+        g_chat_button_original = *original;
+        g_chat_button = *original;
+        g_chat_button.layout = _ui_chat_internal__layout;
+        g_chat_button.emit_draws = _ui_chat_internal__draw;
+        widget_registry__register(GUI_NODE_TYPE__BUTTON, &g_chat_button);
+        g_chat_button_registered = TRUE;
+    }
+
+    // register the handlers
+    scene__register_handler("on_edit_message", _ui_chat_internal__open);
+    scene__register_handler("on_save_message_edit", _ui_chat_internal__save);
+    scene__register_handler("on_cancel_message_edit", _ui_chat_internal__close);
+}
 
 /**
  * @brief resolves pencil visibility from the message's actual hover state before painting and hit testing
@@ -36,7 +96,9 @@ static void _ui_chat_internal__layout(gui_node_t *node, float x, float y, float 
  */
 static void _ui_chat_internal__layout(gui_node_t *node, float x, float y, float width, float height, float scale)
 {
-    gui_node_t *message = node->parent ? node->parent->parent : NULL;
+    gui_node_t *message = NULL_POINTER;
+
+    message = node->parent ? node->parent->parent : NULL_POINTER;
 
     // call the original layout
     if (g_chat_button_original.layout)
@@ -47,8 +109,7 @@ static void _ui_chat_internal__layout(gui_node_t *node, float x, float y, float 
     // set the button visibility
     if (clib__strcmp(node->klass, "chat-edit-button") == 0)
     {
-        // meek currently treats visibility:visible as an unspecified style value
-        // resolve this control explicitly while retaining its stable layout space
+        // set visibility explicitly so the control keeps its layout space
         node->resolved.visibility = message && (message->state == GUI_NODE_STATE__HOVER || message->state == GUI_NODE_STATE__PRESSED) ? GUI_VISIBILITY__VISIBLE : GUI_VISIBILITY__HIDDEN;
     }
 }
@@ -63,11 +124,17 @@ static void _ui_chat_internal__layout(gui_node_t *node, float x, float y, float 
  */
 static void _ui_chat_internal__draw(gui_node_t *node, float scale)
 {
-    gui_color_t ink = node->resolved.font_color;
-    gui_color_t hover = ink;
-    float icon_scale = clib__fminf(scale, clib__fminf(node->bounds.w, node->bounds.h) / 26);
-    float x = node->bounds.x + (node->bounds.w - 26 * icon_scale) * 0.5f;
-    float y = node->bounds.y + (node->bounds.h - 26 * icon_scale) * 0.5f;
+    gui_color_t ink = { 0 };
+    gui_color_t hover = { 0 };
+    float icon_scale = 0;
+    float x = 0;
+    float y = 0;
+
+    ink = node->resolved.font_color;
+    hover = ink;
+    icon_scale = clib__fminf(scale, clib__fminf(node->bounds.w, node->bounds.h) / 26);
+    x = node->bounds.x + (node->bounds.w - 26 * icon_scale) * 0.5f;
+    y = node->bounds.y + (node->bounds.h - 26 * icon_scale) * 0.5f;
 
     // call the original drawing
     if (clib__strcmp(node->klass, "chat-edit-button") != 0)
@@ -104,7 +171,7 @@ static void _ui_chat_internal__draw(gui_node_t *node, float scale)
  * @param uint64 sequence -> original message sequence
  * @param uint64 connection -> original connection lifetime
  *
- * @return const desktop_chat_t* -> borrowed snapshot entry, or NULL after eviction/reconnection
+ * @return const desktop_chat_t* -> borrowed snapshot entry, or NULL_POINTER after eviction/reconnection
  */
 static const desktop_chat_t *_ui_chat_internal__message(uint64 sequence, uint64 connection)
 {
@@ -113,7 +180,7 @@ static const desktop_chat_t *_ui_chat_internal__message(uint64 sequence, uint64 
     // check the connection
     if (!g_chat_view || g_chat_view->connection_serial != connection)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // find the message
@@ -124,7 +191,7 @@ static const desktop_chat_t *_ui_chat_internal__message(uint64 sequence, uint64 
             return &g_chat_view->chats[index];
         }
     }
-    return NULL;
+    return NULL_POINTER;
 }
 
 /**
@@ -136,7 +203,9 @@ static const desktop_chat_t *_ui_chat_internal__message(uint64 sequence, uint64 
  */
 static void _ui_chat_internal__result(const char *text)
 {
-    gui_node_t *node = scene__find_by_id("message-edit-result");
+    gui_node_t *node = NULL_POINTER;
+
+    node = scene__find_by_id("message-edit-result");
 
     // set the result text
     if (node)
@@ -154,10 +223,14 @@ static void _ui_chat_internal__result(const char *text)
  */
 static void _ui_chat_internal__open(gui_event_t *event)
 {
-    gui_node_t *panel = scene__find_by_id("message-edit-panel");
-    gui_node_t *input = scene__find_by_id("message-edit-text");
+    gui_node_t *panel = NULL_POINTER;
+    gui_node_t *input = NULL_POINTER;
     const desktop_chat_t *chat = NULL_POINTER;
-    uint64 sequence = event && event->sender ? (uint64)(nint)event->sender->user_data : 0;
+    uint64 sequence = 0;
+
+    panel = scene__find_by_id("message-edit-panel");
+    input = scene__find_by_id("message-edit-text");
+    sequence = event && event->sender ? (uint64)(nint)event->sender->user_data : 0;
 
     // check controls and click
     if (!g_chat_view || !panel || !input || !event || !event->sender || event->mouse.button != 0 || event->sender->resolved.visibility == GUI_VISIBILITY__HIDDEN)
@@ -195,9 +268,14 @@ static void _ui_chat_internal__open(gui_event_t *event)
  */
 static void _ui_chat_internal__close(gui_event_t *event)
 {
-    gui_node_t *panel = scene__find_by_id("message-edit-panel");
-    gui_node_t *input = scene__find_by_id("message-edit-text");
+    gui_node_t *panel = NULL_POINTER;
+    gui_node_t *input = NULL_POINTER;
+
     (void)event;
+
+    // find the controls
+    panel = scene__find_by_id("message-edit-panel");
+    input = scene__find_by_id("message-edit-text");
 
     // erase the draft text
     if (input)
@@ -229,68 +307,20 @@ static void _ui_chat_internal__close(gui_event_t *event)
  */
 static void _ui_chat_internal__save(gui_event_t *event)
 {
-    gui_node_t *input = scene__find_by_id("message-edit-text");
+    gui_node_t *input = NULL_POINTER;
+
     (void)event;
+
+    input = scene__find_by_id("message-edit-text");
 
     // queue the edit
     if (input && desktop_session__edit(g_chat_session, g_chat_sequence, g_chat_connection, input->text))
     {
-        _ui_chat_internal__close(NULL);
+        _ui_chat_internal__close(NULL_POINTER);
     }
     else
     {
         _ui_chat_internal__result("Edit not queued. Enter nonempty text and check the connection, recipient and encryption keys.");
+        DBG_DESKTOP_LOG("Message edit could not be queued.");
     }
-}
-
-/**
- * @brief disables Save if its original message or connection is no longer available, preserving the draft
- *
- * @return void
- */
-void desktop_ui_chat__update(void)
-{
-    gui_node_t *save = scene__find_by_id("message-edit-save");
-    const desktop_chat_t *chat = _ui_chat_internal__message(g_chat_sequence, g_chat_connection);
-
-    // update the save button
-    if (save)
-    {
-        save->state = desktop_session__can_edit(g_chat_view, chat) ? GUI_NODE_STATE__DEFAULT : GUI_NODE_STATE__DISABLED;
-    }
-}
-
-/**
- * @brief registers the message editor before scene loading
- *
- * @param desktop_session_t* session -> GUI owned command target
- * @param const desktop_session_view_t* view -> lifetime stable GUI snapshot
- *
- * @return void
- */
-void desktop_ui_chat__initialize(desktop_session_t *session, const desktop_session_view_t *view)
-{
-    const widget_vtable_t *original = widget_registry__get(GUI_NODE_TYPE__BUTTON);
-
-    // store the arguments
-    g_chat_session = session;
-    g_chat_view = view;
-    g_chat_sequence = 0;
-    g_chat_connection = 0;
-
-    // replace layout and drawing
-    if (!g_chat_button_registered && original)
-    {
-        g_chat_button_original = *original;
-        g_chat_button = *original;
-        g_chat_button.layout = _ui_chat_internal__layout;
-        g_chat_button.emit_draws = _ui_chat_internal__draw;
-        widget_registry__register(GUI_NODE_TYPE__BUTTON, &g_chat_button);
-        g_chat_button_registered = TRUE;
-    }
-
-    // register the handlers
-    scene__register_handler("on_edit_message", _ui_chat_internal__open);
-    scene__register_handler("on_save_message_edit", _ui_chat_internal__save);
-    scene__register_handler("on_cancel_message_edit", _ui_chat_internal__close);
 }

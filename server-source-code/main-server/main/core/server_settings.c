@@ -1,10 +1,11 @@
+// this file loads and saves server settings
+
 #include "identity_store.h"
 #include "../crypto/ciphers.h"
 #include "administration.h"
 #include "emojis.h"
 #include "../definitions.h"
 #include "../crypto/crypto_metadata.h"
-
 #include "../clib/clib.h"
 #include "../../third-party/dave-g-json/cJSON.h"
 #include "../base.h"
@@ -20,28 +21,91 @@
 #include "../memory_manager.h"
 #include "../audio_websocket.h"
 #include <string.h>
+#include <errno.h>
+#include <fcntl.h>
 #ifdef WIN32
 #include <windows.h>
 #include <io.h>
+#include <sys/stat.h>
 #else
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
 
-// declarations
-static boole _settings_internal__validate_channel_graph(cJSON *channels);
+// local defines
+#define LOCAL_DEFINE__MIB (1024ULL * 1024ULL)
+
+// local structs
+#ifdef WIN32
+typedef union settings_token_user_t
+{
+    TOKEN_USER user;
+    uint8 bytes[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+} settings_token_user_t;
+
+typedef union settings_acl_t
+{
+    ACL acl;
+    uint8 bytes[sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE];
+} settings_acl_t;
+#endif
+
+typedef struct saved_channel_graph_node_t
+{
+    int64 id;
+    int64 parent_id;
+    uint64 parent_index;
+    uint8 state;
+} saved_channel_graph_node_t;
+
+// static function declarations
 static void _settings_internal__build_and_push_client_config(int64 websocket_port, char plaintext_keys[][256], uint64 keys_count);
-static boole _settings_internal__serialize_identities(cJSON *json_root);
+#ifdef WIN32
+static int32 _settings_internal__create_private_file(char *tmp_path);
+#endif
+static boole _settings_internal__stage_file(char *path, char *contents, char *tmp_path, uint64 capacity);
+static boole _settings_internal__replace_file(char *path, char *tmp_path);
+#ifndef WIN32
+static boole _settings_internal__sync_directory(char *path);
+#endif
+static boole _settings_internal__serialize_identities(cJSON *json_root, boole require_admin);
+static int32 _settings_internal__compare_channel_ids(const void *left, const void *right);
+static boole _settings_internal__validate_channel_graph(cJSON *channels);
+
+// file globals
+static uint64 g_outgoing_queue_mib = 0;
+static pthread_mutex_t g_settings_publish_mutex = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic(uint64) g_settings_revision = 0;
+static _Thread_local boole g_settings_directory_sync_failed = FALSE;
+
+/**
+ * @brief checks where pictures may be sent
+ *
+ * @param cJSON* value -> picture scope from a settings file or an admin request
+ *
+ * @return boole -> TRUE for a supported scope
+ */
+boole settings__is_picture_scope_valid(cJSON *value)
+{
+    if (!cJSON_IsString(value) || value->valuestring == NULL_POINTER)
+    {
+        return FALSE;
+    }
+
+    return clib__is_string_equal(value->valuestring, "all") || clib__is_string_equal(value->valuestring, "channel") || clib__is_string_equal(value->valuestring, "private");
+}
 
 /**
  * @brief reads which attachment types clients may choose to block
  *
- * @param cJSON* message -> saved settings or an admin request, with optional boolean fields
+ * @param cJSON* message -> saved settings or an admin request
+ * @param server_settings_t* destination -> settings being prepared
+ *
+ * @attention runtime callers hold the clients write lock
  *
  * @return void
- * @attention runtime callers hold the clients write lock
  */
-void settings__read_attachment_receive_policy(cJSON *message)
+void settings__read_attachment_receive_policy(cJSON *message, server_settings_t *destination)
 {
     cJSON *field = NULL_POINTER;
 
@@ -49,34 +113,33 @@ void settings__read_attachment_receive_policy(cJSON *message)
     field = cJSON_GetObjectItemCaseSensitive(message, "is_blocking_direct_chat_pictures_active");
     if (cJSON_IsBool(field))
     {
-        g_server_settings.is_blocking_direct_chat_pictures_active = cJSON_IsTrue(field);
+        destination->is_blocking_direct_chat_pictures_active = cJSON_IsTrue(field);
     }
 
     // read direct file blocking
     field = cJSON_GetObjectItemCaseSensitive(message, "is_blocking_direct_chat_files_active");
     if (cJSON_IsBool(field))
     {
-        g_server_settings.is_blocking_direct_chat_files_active = cJSON_IsTrue(field);
+        destination->is_blocking_direct_chat_files_active = cJSON_IsTrue(field);
     }
 
     // read channel picture blocking
     field = cJSON_GetObjectItemCaseSensitive(message, "is_blocking_channel_chat_pictures_active");
     if (cJSON_IsBool(field))
     {
-        g_server_settings.is_blocking_channel_chat_pictures_active = cJSON_IsTrue(field);
+        destination->is_blocking_channel_chat_pictures_active = cJSON_IsTrue(field);
     }
 
     // read channel file blocking
     field = cJSON_GetObjectItemCaseSensitive(message, "is_blocking_channel_chat_files_active");
     if (cJSON_IsBool(field))
     {
-        g_server_settings.is_blocking_channel_chat_files_active = cJSON_IsTrue(field);
+        destination->is_blocking_channel_chat_files_active = cJSON_IsTrue(field);
     }
 }
 
 /**
- * @brief seeds channel slot 0 as the root channel every client starts in: named "root", audio on,
- *        no parent and no maintainer yet
+ * @brief initializes the root channel in slot zero
  *
  * @return void
  */
@@ -84,7 +147,9 @@ void settings__init_channel_list(void)
 {
     char channel_name[] = "root";
     char description[] = "this is default entry channel";
-    channel_t *root_channel = &g_channel_array[0];
+    channel_t *root_channel = NULL_POINTER;
+
+    root_channel = &g_channel_array[0];
 
     // set the channel fields
     root_channel->channel_id = 0;
@@ -105,18 +170,16 @@ void settings__init_channel_list(void)
 }
 
 /**
- * @brief restores saved channels, icons, groups, bans and identities
- * @note run after allocating state arrays and before accepting clients
+ * @brief restores channels and access rules from the startup document
  *
- * @return void
+ * @param cJSON* json_root -> consumed settings document or NULL_POINTER after first setup
+ *
+ * @attention run after allocating state arrays and before accepting clients
+ *
+ * @return boole -> TRUE when the saved state is ready
  */
-void settings__load_persisted_state(void)
+boole settings__load_persisted_state(cJSON *json_root)
 {
-    FILE *settings_file = NULL_POINTER;
-    int64 file_length = 0;
-    char *file_buffer = NULL_POINTER;
-    uint64 bytes_read = 0;
-    cJSON *json_root = NULL_POINTER;
     cJSON *json_channels = NULL_POINTER;
     cJSON *json_channel = NULL_POINTER;
     cJSON *json_icons = NULL_POINTER;
@@ -136,6 +199,7 @@ void settings__load_persisted_state(void)
     ban_entry_t *ban_in_loop = NULL_POINTER;
     client_stored_data_t *identity_in_loop = NULL_POINTER;
     int64 channel_id = 0;
+    int64 parent_channel_id = -1;
     int64 icon_id = 0;
     int64 group_id = 0;
     uint64 loaded_channels = 0;
@@ -149,66 +213,19 @@ void settings__load_persisted_state(void)
     uint64 membership_index = 0;
     boole duplicate_membership = FALSE;
 
-    // add the default emojis
-    emojis__load(NULL_POINTER);
-
-    // create default channel group
+    // initialize channel groups
     channel_groups__init();
-
-    // open the settings file
-    settings_file = fopen("server_settings.json", "rb");
-    if (settings_file == NULL_POINTER)
+    if (json_root == NULL_POINTER)
     {
-        DBG_SETTINGS log_info("%s", "persisted state: server_settings.json not found, nothing to restore");
-        return;
+        emojis__load(NULL_POINTER);
+        return TRUE;
     }
 
-    // read the file length
-    fseek(settings_file, 0, SEEK_END);
-    file_length = ftell(settings_file);
-    fseek(settings_file, 0, SEEK_SET);
-    DBG_SETTINGS log_info("%s %lld %s", "persisted state: reading", (int64)file_length, "bytes of server_settings.json");
-
-    // read the file content
-    if (file_length > 0 && (uint64)file_length <= SERVER_SETTINGS_MAX_FILE_BYTES)
+    // restore group definitions
+    if (!channel_groups__load_catalog(cJSON_GetObjectItemCaseSensitive(json_root, "channel_group_definitions")))
     {
-        file_buffer = (char *)malloc(file_length + 1);
-        if (file_buffer != NULL_POINTER)
-        {
-            bytes_read = fread(file_buffer, 1, file_length, settings_file);
-            file_buffer[bytes_read] = 0;
-        }
-    }
-    fclose(settings_file);
-
-    // check the file buffer
-    if (file_buffer == NULL_POINTER)
-    {
-        log_error("Cannot read server_settings.json (empty, unreadable, over 64 MiB, or allocation failed).");
-        exit(EXIT_FAILURE);
-    }
-
-    // parse the JSON text
-    json_root = bytes_read == (uint64)file_length ? cJSON_ParseWithOpts(file_buffer, NULL_POINTER, TRUE) : NULL_POINTER;
-
-    // clear the file buffer
-    clib__null_memory(file_buffer, (uint64)file_length + 1);
-    free(file_buffer);
-
-    // check the JSON root
-    if (!cJSON_IsObject(json_root))
-    {
-        log_error("server_settings.json must contain one complete JSON object; saved state was not restored.");
-        util__json_delete_secure(json_root);
-        exit(EXIT_FAILURE);
-    }
-
-    // check channels and groups
-    if (!_settings_internal__validate_channel_graph(cJSON_GetObjectItemCaseSensitive(json_root, "channels")) || !channel_groups__load_catalog(cJSON_GetObjectItemCaseSensitive(json_root, "channel_group_definitions")))
-    {
-        log_error("Invalid saved channel layout or channel-group permissions; fix server_settings.json before starting.");
-        util__json_delete_secure(json_root);
-        exit(EXIT_FAILURE);
+        fprintf(stderr, "Cannot restore saved channel group permissions.\n");
+        goto restore_failed;
     }
 
     // channels
@@ -231,8 +248,7 @@ void settings__load_persisted_state(void)
                 continue;
             }
 
-            // write into the exact saved slot, never a first-free slot, so channel_id stays stable and
-            // parent_channel_id references remain valid across the restart
+            // restore the original slot so parent channel IDs stay valid
             channel_in_loop = &g_channel_array[channel_id];
             channel_groups__clear(channel_in_loop);
             clib__null_memory(channel_in_loop, sizeof(channel_t));
@@ -250,13 +266,10 @@ void settings__load_persisted_state(void)
             channel__read_required_powers(json_channel, channel_in_loop);
 
             // read the parent channel
-            channel_in_loop->parent_channel_id = -1;
-
+            parent_channel_id = -1;
             json_field = cJSON_GetObjectItemCaseSensitive(json_channel, "parent_channel_id");
-            if (cJSON_IsNumber(json_field) == TRUE)
-            {
-                util__json_read_int64(json_field, -1, (int64)g_server_settings.max_channel_count - 1, &channel_in_loop->parent_channel_id);
-            }
+            util__json_read_int64(json_field, -1, (int64)g_server_settings.max_channel_count - 1, &parent_channel_id);
+            channel_in_loop->parent_channel_id = (uint64)parent_channel_id;
 
             // read the channel type
             json_field = cJSON_GetObjectItemCaseSensitive(json_channel, "type");
@@ -265,12 +278,8 @@ void settings__load_persisted_state(void)
                 channel_in_loop->type = json_field->valueint;
             }
 
-            // read the root flag
-            json_field = cJSON_GetObjectItemCaseSensitive(json_channel, "is_root_channel");
-            if (cJSON_IsBool(json_field))
-            {
-                channel_in_loop->is_root_channel = cJSON_IsTrue(json_field);
-            }
+            // identify the root channel
+            channel_in_loop->is_root_channel = (boole)(channel_in_loop->channel_id == ROOT_CHANNEL_ID);
 
             // read the password flag
             json_field = cJSON_GetObjectItemCaseSensitive(json_channel, "is_using_password");
@@ -286,7 +295,7 @@ void settings__load_persisted_state(void)
                 channel_in_loop->is_audio_enabled = cJSON_IsTrue(json_field);
             }
 
-            // a settings file written before video streaming existed has no such key: those channels stream
+            // allow streaming for channels saved before the video option existed
             channel_in_loop->is_video_stream_enabled = TRUE;
             json_field = cJSON_GetObjectItemCaseSensitive(json_channel, "is_video_stream_enabled");
             if (cJSON_IsBool(json_field))
@@ -302,7 +311,11 @@ void settings__load_persisted_state(void)
             }
 
             // read the channel groups
-            channel_groups__read(channel_in_loop, cJSON_GetObjectItemCaseSensitive(json_channel, "channel_groups"));
+            if (!channel_groups__read(channel_in_loop, cJSON_GetObjectItemCaseSensitive(json_channel, "channel_groups")))
+            {
+                fprintf(stderr, "Cannot restore group assignments for channel %lld.\n", channel_id);
+                goto restore_failed;
+            }
 
             // read the client limit
             json_field = cJSON_GetObjectItemCaseSensitive(json_channel, "max_client_count");
@@ -351,7 +364,7 @@ void settings__load_persisted_state(void)
         }
     }
 
-    // icons (id is the array index; the admin icon id 0 is seeded separately, so skip it)
+    // load icons after the default admin icon
     json_icons = cJSON_GetObjectItemCaseSensitive(json_root, "icons");
     if (cJSON_IsArray(json_icons) == TRUE)
     {
@@ -388,7 +401,7 @@ void settings__load_persisted_state(void)
         }
     }
 
-    // groups (id is the array index; the admin group id 0 is seeded separately, so skip it)
+    // load groups after the default admin group
     json_groups = cJSON_GetObjectItemCaseSensitive(json_root, "groups");
     if (cJSON_IsArray(json_groups) == TRUE)
     {
@@ -437,8 +450,7 @@ void settings__load_persisted_state(void)
                 group_in_loop->has_icon = cJSON_IsTrue(json_field);
             }
 
-            // settings written before has_icon existed had a mandatory icon, but icon id 0 is the seeded
-            // admin icon - defaulting those to TRUE hands every iconless group the admin shield
+            // avoid assigning the admin shield to older groups without icons
             else
             {
                 group_in_loop->has_icon = (boole)(group_in_loop->icon_id != 0);
@@ -455,9 +467,8 @@ void settings__load_persisted_state(void)
             json_field = cJSON_GetObjectItemCaseSensitive(json_group, "permissions");
             if (json_field != NULL_POINTER && permissions__read(json_field, &group_in_loop->permissions) == FALSE)
             {
-                log_error("Group %llu has invalid saved permissions; fix server_settings.json before starting.", (uint64)group_in_loop->id);
-                util__json_delete_secure(json_root);
-                exit(EXIT_FAILURE);
+                fprintf(stderr, "Cannot restore saved permissions for group %llu.\n", (uint64)group_in_loop->id);
+                goto restore_failed;
             }
 
             // set the missing powers
@@ -484,30 +495,26 @@ void settings__load_persisted_state(void)
         }
     }
 
-    // load the ban list (filled sequentially; ip is required, the rest is optional metadata)
+    // load bans with an address and optional metadata
     json_bans = cJSON_GetObjectItemCaseSensitive(json_root, "bans");
-    if (cJSON_IsArray(json_bans) == TRUE)
+    if (json_bans != NULL_POINTER && (!cJSON_IsArray(json_bans) || cJSON_GetArraySize(json_bans) > MAX_BANS))
+    {
+        fprintf(stderr, "Cannot restore the saved ban list.\n");
+        goto restore_failed;
+    }
+    if (json_bans != NULL_POINTER)
     {
         cJSON_ArrayForEach(json_ban, json_bans)
         {
-            // stop at ban limit
-            if (ban_slot >= MAX_BANS)
-            {
-                break;
-            }
-
-            // read the IP address
-            json_field = cJSON_GetObjectItemCaseSensitive(json_ban, "ip_address");
-            if (cJSON_IsString(json_field) == FALSE || json_field->valuestring == NULL_POINTER)
-            {
-                continue;
-            }
-
-            // create the ban entry
+            // restore the address
             ban_in_loop = &g_ban_array[ban_slot];
             clib__null_memory(ban_in_loop, sizeof(ban_entry_t));
-            ban_in_loop->is_existing = TRUE;
-            clib__string_copy(ban_in_loop->ip_address, sizeof(ban_in_loop->ip_address), json_field->valuestring);
+            json_field = cJSON_GetObjectItemCaseSensitive(json_ban, "ip_address");
+            if (!cJSON_IsString(json_field) || !clib__string_copy(ban_in_loop->ip_address, sizeof(ban_in_loop->ip_address), json_field->valuestring))
+            {
+                fprintf(stderr, "Cannot restore the address of ban %llu.\n", ban_slot + 1);
+                goto restore_failed;
+            }
 
             // copy the country code
             json_field = cJSON_GetObjectItemCaseSensitive(json_ban, "country_iso_code");
@@ -518,10 +525,12 @@ void settings__load_persisted_state(void)
 
             // copy the identity
             json_field = cJSON_GetObjectItemCaseSensitive(json_ban, "identity");
-            if (cJSON_IsString(json_field) && json_field->valuestring != NULL_POINTER)
+            if (json_field != NULL_POINTER && (!cJSON_IsString(json_field) || !clib__string_copy(ban_in_loop->identity, sizeof(ban_in_loop->identity), json_field->valuestring)))
             {
-                clib__string_copy(ban_in_loop->identity, sizeof(ban_in_loop->identity), json_field->valuestring);
+                fprintf(stderr, "Cannot restore the identity of ban %llu.\n", ban_slot + 1);
+                goto restore_failed;
             }
+            ban_in_loop->is_existing = TRUE;
 
             // copy the extra data
             json_field = cJSON_GetObjectItemCaseSensitive(json_ban, "extra_data");
@@ -543,9 +552,7 @@ void settings__load_persisted_state(void)
         }
     }
 
-    // load the identity store (public-key hash -> group ids). only consulted on auth when identities are
-    // enabled, but always loaded so the data survives a disable/re-enable cycle. entries with no groups are
-    // dropped so they don't occupy a slot
+    // load saved identities even when restoration at login is disabled
     json_identities = cJSON_GetObjectItemCaseSensitive(json_root, "identities");
     if (cJSON_IsArray(json_identities) == TRUE)
     {
@@ -590,8 +597,7 @@ void settings__load_persisted_state(void)
                 util__json_read_int64(json_field, 0, 9007199254740991LL, &identity_in_loop->last_seen_unix_seconds);
             }
 
-            // the raw rsa public key, so peers can encrypt to this identity while it is offline
-            // only meaningful while offline messages are enabled
+            // keep the public key for offline messages
             json_field = cJSON_GetObjectItemCaseSensitive(json_identity, "raw_public_key");
             if (cJSON_IsString(json_field) == TRUE && json_field->valuestring != NULL_POINTER)
             {
@@ -648,13 +654,13 @@ void settings__load_persisted_state(void)
             // skip empty identities
             if (identity_in_loop->group_id_count == 0 && identity_in_loop->base64_avatar[0] == 0 && identity_in_loop->raw_public_key[0] == 0)
             {
-                DBG_IDENTITIES log_info("%s %s %s", "load_identities: dropping stored identity [", &identity_in_loop->public_key[0], "] - it has no groups, no avatar and no offline messaging key \n");
+                DBG_IDENTITIES log_info("%s", "skipped an empty identity record");
                 clib__null_memory(identity_in_loop, sizeof(client_stored_data_t));
                 continue;
             }
 
             // log the loaded identity
-            DBG_IDENTITIES log_info("%s %llu %s %llu %s %s %s", "load_identities: loaded into store slot", identity_slot, "with", (uint64)identity_in_loop->group_id_count, "group(s), hash [", &identity_in_loop->public_key[0], "] \n");
+            DBG_IDENTITIES log_info("%s", "loaded an identity record");
 
             // count the loaded identity
             identity_slot++;
@@ -662,9 +668,7 @@ void settings__load_persisted_state(void)
         }
     }
 
-    // re-apply the admin group's saved icon link. the admin group was re-seeded with icon_id 0 before this
-    // load ran; its runtime-chosen icon (and has_icon flag) is restored here, now that the icons it may
-    // point at have been loaded above
+    // restore the saved admin icon after loading the available icons
     json_field = cJSON_GetObjectItemCaseSensitive(json_root, "admin_group_icon_id");
     if (cJSON_IsNumber(json_field))
     {
@@ -688,10 +692,18 @@ void settings__load_persisted_state(void)
     {
         printf("%s %s%llu%s%llu%s%llu%s%llu%s%llu%s\n", g_mark_ok, "restored from server_settings.json (", loaded_channels, " channels, ", loaded_icons, " icons, ", loaded_groups, " groups, ", loaded_bans, " bans, ", loaded_identities, " identities)");
     }
+    return TRUE;
+
+restore_failed:
+    util__json_delete_secure(json_root);
+    fprintf(stderr, "Startup stopped. The saved settings were left unchanged.\n");
+    return FALSE;
 }
 
 /**
  * @brief creates the admin group with a grey shield icon. Saved icon choices are loaded afterwards
+ *
+ * @return void
  */
 void settings__init_groups_and_icons(void)
 {
@@ -727,7 +739,7 @@ void settings__init_groups_and_icons(void)
 /**
  * @brief restores the automatic Guest group or creates it in a free slot before clients connect
  *
- * @return FALSE when every group slot is already occupied and no Guest group was saved
+ * @return boole -> FALSE when every group slot is already occupied and no Guest group was saved
  */
 boole settings__ensure_default_groups(void)
 {
@@ -816,176 +828,7 @@ boole settings__ensure_default_groups(void)
 }
 
 /**
- * @brief builds the client configuration script injected into the bundled web page
- *
- * @details Connection addresses and plaintext keys are included only when client config embedding is enabled. A configured theme is included, and client policy flags are always included so the page can apply the server settings
- *
- * @param int64 websocket_port -> the port clients should open the websocket on
- * @param char plaintext_keys the connect keys in cleartext, one per row
- * @param uint64 keys_count -> how many rows of plaintext_keys are filled
- *
- * @return void
- */
-static void _settings_internal__build_and_push_client_config(int64 websocket_port, char plaintext_keys[][256], uint64 keys_count)
-{
-    cJSON *entry = NULL_POINTER;
-    char *output = NULL_POINTER;
-    const char *input = NULL_POINTER;
-    boole status0 = FALSE;
-    boole status1 = FALSE;
-    boole status2 = FALSE;
-    cJSON *config_object = NULL_POINTER;
-    cJSON *keys_array = NULL_POINTER;
-    char *config_json = NULL_POINTER;
-    char *config_script = NULL_POINTER;
-    uint64 i = 0;
-
-    // build the complete replacement before publishing it to concurrent HTTP requests
-    config_object = cJSON_CreateObject();
-    if (config_object == NULL_POINTER)
-    {
-        goto done;
-    }
-
-    // include connection details only when the operator enabled embedding
-    if (g_server_settings.is_client_config_embedded == TRUE)
-    {
-        // add the websocket port
-        if (cJSON_AddNumberToObject(config_object, "port", (double)websocket_port) == NULL_POINTER)
-        {
-            goto done;
-        }
-
-        // browsers need the public WSS port even when a tunnel provides it
-        status0 = (boole)(g_server_settings.is_stunnel_enabled == TRUE || g_server_settings.is_external_wss_enabled == TRUE);
-        status1 = (boole)(g_server_settings.wss_port > 0);
-        status2 = (boole)(g_server_settings.wss_port <= 65535);
-        if (status0 == TRUE && status1 == TRUE && status2 == TRUE)
-        {
-            if (cJSON_AddNumberToObject(config_object, "wss_port", (double)g_server_settings.wss_port) == NULL_POINTER)
-            {
-                goto done;
-            }
-        }
-
-        // create the keys array
-        keys_array = cJSON_AddArrayToObject(config_object, "keys");
-        if (keys_array == NULL_POINTER)
-        {
-            goto done;
-        }
-
-        // add each connection key
-        for (i = 0; i < keys_count; i++)
-        {
-            entry = cJSON_CreateObject();
-            if (entry == NULL_POINTER || cJSON_AddStringToObject(entry, "type", ciphers__name(g_server_settings.keys[i].type)) == NULL_POINTER || cJSON_AddStringToObject(entry, "password", &plaintext_keys[i][0]) == NULL_POINTER)
-            {
-                goto done;
-            }
-            status0 = util__json_add_owned_array(keys_array, entry);
-            entry = NULL_POINTER;
-            if (status0 == FALSE)
-            {
-                goto done;
-            }
-        }
-    }
-
-    // add the default themes
-    if (g_server_settings.default_theme[0] != 0)
-    {
-        if (cJSON_AddStringToObject(config_object, "theme", &g_server_settings.default_theme[0]) == NULL_POINTER)
-        {
-            goto done;
-        }
-    }
-    if (g_server_settings.default_mobile_theme[0] != 0)
-    {
-        if (cJSON_AddStringToObject(config_object, "mobile_theme", &g_server_settings.default_mobile_theme[0]) == NULL_POINTER)
-        {
-            goto done;
-        }
-    }
-
-    // page policy is included even when connection passwords are not embedded
-    if (cJSON_AddBoolToObject(config_object, "persist_identity", g_server_settings.is_identity_localstorage_enabled == TRUE) == NULL_POINTER || cJSON_AddBoolToObject(config_object, "is_avatar_upload_allowed", g_server_settings.is_avatar_upload_allowed == TRUE) == NULL_POINTER)
-    {
-        goto done;
-    }
-
-    // the two start page buttons; tools/configure-client.py writes the same names
-    if (cJSON_AddBoolToObject(config_object, "is_connect_button_shown", g_server_settings.is_start_page_connect_button_enabled == TRUE) == NULL_POINTER || cJSON_AddBoolToObject(config_object, "is_import_identity_button_shown", g_server_settings.is_start_page_import_identity_button_enabled == TRUE) == NULL_POINTER)
-    {
-        goto done;
-    }
-
-    // add the avatar limit
-    if (g_server_settings.is_avatar_upload_allowed == TRUE)
-    {
-        if (cJSON_AddNumberToObject(config_object, "avatar_max_size", (double)g_server_settings.avatar_max_size_bytes) == NULL_POINTER)
-        {
-            goto done;
-        }
-    }
-
-    // convert JSON to text
-    config_json = cJSON_PrintUnformatted(config_object);
-    if (config_json == NULL_POINTER)
-    {
-        goto done;
-    }
-
-    // create the script buffer
-    config_script = calloc(strlen(config_json) * 6 + 64, 1);
-    if (config_script == NULL_POINTER)
-    {
-        goto done;
-    }
-
-    // build the script text
-    strcpy(config_script, "window.__SERVER_CONFIG__=");
-    output = config_script + strlen(config_script);
-    for (input = config_json; *input != 0; input++)
-    {
-        if (*input == '<')
-        {
-            clib__copy_memory("\\u003c", output, 6, 6);
-            output += 6;
-        }
-        else
-        {
-            *output++ = *input;
-        }
-    }
-    *output++ = ';';
-    *output = 0;
-
-done:
-    // one publication on success; clear old secrets if any construction step failed
-    http_server__set_client_config(config_script);
-
-    // free the text buffers
-    if (config_script != NULL_POINTER)
-    {
-        ciphers__clear(config_script, strlen(config_script));
-        free(config_script);
-    }
-    if (config_json != NULL_POINTER)
-    {
-        clib__null_memory(config_json, strlen(config_json));
-        cJSON_free(config_json);
-    }
-
-    // free the JSON objects
-    util__json_delete_secure(entry);
-    util__json_delete_secure(config_object);
-}
-
-/**
- * @brief reads the wireguard mode fields from a parsed server_settings.json: the switch, the
- *        router's public address and the forwarded udp range. called by settings__load and by the
- *        first time setup after the tunnel setup wrote the file
+ * @brief reads WireGuard settings from the configuration
  *
  * @param cJSON* json_root -> the parsed settings file
  *
@@ -1025,9 +868,9 @@ void settings__read_wireguard_fields(cJSON *json_root)
     }
 
     // log the wireguard fields
-    DBG_SETTINGS log_info("%s %s %s %s %s %lld %s %lld", "wireguard fields: mode", g_server_settings.is_wireguard_mode_active == TRUE ? "on" : "off", ", public address", g_server_settings.webrtc_public_address, ", port range", (int64)g_server_settings.webrtc_port_range_begin, "to", (int64)g_server_settings.webrtc_port_range_end);
+    DBG_SETTINGS log_info("%s", "checked WireGuard settings");
 
-    // an unusable address or range switches the mode off rather than starting with a broken voice path
+    // disable the mode when the address or port range is invalid
     if (g_server_settings.is_wireguard_mode_active == TRUE)
     {
         if (g_server_settings.webrtc_public_address[0] == 0 || !(g_server_settings.webrtc_port_range_begin >= 1024) || !(g_server_settings.webrtc_port_range_begin <= 65535) || !(g_server_settings.webrtc_port_range_end >= g_server_settings.webrtc_port_range_begin) || !(g_server_settings.webrtc_port_range_end <= 65535))
@@ -1040,11 +883,12 @@ void settings__read_wireguard_fields(cJSON *json_root)
 
 /**
  * @brief loads defaults and saved settings, or runs setup when no file exists
- * @attention an unreadable or malformed existing file stops startup
  *
- * @return void
+ * @attention pass the returned document to settings__load_persisted_state or release it with util__json_delete_secure
+ *
+ * @return cJSON* -> owned settings document or NULL_POINTER after first setup
  */
-void settings__load(void)
+cJSON *settings__load(void)
 {
     cJSON *password = NULL_POINTER;
     cJSON *type = NULL_POINTER;
@@ -1103,6 +947,7 @@ void settings__load(void)
     // set the session defaults
     g_server_settings.is_idle_mode_allowed = TRUE;
     g_server_settings.is_fast_reconnect_allowed = FALSE;
+    g_server_settings.is_admin_password_login_enabled = TRUE;
     g_server_settings.is_identity_takeover_allowed = FALSE;
     g_server_settings.is_websocket_ping_active = FALSE;
     g_server_settings.is_connection_check_enforced = TRUE;
@@ -1139,6 +984,7 @@ void settings__load(void)
     g_server_settings.file_upload_max_size_bytes = FILE_UPLOAD_DEFAULT_SIZE_BYTES;
     g_server_settings.chat_picture_max_size_bytes = PICTURE_DEFAULT_SIZE_BYTES;
     g_server_settings.is_chat_picture_allowed = TRUE;
+    clib__string_copy(g_server_settings.chat_picture_scope, sizeof(g_server_settings.chat_picture_scope), "all");
 
     // set country, RSA defaults
     g_server_settings.is_country_blocking_active = FALSE;
@@ -1158,18 +1004,18 @@ void settings__load(void)
     g_server_settings.admin_log_max_size_bytes = ADMIN_LOG_DEFAULT_SIZE_BYTES;
     g_server_settings.admin_log_retention_days = ADMIN_LOG_DEFAULT_RETENTION_DAYS;
 
-    // set the max client/channel counts here too; the JSON path below returns early, so without this the arrays would allocate at size 0
+    // set array capacities before the settings path can return early
     g_server_settings.dh_exchange_count = 2;
     g_server_settings.session_encryption_layer_count = 2;
     g_server_settings.http_port = 80;
     g_server_settings.session_cipher = CRYPTO_KEY_AES_256_CTR;
     g_server_settings.is_random_cipher_layer_enabled = FALSE;
+    g_outgoing_queue_mib = 0;
     g_server_settings.max_client_count = DEFAULT_SERVER_SLOTS;
     g_server_settings.max_channel_count = DEFAULT_CHANNEL_COUNT;
     g_server_settings.channel_count_limit = DEFAULT_CHANNEL_COUNT;
 
-    // wireguard mode is off unless the setup wizard or selfhosting-tools/wireguard/ scripts switch it on; the range is the
-    // default the scripts forward
+    // keep WireGuard off by default and use the forwarded port range
     g_server_settings.is_wireguard_mode_active = FALSE;
     clib__null_memory(g_server_settings.webrtc_public_address, sizeof(g_server_settings.webrtc_public_address));
     g_server_settings.webrtc_port_range_begin = 20000;
@@ -1178,10 +1024,15 @@ void settings__load(void)
     // set default client name
     clib__string_copy(g_server_settings.default_client_name, sizeof(g_server_settings.default_client_name), default_client_name);
 
-    // optional non-interactive setup: if server_settings.json exists, load it and skip the prompts below; any omitted field keeps the default set above
+    // load existing settings and keep defaults for missing fields
     {
         // open the settings file
         settings_file = fopen("server_settings.json", "rb");
+        if (settings_file == NULL_POINTER && errno != ENOENT)
+        {
+            fprintf(stderr, "Cannot open server_settings.json. Check the file permissions before starting.\n");
+            exit(EXIT_FAILURE);
+        }
         if (settings_file != NULL_POINTER)
         {
             // read the file length
@@ -1219,10 +1070,17 @@ void settings__load(void)
                     if (cJSON_IsNumber(json_field) == FALSE || !(json_field->valuedouble >= 1 && json_field->valuedouble <= MAX_SERVER_SLOTS) || json_field->valuedouble != (double)(uint64)json_field->valuedouble)
                     {
                         fprintf(stderr, "server_slots must be an integer from 1 to %d; fix server_settings.json before starting.\n", MAX_SERVER_SLOTS);
-                        util__json_delete_secure(json_root);
-                        exit(EXIT_FAILURE);
+                        goto invalid_settings;
                     }
                     g_server_settings.max_client_count = (uint64)json_field->valuedouble;
+                }
+
+                // read startup queue budget
+                json_field = cJSON_GetObjectItemCaseSensitive(json_root, "outgoing_queue_mib");
+                if (json_field != NULL_POINTER && !util__json_read_uint64(json_field, SIZE_MAX / LOCAL_DEFINE__MIB, &g_outgoing_queue_mib))
+                {
+                    fprintf(stderr, "outgoing_queue_mib must be a whole number from 0 to %llu MiB. Use 0 for automatic sizing.\n", SIZE_MAX / LOCAL_DEFINE__MIB);
+                    goto invalid_settings;
                 }
 
                 // read the channel limit
@@ -1232,8 +1090,7 @@ void settings__load(void)
                     if (util__json_read_uint64(json_field, MAX_CHANNEL_COUNT, &g_server_settings.channel_count_limit) == FALSE || g_server_settings.channel_count_limit < 1)
                     {
                         fprintf(stderr, "max_channel_count must be an integer from 1 to %d; fix server_settings.json before starting.\n", MAX_CHANNEL_COUNT);
-                        util__json_delete_secure(json_root);
-                        exit(EXIT_FAILURE);
+                        goto invalid_settings;
                     }
                 }
 
@@ -1242,8 +1099,7 @@ void settings__load(void)
                 if (!_settings_internal__validate_channel_graph(cJSON_GetObjectItemCaseSensitive(json_root, "channels")))
                 {
                     fprintf(stderr, "Saved channels do not fit max_channel_count or contain an invalid layout; delete or move those channels before lowering the count.\n");
-                    util__json_delete_secure(json_root);
-                    exit(EXIT_FAILURE);
+                    goto invalid_settings;
                 }
 
                 // read the websocket port
@@ -1281,7 +1137,7 @@ void settings__load(void)
                 if (json_field != NULL_POINTER && (util__json_read_uint64(json_field, LEMON_MAX_DH_EXCHANGES, &g_server_settings.dh_exchange_count) == FALSE || g_server_settings.dh_exchange_count < 1))
                 {
                     fprintf(stderr, "dh_exchange_count must be an integer from 1 to %d.\n", LEMON_MAX_DH_EXCHANGES);
-                    exit(EXIT_FAILURE);
+                    goto invalid_settings;
                 }
 
                 // read encryption layer count
@@ -1289,7 +1145,7 @@ void settings__load(void)
                 if (json_field != NULL_POINTER && (util__json_read_uint64(json_field, LEMON_MAX_SESSION_LAYERS, &g_server_settings.session_encryption_layer_count) == FALSE || g_server_settings.session_encryption_layer_count < 1))
                 {
                     fprintf(stderr, "session_encryption_layer_count must be an integer from 1 to %d.\n", LEMON_MAX_SESSION_LAYERS);
-                    exit(EXIT_FAILURE);
+                    goto invalid_settings;
                 }
 
                 // read the session cipher
@@ -1299,7 +1155,7 @@ void settings__load(void)
                     if (!cJSON_IsString(json_field) || ciphers__type(json_field->valuestring) == 0)
                     {
                         fprintf(stderr, "Unsupported session_cipher in server_settings.json.\n");
-                        exit(EXIT_FAILURE);
+                        goto invalid_settings;
                     }
                     g_server_settings.session_cipher = ciphers__type(json_field->valuestring);
                 }
@@ -1311,7 +1167,7 @@ void settings__load(void)
                     if (!cJSON_IsBool(json_field))
                     {
                         fprintf(stderr, "is_random_cipher_layer_enabled must be boolean.\n");
-                        exit(EXIT_FAILURE);
+                        goto invalid_settings;
                     }
                     g_server_settings.is_random_cipher_layer_enabled = cJSON_IsTrue(json_field);
                 }
@@ -1321,7 +1177,7 @@ void settings__load(void)
                 if (json_field != NULL_POINTER && (!cJSON_IsArray(json_field) || cJSON_GetArraySize(json_field) > 100))
                 {
                     fprintf(stderr, "keys must be an array of at most 100 connection passwords.\n");
-                    exit(EXIT_FAILURE);
+                    goto invalid_settings;
                 }
 
                 // read the connection keys
@@ -1332,18 +1188,18 @@ void settings__load(void)
                     type = cJSON_GetObjectItemCaseSensitive(json_key, "type");
                     cipher = cJSON_IsString(json_key) ? LEMON_AES256 : ciphers__type(cJSON_GetStringValue(type));
 
-                    // check the key entry
-                    if (!cJSON_IsString(password) || cipher == 0 || strlen(password->valuestring) >= sizeof(plaintext_keys[0]))
+                    // validate the configured key
+                    if (!cJSON_IsString(password) || cipher == 0 || clib__string_length(password->valuestring, sizeof(plaintext_keys[0])) <= 0)
                     {
-                        fprintf(stderr, "Each connection key must be a password string or a supported {type, password} object (password shorter than 256 bytes).\n");
-                        exit(EXIT_FAILURE);
+                        fprintf(stderr, "Connection password %lld needs a supported cipher and a password of 1 to 255 bytes.\n", key_index + 1);
+                        goto invalid_settings;
                     }
 
                     // create key from password
                     if (crypto_metadata__key_from_password(&g_server_settings.keys[key_index], cipher, password->valuestring) == 0)
                     {
                         fprintf(stderr, "Failed to derive a configured encryption key.\n");
-                        exit(EXIT_FAILURE);
+                        goto invalid_settings;
                     }
 
                     // store the plaintext password
@@ -1361,8 +1217,7 @@ void settings__load(void)
                     g_server_settings.is_voice_chat_active = cJSON_IsTrue(json_field);
                 }
 
-                // older Android server apps saved one mode string. honor it when the explicit
-                // policy fields below are absent; those fields remain authoritative when present
+                // use the older Android mode only when explicit policy fields are absent
                 json_field = cJSON_GetObjectItemCaseSensitive(json_root, "audio_transport");
                 if (cJSON_IsString(json_field) && json_field->valuestring != NULL_POINTER)
                 {
@@ -1452,6 +1307,13 @@ void settings__load(void)
                     g_server_settings.is_identity_takeover_allowed = cJSON_IsTrue(json_field);
                 }
 
+                // allow admin password login
+                json_field = cJSON_GetObjectItemCaseSensitive(json_root, "is_admin_password_login_enabled");
+                if (cJSON_IsBool(json_field))
+                {
+                    g_server_settings.is_admin_password_login_enabled = cJSON_IsTrue(json_field);
+                }
+
                 // read websocket ping switch
                 json_field = cJSON_GetObjectItemCaseSensitive(json_root, "is_websocket_ping_active");
                 if (cJSON_IsBool(json_field))
@@ -1503,7 +1365,7 @@ void settings__load(void)
                 }
 
                 // read attachment blocking
-                settings__read_attachment_receive_policy(json_root);
+                settings__read_attachment_receive_policy(json_root, &g_server_settings);
 
                 // read the login limit
                 json_field = cJSON_GetObjectItemCaseSensitive(json_root, "max_concurrent_logins");
@@ -1631,7 +1493,7 @@ void settings__load(void)
                     g_server_settings.is_tailscale_funnel_enabled = cJSON_IsTrue(json_field);
                 }
 
-                // optional bundled-stunnel front-end (wss)
+                // configure the optional secure websocket proxy
                 json_field = cJSON_GetObjectItemCaseSensitive(json_root, "is_stunnel_enabled");
                 if (cJSON_IsBool(json_field))
                 {
@@ -1872,6 +1734,11 @@ void settings__load(void)
                 {
                     g_server_settings.is_chat_picture_allowed = cJSON_IsTrue(json_field);
                 }
+                json_field = cJSON_GetObjectItemCaseSensitive(json_root, "chat_picture_scope");
+                if (settings__is_picture_scope_valid(json_field))
+                {
+                    clib__string_copy(g_server_settings.chat_picture_scope, sizeof(g_server_settings.chat_picture_scope), json_field->valuestring);
+                }
 
                 // read country blocking switch
                 json_field = cJSON_GetObjectItemCaseSensitive(json_root, "is_country_blocking_active");
@@ -1978,24 +1845,27 @@ void settings__load(void)
                 clib__copy_memory(plaintext_keys, g_server_settings.plaintext_keys, sizeof(plaintext_keys), sizeof(g_server_settings.plaintext_keys));
                 settings__refresh_client_config();
 
-                // free the JSON
-                util__json_delete_secure(json_root);
+                ws_set_chat_queue_budget(g_outgoing_queue_mib * LOCAL_DEFINE__MIB);
 
-                // clear the local keys
+                // transfer startup document
                 clib__null_memory(plaintext_keys, sizeof(plaintext_keys));
-                return;
+                return json_root;
             }
 
             // report the load failure
-            log_error("Cannot load server_settings.json: require a complete JSON object no larger than 64 MiB. Existing settings were left unchanged.");
+            fprintf(stderr, "Cannot load server_settings.json. Expected a complete JSON object up to 64 MiB.\n");
+invalid_settings:
             util__json_delete_secure(json_root);
             clib__null_memory(plaintext_keys, sizeof(plaintext_keys));
             exit(EXIT_FAILURE);
         }
     }
 
+    DBG_SETTINGS log_info("%s", "starting first time setup");
+
     // run first time setup
     first_time_setup__run(plaintext_keys);
+    ws_set_chat_queue_budget(0);
 
     // update the client config
     clib__copy_memory(plaintext_keys, g_server_settings.plaintext_keys, sizeof(plaintext_keys), sizeof(g_server_settings.plaintext_keys));
@@ -2003,325 +1873,59 @@ void settings__load(void)
 
     // clear the local keys
     clib__null_memory(plaintext_keys, sizeof(plaintext_keys));
+    return NULL_POINTER;
 }
 
 /**
- * @brief writes a bounded settings document through a temporary file, flushes it, then atomically
- *        replaces the target. The previous version stays intact until replacement succeeds. POSIX
- *        temporary files are created exclusively with owner-only permissions
+ * @brief saves a complete settings document during setup
  *
- * @param char* path -> the destination file path
- * @param char* contents -> the NUL-terminated text to write
+ * @param char* path -> destination file
+ * @param char* contents -> settings text
  *
- * @return boole -> TRUE only if the file was fully written and atomically put in place
+ * @return boole -> TRUE after publication
  */
 boole settings__write_file_atomically(char *path, char *contents)
 {
+    char temporary[1024] = { 0 };
+    boole saved = FALSE;
+
+    g_settings_directory_sync_failed = FALSE;
+    if (!_settings_internal__stage_file(path, contents, temporary, sizeof(temporary)))
+    {
+        return FALSE;
+    }
+    pthread_mutex_lock(&g_settings_publish_mutex);
+    saved = _settings_internal__replace_file(path, temporary);
+    pthread_mutex_unlock(&g_settings_publish_mutex);
+    if (!saved)
+    {
+        remove(temporary);
+        return FALSE;
+    }
+
+    // persist the new name
 #ifndef WIN32
-    int descriptor = 0; // native file descriptor used by fdopen, fchmod and close
+    g_settings_directory_sync_failed = !_settings_internal__sync_directory(path);
 #endif
-
-#ifdef WIN32
-    uint64 replace_error = 0;
-    uint64 attempt = 0;
-#endif
-
-    /* A leaf mutex: callers may hold state locks, but no state lock is acquired
-     * here. It also protects the Windows fixed temporary-file path. */
-    static pthread_mutex_t write_mutex = PTHREAD_MUTEX_INITIALIZER;
-    char tmp_path[1024] = { 0 };
-    FILE *file = NULL_POINTER;
-    int64 contents_length = 0;
-    boole succeeded = FALSE;
-    boole io_failed = FALSE;
-    int64 path_length = 0;
-
-    // check arguments
-    if (path == NULL_POINTER || contents == NULL_POINTER)
-    {
-        return FALSE;
-    }
-
-    // check the content length
-    contents_length = clib__string_length(contents, SERVER_SETTINGS_MAX_FILE_BYTES + 1);
-    if (contents_length < 0)
-    {
-        // never replace a readable file with one that every settings reader rejects
-        return FALSE;
-    }
-#ifdef WIN32
-    path_length = clib__string_format(tmp_path, sizeof(tmp_path), "%s.tmp", path);
-#else
-    path_length = clib__string_format(tmp_path, sizeof(tmp_path), "%s.tmp.XXXXXX", path);
-#endif
-
-    // check the temporary path
-    if (path_length < 0 || (uint64)path_length >= sizeof(tmp_path))
-    {
-        return FALSE;
-    }
-
-    // lock the write mutex
-    pthread_mutex_lock(&write_mutex);
-#ifdef WIN32
-    // open the temporary file
-    file = fopen(tmp_path, "wb");
-#else
-    // create the temporary file
-    descriptor = mkstemp(tmp_path);
-    if (descriptor < 0)
-    {
-        goto atomic_write_end;
-    }
-
-    // limit access to owner
-    if (fchmod(descriptor, S_IRUSR | S_IWUSR) == 0)
-    {
-        file = fdopen(descriptor, "wb");
-    }
-
-    // delete file on failure
-    if (file == NULL_POINTER)
-    {
-        close(descriptor);
-        remove(tmp_path);
-        goto atomic_write_end;
-    }
-#endif
-
-    // check the opened file
-    if (file == NULL_POINTER)
-    {
-        goto atomic_write_end;
-    }
-
-    // write the temporary file
-    io_failed = (boole)(fwrite(contents, 1, (uint64)contents_length, file) != (uint64)contents_length);
-    if (fflush(file) != 0)
-    {
-        io_failed = TRUE;
-    }
-#ifdef WIN32
-    if (_commit(_fileno(file)) != 0)
-    {
-        io_failed = TRUE;
-    }
-#else
-    if (fsync(fileno(file)) != 0)
-    {
-        io_failed = TRUE;
-    }
-#endif
-    if (fclose(file) != 0)
-    {
-        io_failed = TRUE;
-    }
-
-    // replace the target file
-    if (io_failed == FALSE)
-    {
-#ifdef WIN32
-        replace_error = 0;
-
-        // Windows scanners/editors may briefly hold a handle without delete
-        // sharing. retry only those errors, with a bounded wait; never remove
-        // the original file to make replacement succeed
-        for (attempt = 0; attempt < 10; attempt++)
-        {
-            // try the replacement
-            succeeded = (boole)(MoveFileExA(tmp_path, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0);
-            if (succeeded == TRUE)
-            {
-                break;
-            }
-
-            // stop on other errors
-            replace_error = GetLastError();
-            if (replace_error != ERROR_ACCESS_DENIED && replace_error != ERROR_SHARING_VIOLATION && replace_error != ERROR_LOCK_VIOLATION)
-            {
-                break;
-            }
-
-            // wait before next attempt
-            if (attempt < 9)
-            {
-                Sleep(20);
-            }
-        }
-
-        // report the failure
-        if (succeeded == FALSE)
-        {
-            log_error("Atomic replacement of %s failed (Windows error %llu)", path, replace_error);
-        }
-#else
-        succeeded = (boole)(rename(tmp_path, path) == 0);
-#endif
-    }
-
-    // remove the temporary file
-    if (succeeded == FALSE)
-    {
-        remove(tmp_path);
-    }
-
-atomic_write_end:
-    // unlock the write mutex
-    pthread_mutex_unlock(&write_mutex);
-    return succeeded;
-}
-
-/**
- * @brief writes stored identities while holding the identity store mutex
- *
- * @param cJSON* json_root -> settings document to update
- *
- * @return boole -> TRUE if serialized or identity storage is disabled, otherwise FALSE on allocation failure
- */
-static boole _settings_internal__serialize_identities(cJSON *json_root)
-{
-    cJSON *json_identities = NULL_POINTER;
-    cJSON *json_identity = NULL_POINTER;
-    cJSON *json_identity_group_ids = NULL_POINTER;
-    uint64 i = 0;
-    uint64 t = 0;
-
-    // identity storage is off
-    if (g_server_settings.is_identity_storage_enabled == FALSE)
-    {
-        DBG_IDENTITIES log_info("%s", "serialize_identities: identities disabled -> leaving the existing \"identities\" json key untouched \n");
-        return TRUE;
-    }
-
-    // lock the identity store
-    pthread_mutex_lock(&g_client_stored_data_mutex);
-
-    // create the identities array
-    util__json_delete_item_secure(json_root, "identities");
-    json_identities = cJSON_CreateArray();
-    if (!util__json_add_owned_object(json_root, "identities", json_identities))
-    {
-        goto json_failure;
-    }
-
-    // write each identity
-    for (i = 0; i < MAX_CLIENT_STORED_DATA; i++)
-    {
-        // keep a slot that has groups, an avatar or an offline messaging key (any of them makes the identity worth storing)
-        if (g_client_stored_data[i].public_key[0] == 0 || (g_client_stored_data[i].group_id_count == 0 && g_client_stored_data[i].base64_avatar[0] == 0 && g_client_stored_data[i].raw_public_key[0] == 0))
-        {
-            continue;
-        }
-
-        // log the identity slot
-        DBG_IDENTITIES log_info("%s %llu %s %llu %s %s %s", "serialize_identities: writing store slot", i, "with", (uint64)g_client_stored_data[i].group_id_count, "group(s), hash [", &g_client_stored_data[i].public_key[0], "] \n");
-
-        // create the identity object
-        json_identity = cJSON_CreateObject();
-        if (!util__json_add_owned_array(json_identities, json_identity))
-        {
-            goto json_failure;
-        }
-
-        // add hash and username
-        if (!cJSON_AddStringToObject(json_identity, "public_key_hash", &g_client_stored_data[i].public_key[0]))
-        {
-            goto json_failure;
-        }
-        if (!cJSON_AddStringToObject(json_identity, "username", &g_client_stored_data[i].username[0]))
-        {
-            goto json_failure;
-        }
-
-        // add the avatar
-        if (g_client_stored_data[i].base64_avatar[0] != 0)
-        {
-            if (!cJSON_AddStringToObject(json_identity, "base64_avatar", &g_client_stored_data[i].base64_avatar[0]))
-            {
-                goto json_failure;
-            }
-        }
-
-        // only ever written while the admin keeps last-seen enabled: switching the setting off stops
-        // recording AND stops the recorded values from being carried into the next save
-        if (g_server_settings.is_last_seen_enabled == TRUE && g_client_stored_data[i].last_seen_unix_seconds != 0)
-        {
-            if (!cJSON_AddNumberToObject(json_identity, "last_seen", (double)g_client_stored_data[i].last_seen_unix_seconds))
-            {
-                goto json_failure;
-            }
-        }
-
-        // same rule for the raw public key: written only while offline messages are enabled, so
-        // turning the feature off also stops carrying the keys into the next save
-        if (g_server_settings.is_offline_messaging_allowed == TRUE && g_client_stored_data[i].raw_public_key[0] != 0)
-        {
-            if (!cJSON_AddStringToObject(json_identity, "raw_public_key", &g_client_stored_data[i].raw_public_key[0]))
-            {
-                goto json_failure;
-            }
-        }
-
-        // add the group ids
-        json_identity_group_ids = cJSON_CreateArray();
-        if (!util__json_add_owned_object(json_identity, "group_ids", json_identity_group_ids))
-        {
-            goto json_failure;
-        }
-        for (t = 0; t < g_client_stored_data[i].group_id_count; t++)
-        {
-            if (!util__json_add_owned_array(json_identity_group_ids, cJSON_CreateNumber((double)g_client_stored_data[i].group_ids[t])))
-            {
-                goto json_failure;
-            }
-        }
-    }
-
-    // unlock the identity store
-    pthread_mutex_unlock(&g_client_stored_data_mutex);
     return TRUE;
-
-json_failure:
-    // unlock after a failure
-    pthread_mutex_unlock(&g_client_stored_data_mutex);
-    return FALSE;
 }
 
 /**
- * @brief saves server settings to a file
+ * @brief loads the previous document before copying live state
  *
- * @note caller holds the channels, icons, groups and bans locks for reading
+ * @param settings_save_t* save -> empty save owned by the caller
  *
- * @return boole -> TRUE if the file was written
+ * @return boole -> TRUE when the existing file was read
  */
-boole settings__save_server_settings_to_file(void)
+boole settings__begin_save(settings_save_t *save)
 {
-    cJSON *connection_passwords = NULL_POINTER;
-    uint64 key_index = 0;
-    cJSON *entry = NULL_POINTER;
     cJSON *json_root = NULL_POINTER;
-    cJSON *json_channels = NULL_POINTER;
-    cJSON *json_channel = NULL_POINTER;
-    cJSON *json_icons = NULL_POINTER;
-    cJSON *json_icon = NULL_POINTER;
-    cJSON *json_emojis = NULL_POINTER;
-    cJSON *json_groups = NULL_POINTER;
-    cJSON *json_group = NULL_POINTER;
-    cJSON *json_bans = NULL_POINTER;
-    cJSON *json_ban = NULL_POINTER;
-    cJSON *json_blocked_countries = NULL_POINTER;
-    char *json_text = NULL_POINTER;
     FILE *settings_file = NULL_POINTER;
     int64 file_length = 0;
     char *file_buffer = NULL_POINTER;
     uint64 bytes_read = 0;
-    channel_t *channel_in_loop = NULL_POINTER;
-    icon_t *icon_in_loop = NULL_POINTER;
-    group_t *group_in_loop = NULL_POINTER;
-    ban_entry_t *ban_in_loop = NULL_POINTER;
-    uint64 i = 0;
-    boole write_succeeded = FALSE;
 
+    save->revision = atomic_load(&g_settings_revision);
     // read the existing file first to preserve settings that this editor does not change
     settings_file = fopen("server_settings.json", "rb");
     if (settings_file == NULL_POINTER)
@@ -2368,23 +1972,63 @@ boole settings__save_server_settings_to_file(void)
         return FALSE;
     }
 
-    // update the general-settings toggles (delete-then-add so a value already present is replaced)
-    util__json_delete_item_secure(json_root, "server_banner");
-    if (cJSON_AddStringToObject(json_root, "server_banner", g_server_settings.server_banner != NULL_POINTER ? g_server_settings.server_banner : "") == NULL_POINTER)
+    save->document = json_root;
+    return TRUE;
+}
+
+/**
+ * @brief copies the proposed policy and live server data into the document
+ *
+ * @param settings_save_t* save -> document received from settings__begin_save
+ * @param server_settings_t* candidate -> proposed settings
+ *
+ * @attention hold the clients, channels, icons, groups and bans locks
+ *
+ * @return boole -> TRUE when the document is complete
+ */
+boole settings__capture_save(settings_save_t *save, server_settings_t *candidate)
+{
+    cJSON *connection_passwords = NULL_POINTER;
+    uint64 key_index = 0;
+    cJSON *entry = NULL_POINTER;
+    cJSON *json_root = NULL_POINTER;
+    cJSON *json_channels = NULL_POINTER;
+    cJSON *json_channel = NULL_POINTER;
+    cJSON *json_icons = NULL_POINTER;
+    cJSON *json_icon = NULL_POINTER;
+    cJSON *json_emojis = NULL_POINTER;
+    cJSON *json_groups = NULL_POINTER;
+    cJSON *json_group = NULL_POINTER;
+    cJSON *json_bans = NULL_POINTER;
+    cJSON *json_ban = NULL_POINTER;
+    cJSON *json_blocked_countries = NULL_POINTER;
+    channel_t *channel_in_loop = NULL_POINTER;
+    icon_t *icon_in_loop = NULL_POINTER;
+    group_t *group_in_loop = NULL_POINTER;
+    ban_entry_t *ban_in_loop = NULL_POINTER;
+    uint64 i = 0;
+
+    json_root = save->document;
+    if (save->revision != atomic_load(&g_settings_revision))
     {
-        util__json_delete_secure(json_root);
         return FALSE;
+    }
+    // replace existing settings switches
+    util__json_delete_item_secure(json_root, "server_banner");
+    if (cJSON_AddStringToObject(json_root, "server_banner", candidate->server_banner != NULL_POINTER ? candidate->server_banner : "") == NULL_POINTER)
+    {
+        goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_server_uptime_published");
 
     // write channel, slot limits
     util__json_delete_item_secure(json_root, "reserved_slots");
     util__json_delete_item_secure(json_root, "max_channel_count");
-    if (!cJSON_AddNumberToObject(json_root, "max_channel_count", (double)g_server_settings.channel_count_limit))
+    if (!cJSON_AddNumberToObject(json_root, "max_channel_count", (double)candidate->channel_count_limit))
     {
         goto json_failure;
     }
-    if (!cJSON_AddNumberToObject(json_root, "reserved_slots", (double)g_server_settings.reserved_slots))
+    if (!cJSON_AddNumberToObject(json_root, "reserved_slots", (double)candidate->reserved_slots))
     {
         goto json_failure;
     }
@@ -2400,135 +2044,141 @@ boole settings__save_server_settings_to_file(void)
     util__json_delete_item_secure(json_root, "is_server_slots_published");
     util__json_delete_item_secure(json_root, "is_server_banner_published");
     util__json_delete_item_secure(json_root, "is_server_features_published");
-    if (cJSON_AddBoolToObject(json_root, "is_server_uptime_published", g_server_settings.is_server_uptime_published) == NULL_POINTER || cJSON_AddBoolToObject(json_root, "is_server_slots_published", g_server_settings.is_server_slots_published) == NULL_POINTER || cJSON_AddBoolToObject(json_root, "is_server_banner_published", g_server_settings.is_server_banner_published) == NULL_POINTER || cJSON_AddBoolToObject(json_root, "is_server_features_published", g_server_settings.is_server_features_published) == NULL_POINTER)
+    if (cJSON_AddBoolToObject(json_root, "is_server_uptime_published", candidate->is_server_uptime_published) == NULL_POINTER || cJSON_AddBoolToObject(json_root, "is_server_slots_published", candidate->is_server_slots_published) == NULL_POINTER || cJSON_AddBoolToObject(json_root, "is_server_banner_published", candidate->is_server_banner_published) == NULL_POINTER || cJSON_AddBoolToObject(json_root, "is_server_features_published", candidate->is_server_features_published) == NULL_POINTER)
     {
-        util__json_delete_secure(json_root);
-        return FALSE;
+        goto json_failure;
     }
 
     // write country flag switches
     util__json_delete_item_secure(json_root, "is_display_country_flags_active");
-    if (!util__json_add_owned_object(json_root, "is_display_country_flags_active", cJSON_CreateBool(g_server_settings.is_display_country_flags_active == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_display_country_flags_active", cJSON_CreateBool(candidate->is_display_country_flags_active == TRUE)))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_admin_country_flag_hidden");
-    if (!util__json_add_owned_object(json_root, "is_admin_country_flag_hidden", cJSON_CreateBool(g_server_settings.is_admin_country_flag_hidden == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_admin_country_flag_hidden", cJSON_CreateBool(candidate->is_admin_country_flag_hidden == TRUE)))
     {
         goto json_failure;
     }
 
     // write voice chat switch
     util__json_delete_item_secure(json_root, "is_voice_chat_active");
-    if (!util__json_add_owned_object(json_root, "is_voice_chat_active", cJSON_CreateBool(g_server_settings.is_voice_chat_active == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_voice_chat_active", cJSON_CreateBool(candidate->is_voice_chat_active == TRUE)))
     {
         goto json_failure;
     }
 
     // write audio transport switches
     util__json_delete_item_secure(json_root, "is_audio_over_websocket_allowed");
-    if (!util__json_add_owned_object(json_root, "is_audio_over_websocket_allowed", cJSON_CreateBool(g_server_settings.is_audio_over_websocket_allowed == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_audio_over_websocket_allowed", cJSON_CreateBool(candidate->is_audio_over_websocket_allowed == TRUE)))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_audio_over_webrtc_allowed");
-    if (!util__json_add_owned_object(json_root, "is_audio_over_webrtc_allowed", cJSON_CreateBool(g_server_settings.is_audio_over_webrtc_allowed == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_audio_over_webrtc_allowed", cJSON_CreateBool(candidate->is_audio_over_webrtc_allowed == TRUE)))
     {
         goto json_failure;
     }
 
     // write music, video switches
     util__json_delete_item_secure(json_root, "is_music_bot_audio_active");
-    if (!util__json_add_owned_object(json_root, "is_music_bot_audio_active", cJSON_CreateBool(g_server_settings.is_music_bot_audio_active == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_music_bot_audio_active", cJSON_CreateBool(candidate->is_music_bot_audio_active == TRUE)))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_video_streaming_active");
-    if (!util__json_add_owned_object(json_root, "is_video_streaming_active", cJSON_CreateBool(g_server_settings.is_video_streaming_active == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_video_streaming_active", cJSON_CreateBool(candidate->is_video_streaming_active == TRUE)))
     {
         goto json_failure;
     }
 
     // write the channel switches
     util__json_delete_item_secure(json_root, "is_hide_clients_in_password_protected_channels_active");
-    if (!util__json_add_owned_object(json_root, "is_hide_clients_in_password_protected_channels_active", cJSON_CreateBool(g_server_settings.is_hide_clients_in_password_protected_channels_active == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_hide_clients_in_password_protected_channels_active", cJSON_CreateBool(candidate->is_hide_clients_in_password_protected_channels_active == TRUE)))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_temp_channel_creation_allowed");
-    if (!util__json_add_owned_object(json_root, "is_temp_channel_creation_allowed", cJSON_CreateBool(g_server_settings.is_temp_channel_creation_allowed == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_temp_channel_creation_allowed", cJSON_CreateBool(candidate->is_temp_channel_creation_allowed == TRUE)))
     {
         goto json_failure;
     }
 
     // write client feature switches
     util__json_delete_item_secure(json_root, "is_typing_indicator_allowed");
-    if (!util__json_add_owned_object(json_root, "is_typing_indicator_allowed", cJSON_CreateBool(g_server_settings.is_typing_indicator_allowed == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_typing_indicator_allowed", cJSON_CreateBool(candidate->is_typing_indicator_allowed == TRUE)))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_client_rename_allowed");
-    if (!util__json_add_owned_object(json_root, "is_client_rename_allowed", cJSON_CreateBool(g_server_settings.is_client_rename_allowed == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_client_rename_allowed", cJSON_CreateBool(candidate->is_client_rename_allowed == TRUE)))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_link_preview_allowed");
-    if (!cJSON_AddBoolToObject(json_root, "is_link_preview_allowed", g_server_settings.is_link_preview_allowed))
+    if (!cJSON_AddBoolToObject(json_root, "is_link_preview_allowed", candidate->is_link_preview_allowed))
     {
         goto json_failure;
     }
 
     // write the messaging switches
     util__json_delete_item_secure(json_root, "is_sending_text_to_idle_clients_allowed");
-    if (!util__json_add_owned_object(json_root, "is_sending_text_to_idle_clients_allowed", cJSON_CreateBool(g_server_settings.is_sending_text_to_idle_clients_allowed == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_sending_text_to_idle_clients_allowed", cJSON_CreateBool(candidate->is_sending_text_to_idle_clients_allowed == TRUE)))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_private_messaging_allowed");
-    if (!util__json_add_owned_object(json_root, "is_private_messaging_allowed", cJSON_CreateBool(g_server_settings.is_private_messaging_allowed == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_private_messaging_allowed", cJSON_CreateBool(candidate->is_private_messaging_allowed == TRUE)))
     {
         goto json_failure;
     }
 
     // write same IP switch
     util__json_delete_item_secure(json_root, "is_same_ip_address_allowed");
-    if (!util__json_add_owned_object(json_root, "is_same_ip_address_allowed", cJSON_CreateBool(g_server_settings.is_same_ip_address_allowed == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_same_ip_address_allowed", cJSON_CreateBool(candidate->is_same_ip_address_allowed == TRUE)))
     {
         goto json_failure;
     }
 
     // write reconnect, takeover switches
     util__json_delete_item_secure(json_root, "is_fast_reconnect_allowed");
-    if (!util__json_add_owned_object(json_root, "is_fast_reconnect_allowed", cJSON_CreateBool(g_server_settings.is_fast_reconnect_allowed == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_fast_reconnect_allowed", cJSON_CreateBool(candidate->is_fast_reconnect_allowed == TRUE)))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_identity_takeover_allowed");
-    if (!util__json_add_owned_object(json_root, "is_identity_takeover_allowed", cJSON_CreateBool(g_server_settings.is_identity_takeover_allowed == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_identity_takeover_allowed", cJSON_CreateBool(candidate->is_identity_takeover_allowed == TRUE)))
+    {
+        goto json_failure;
+    }
+
+    // allow admin password login
+    util__json_delete_item_secure(json_root, "is_admin_password_login_enabled");
+    if (!util__json_add_owned_object(json_root, "is_admin_password_login_enabled", cJSON_CreateBool(candidate->is_admin_password_login_enabled == TRUE)))
     {
         goto json_failure;
     }
 
     // write websocket ping switch
     util__json_delete_item_secure(json_root, "is_websocket_ping_active");
-    if (!util__json_add_owned_object(json_root, "is_websocket_ping_active", cJSON_CreateBool(g_server_settings.is_websocket_ping_active == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_websocket_ping_active", cJSON_CreateBool(candidate->is_websocket_ping_active == TRUE)))
     {
         goto json_failure;
     }
 
     // write key reuse switches
     util__json_delete_item_secure(json_root, "is_channel_key_reuse_enabled");
-    if (!cJSON_AddBoolToObject(json_root, "is_channel_key_reuse_enabled", g_server_settings.is_channel_key_reuse_enabled))
+    if (!cJSON_AddBoolToObject(json_root, "is_channel_key_reuse_enabled", candidate->is_channel_key_reuse_enabled))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_channel_key_reuse_on_join_allowed");
-    if (!cJSON_AddBoolToObject(json_root, "is_channel_key_reuse_on_join_allowed", g_server_settings.is_channel_key_reuse_on_join_allowed))
+    if (!cJSON_AddBoolToObject(json_root, "is_channel_key_reuse_on_join_allowed", candidate->is_channel_key_reuse_on_join_allowed))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_channel_key_reuse_on_leave_allowed");
-    if (!cJSON_AddBoolToObject(json_root, "is_channel_key_reuse_on_leave_allowed", g_server_settings.is_channel_key_reuse_on_leave_allowed))
+    if (!cJSON_AddBoolToObject(json_root, "is_channel_key_reuse_on_leave_allowed", candidate->is_channel_key_reuse_on_leave_allowed))
     {
         goto json_failure;
     }
@@ -2536,11 +2186,11 @@ boole settings__save_server_settings_to_file(void)
     // write key reuse limits
     util__json_delete_item_secure(json_root, "channel_key_reuse_join_min_clients");
     util__json_delete_item_secure(json_root, "channel_key_reuse_leave_min_clients");
-    if (!cJSON_AddNumberToObject(json_root, "channel_key_reuse_join_min_clients", (double)g_server_settings.channel_key_reuse_join_min_clients))
+    if (!cJSON_AddNumberToObject(json_root, "channel_key_reuse_join_min_clients", (double)candidate->channel_key_reuse_join_min_clients))
     {
         goto json_failure;
     }
-    if (!cJSON_AddNumberToObject(json_root, "channel_key_reuse_leave_min_clients", (double)g_server_settings.channel_key_reuse_leave_min_clients))
+    if (!cJSON_AddNumberToObject(json_root, "channel_key_reuse_leave_min_clients", (double)candidate->channel_key_reuse_leave_min_clients))
     {
         goto json_failure;
     }
@@ -2548,18 +2198,24 @@ boole settings__save_server_settings_to_file(void)
     // write permission, connection switches
     util__json_delete_item_secure(json_root, "is_permission_system_enabled");
     util__json_delete_item_secure(json_root, "is_connection_check_enforced");
-    if (!cJSON_AddBoolToObject(json_root, "is_permission_system_enabled", g_server_settings.is_permission_system_enabled == TRUE))
+    if (!cJSON_AddBoolToObject(json_root, "is_permission_system_enabled", candidate->is_permission_system_enabled == TRUE))
     {
         goto json_failure;
     }
-    if (!cJSON_AddBoolToObject(json_root, "is_connection_check_enforced", g_server_settings.is_connection_check_enforced == TRUE))
+    if (!cJSON_AddBoolToObject(json_root, "is_connection_check_enforced", candidate->is_connection_check_enforced == TRUE))
     {
         goto json_failure;
     }
 
     // write the login limit
     util__json_delete_item_secure(json_root, "max_concurrent_logins");
-    if (!cJSON_AddNumberToObject(json_root, "max_concurrent_logins", (double)g_server_settings.max_concurrent_logins))
+    if (!cJSON_AddNumberToObject(json_root, "max_concurrent_logins", (double)candidate->max_concurrent_logins))
+    {
+        goto json_failure;
+    }
+
+    // preserve manual queue settings
+    if (!cJSON_GetObjectItemCaseSensitive(json_root, "outgoing_queue_mib") && !cJSON_AddNumberToObject(json_root, "outgoing_queue_mib", (double)g_outgoing_queue_mib))
     {
         goto json_failure;
     }
@@ -2570,91 +2226,96 @@ boole settings__save_server_settings_to_file(void)
 
     // write attachment blocking switches
     util__json_delete_item_secure(json_root, "is_blocking_direct_chat_pictures_active");
-    if (!cJSON_AddBoolToObject(json_root, "is_blocking_direct_chat_pictures_active", g_server_settings.is_blocking_direct_chat_pictures_active))
+    if (!cJSON_AddBoolToObject(json_root, "is_blocking_direct_chat_pictures_active", candidate->is_blocking_direct_chat_pictures_active))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_blocking_direct_chat_files_active");
-    if (!cJSON_AddBoolToObject(json_root, "is_blocking_direct_chat_files_active", g_server_settings.is_blocking_direct_chat_files_active))
+    if (!cJSON_AddBoolToObject(json_root, "is_blocking_direct_chat_files_active", candidate->is_blocking_direct_chat_files_active))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_blocking_channel_chat_pictures_active");
-    if (!cJSON_AddBoolToObject(json_root, "is_blocking_channel_chat_pictures_active", g_server_settings.is_blocking_channel_chat_pictures_active))
+    if (!cJSON_AddBoolToObject(json_root, "is_blocking_channel_chat_pictures_active", candidate->is_blocking_channel_chat_pictures_active))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_blocking_channel_chat_files_active");
-    if (!cJSON_AddBoolToObject(json_root, "is_blocking_channel_chat_files_active", g_server_settings.is_blocking_channel_chat_files_active))
+    if (!cJSON_AddBoolToObject(json_root, "is_blocking_channel_chat_files_active", candidate->is_blocking_channel_chat_files_active))
     {
         goto json_failure;
     }
 
     // write the datachannel cooldown
     util__json_delete_item_secure(json_root, "webrtc_datachannel_cooldown_seconds");
-    if (!cJSON_AddNumberToObject(json_root, "webrtc_datachannel_cooldown_seconds", (double)g_server_settings.webrtc_datachannel_cooldown_seconds))
+    if (!cJSON_AddNumberToObject(json_root, "webrtc_datachannel_cooldown_seconds", (double)candidate->webrtc_datachannel_cooldown_seconds))
     {
         goto json_failure;
     }
 
     // write the icon size
     util__json_delete_item_secure(json_root, "icon_max_size_bytes");
-    if (!cJSON_AddNumberToObject(json_root, "icon_max_size_bytes", (double)g_server_settings.icon_max_size_bytes))
+    if (!cJSON_AddNumberToObject(json_root, "icon_max_size_bytes", (double)candidate->icon_max_size_bytes))
     {
         goto json_failure;
     }
 
     // write the marquee switch
     util__json_delete_item_secure(json_root, "is_music_bot_marquee_visible_to_everyone");
-    if (!util__json_add_owned_object(json_root, "is_music_bot_marquee_visible_to_everyone", cJSON_CreateBool(g_server_settings.is_music_bot_marquee_visible_to_everyone == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_music_bot_marquee_visible_to_everyone", cJSON_CreateBool(candidate->is_music_bot_marquee_visible_to_everyone == TRUE)))
     {
         goto json_failure;
     }
 
     // write file upload settings
     util__json_delete_item_secure(json_root, "is_file_upload_allowed");
-    if (!util__json_add_owned_object(json_root, "is_file_upload_allowed", cJSON_CreateBool(g_server_settings.is_file_upload_allowed == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_file_upload_allowed", cJSON_CreateBool(candidate->is_file_upload_allowed == TRUE)))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "file_upload_max_size_bytes");
-    if (!cJSON_AddNumberToObject(json_root, "file_upload_max_size_bytes", (double)g_server_settings.file_upload_max_size_bytes))
+    if (!cJSON_AddNumberToObject(json_root, "file_upload_max_size_bytes", (double)candidate->file_upload_max_size_bytes))
     {
         goto json_failure;
     }
 
     // write avatar, picture settings
     util__json_delete_item_secure(json_root, "avatar_max_size_bytes");
-    if (!cJSON_AddNumberToObject(json_root, "avatar_max_size_bytes", (double)g_server_settings.avatar_max_size_bytes))
+    if (!cJSON_AddNumberToObject(json_root, "avatar_max_size_bytes", (double)candidate->avatar_max_size_bytes))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "chat_picture_max_size_bytes");
-    if (!cJSON_AddNumberToObject(json_root, "chat_picture_max_size_bytes", (double)g_server_settings.chat_picture_max_size_bytes))
+    if (!cJSON_AddNumberToObject(json_root, "chat_picture_max_size_bytes", (double)candidate->chat_picture_max_size_bytes))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_chat_picture_allowed");
-    if (!util__json_add_owned_object(json_root, "is_chat_picture_allowed", cJSON_CreateBool(g_server_settings.is_chat_picture_allowed == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_chat_picture_allowed", cJSON_CreateBool(candidate->is_chat_picture_allowed == TRUE)))
+    {
+        goto json_failure;
+    }
+    util__json_delete_item_secure(json_root, "chat_picture_scope");
+    if (!util__json_add_owned_object(json_root, "chat_picture_scope", cJSON_CreateString(candidate->chat_picture_scope)))
     {
         goto json_failure;
     }
 
     // write country blocking switch
     util__json_delete_item_secure(json_root, "is_country_blocking_active");
-    if (!util__json_add_owned_object(json_root, "is_country_blocking_active", cJSON_CreateBool(g_server_settings.is_country_blocking_active == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_country_blocking_active", cJSON_CreateBool(candidate->is_country_blocking_active == TRUE)))
     {
         goto json_failure;
     }
 
     // write RSA key settings
     util__json_delete_item_secure(json_root, "minimum_rsa_key_bits");
-    if (!cJSON_AddNumberToObject(json_root, "minimum_rsa_key_bits", (double)g_server_settings.minimum_rsa_key_bits))
+    if (!cJSON_AddNumberToObject(json_root, "minimum_rsa_key_bits", (double)candidate->minimum_rsa_key_bits))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_minimum_rsa_key_bits_announced");
-    if (!util__json_add_owned_object(json_root, "is_minimum_rsa_key_bits_announced", cJSON_CreateBool(g_server_settings.is_minimum_rsa_key_bits_announced == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_minimum_rsa_key_bits_announced", cJSON_CreateBool(candidate->is_minimum_rsa_key_bits_announced == TRUE)))
     {
         goto json_failure;
     }
@@ -2666,99 +2327,99 @@ boole settings__save_server_settings_to_file(void)
     {
         goto json_failure;
     }
-    for (i = 0; i < g_server_settings.blocked_countries_count; i++)
+    for (i = 0; i < candidate->blocked_countries_count; i++)
     {
-        if (!util__json_add_owned_array(json_blocked_countries, cJSON_CreateString(&g_server_settings.blocked_countries[i][0])))
+        if (!util__json_add_owned_array(json_blocked_countries, cJSON_CreateString(&candidate->blocked_countries[i][0])))
         {
             goto json_failure;
         }
     }
 
-    // only the log TOGGLES are persisted; the log lines themselves stay in ram, never in a file
+    // save the logging switches and keep entries in memory
     util__json_delete_item_secure(json_root, "is_logging_client_joins_enabled");
-    if (!util__json_add_owned_object(json_root, "is_logging_client_joins_enabled", cJSON_CreateBool(g_server_settings.is_logging_client_joins_enabled == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_logging_client_joins_enabled", cJSON_CreateBool(candidate->is_logging_client_joins_enabled == TRUE)))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_logging_username_changes_enabled");
-    if (!util__json_add_owned_object(json_root, "is_logging_username_changes_enabled", cJSON_CreateBool(g_server_settings.is_logging_username_changes_enabled == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_logging_username_changes_enabled", cJSON_CreateBool(candidate->is_logging_username_changes_enabled == TRUE)))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_logging_group_changes_enabled");
-    if (!util__json_add_owned_object(json_root, "is_logging_group_changes_enabled", cJSON_CreateBool(g_server_settings.is_logging_group_changes_enabled == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_logging_group_changes_enabled", cJSON_CreateBool(candidate->is_logging_group_changes_enabled == TRUE)))
     {
         goto json_failure;
     }
 
     // write admin logging switches
     util__json_delete_item_secure(json_root, "is_logging_server_settings_updates_enabled");
-    if (!util__json_add_owned_object(json_root, "is_logging_server_settings_updates_enabled", cJSON_CreateBool(g_server_settings.is_logging_server_settings_updates_enabled == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_logging_server_settings_updates_enabled", cJSON_CreateBool(candidate->is_logging_server_settings_updates_enabled == TRUE)))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_logging_kicks_and_bans_enabled");
-    if (!util__json_add_owned_object(json_root, "is_logging_kicks_and_bans_enabled", cJSON_CreateBool(g_server_settings.is_logging_kicks_and_bans_enabled == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_logging_kicks_and_bans_enabled", cJSON_CreateBool(candidate->is_logging_kicks_and_bans_enabled == TRUE)))
     {
         goto json_failure;
     }
 
     // write connection log switches
     util__json_delete_item_secure(json_root, "is_logging_client_disconnects_enabled");
-    if (!util__json_add_owned_object(json_root, "is_logging_client_disconnects_enabled", cJSON_CreateBool(g_server_settings.is_logging_client_disconnects_enabled == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_logging_client_disconnects_enabled", cJSON_CreateBool(candidate->is_logging_client_disconnects_enabled == TRUE)))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_logging_socket_opens_and_closes_enabled");
-    if (!util__json_add_owned_object(json_root, "is_logging_socket_opens_and_closes_enabled", cJSON_CreateBool(g_server_settings.is_logging_socket_opens_and_closes_enabled == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_logging_socket_opens_and_closes_enabled", cJSON_CreateBool(candidate->is_logging_socket_opens_and_closes_enabled == TRUE)))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_logging_failed_attempts_enabled");
-    if (!util__json_add_owned_object(json_root, "is_logging_failed_attempts_enabled", cJSON_CreateBool(g_server_settings.is_logging_failed_attempts_enabled == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_logging_failed_attempts_enabled", cJSON_CreateBool(candidate->is_logging_failed_attempts_enabled == TRUE)))
     {
         goto json_failure;
     }
 
     // write admin log limits
     util__json_delete_item_secure(json_root, "admin_log_max_size_bytes");
-    if (!cJSON_AddNumberToObject(json_root, "admin_log_max_size_bytes", (double)g_server_settings.admin_log_max_size_bytes))
+    if (!cJSON_AddNumberToObject(json_root, "admin_log_max_size_bytes", (double)candidate->admin_log_max_size_bytes))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "admin_log_retention_days");
-    if (!cJSON_AddNumberToObject(json_root, "admin_log_retention_days", (double)g_server_settings.admin_log_retention_days))
+    if (!cJSON_AddNumberToObject(json_root, "admin_log_retention_days", (double)candidate->admin_log_retention_days))
     {
         goto json_failure;
     }
 
     // write the admin password
     util__json_delete_item_secure(json_root, "admin_password");
-    if (!cJSON_AddStringToObject(json_root, "admin_password", &g_server_settings.admin_password[0]))
+    if (!cJSON_AddStringToObject(json_root, "admin_password", &candidate->admin_password[0]))
     {
         goto json_failure;
     }
     util__json_delete_item_secure(json_root, "is_admin_password_initial");
-    if (!util__json_add_owned_object(json_root, "is_admin_password_initial", cJSON_CreateBool(g_server_settings.is_admin_password_initial == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_admin_password_initial", cJSON_CreateBool(candidate->is_admin_password_initial == TRUE)))
     {
         goto json_failure;
     }
 
     // write identity storage switch
     util__json_delete_item_secure(json_root, "is_identity_storage_enabled");
-    if (!util__json_add_owned_object(json_root, "is_identity_storage_enabled", cJSON_CreateBool(g_server_settings.is_identity_storage_enabled == TRUE)))
+    if (!util__json_add_owned_object(json_root, "is_identity_storage_enabled", cJSON_CreateBool(candidate->is_identity_storage_enabled == TRUE)))
     {
         goto json_failure;
     }
 
-    // rebuild the channel layout (persistent fields only; runtime state like maintainer/occupants is skipped)
+    // save the channel layout without occupants or maintainers
     util__json_delete_item_secure(json_root, "channels");
     json_channels = cJSON_CreateArray();
     if (!util__json_add_owned_object(json_root, "channels", json_channels))
     {
         goto json_failure;
     }
-    for (i = 0; i < g_server_settings.max_channel_count; i++)
+    for (i = 0; i < candidate->max_channel_count; i++)
     {
         // skip empty slots
         channel_in_loop = &g_channel_array[i];
@@ -2859,22 +2520,22 @@ boole settings__save_server_settings_to_file(void)
         }
     }
 
-    // write the emojis
-    json_emojis = emojis__write();
-    if (json_emojis == NULL_POINTER)
+    // preserve an incomplete list
+    if (emojis__is_restore_complete())
     {
-        util__json_delete_secure(json_root);
-        return FALSE;
-    }
-    util__json_delete_item_secure(json_root, "emojis");
-    if (!cJSON_AddItemToObject(json_root, "emojis", json_emojis))
-    {
-        cJSON_Delete(json_emojis);
-        util__json_delete_secure(json_root);
-        return FALSE;
+        json_emojis = emojis__write();
+        if (json_emojis == NULL_POINTER)
+        {
+            goto json_failure;
+        }
+        util__json_delete_item_secure(json_root, "emojis");
+        if (!util__json_add_owned_object(json_root, "emojis", json_emojis))
+        {
+            goto json_failure;
+        }
     }
 
-    // rebuild icons (skip the admin icon id 0, which is re-seeded on every start)
+    // skip the default admin icon
     util__json_delete_item_secure(json_root, "icons");
     json_icons = cJSON_CreateArray();
     if (!util__json_add_owned_object(json_root, "icons", json_icons))
@@ -2908,7 +2569,7 @@ boole settings__save_server_settings_to_file(void)
         }
     }
 
-    // rebuild groups (skip the admin group id 0, re-seeded on every start)
+    // skip the default admin group
     util__json_delete_item_secure(json_root, "groups");
     json_groups = cJSON_CreateArray();
     if (!util__json_add_owned_object(json_root, "groups", json_groups))
@@ -2966,9 +2627,7 @@ boole settings__save_server_settings_to_file(void)
         }
     }
 
-    // the admin group (id 0) itself is re-seeded on every start and skipped by the groups loop above, but its
-    // icon IS runtime-editable, so persist just that link (icon id + has_icon) here and re-apply it after
-    // the seed on load. without this the admin's chosen icon reverts to the default on every restart
+    // save the selected icon for the default admin group
     util__json_delete_item_secure(json_root, "admin_group_icon_id");
     if (!cJSON_AddNumberToObject(json_root, "admin_group_icon_id", (double)g_groups_array[ADMIN_GROUP_ID].icon_id))
     {
@@ -2980,7 +2639,7 @@ boole settings__save_server_settings_to_file(void)
         goto json_failure;
     }
 
-    // rebuild the ban list (matching is by ip at socket open and by identity at join; country/extra data are recorded for the admin)
+    // save ban addresses, identities and admin notes
     util__json_delete_item_secure(json_root, "bans");
     json_bans = cJSON_CreateArray();
     if (!util__json_add_owned_object(json_root, "bans", json_bans))
@@ -3026,16 +2685,18 @@ boole settings__save_server_settings_to_file(void)
         }
     }
 
-    // rebuild the identity store (public-key hash -> group ids); left untouched when identities are disabled
-    if (!_settings_internal__serialize_identities(json_root))
+    // require restorable admin access
+    if (!candidate->is_admin_password_login_enabled && !candidate->is_permission_system_enabled)
+    {
+        goto json_failure;
+    }
+    if (!_settings_internal__serialize_identities(json_root, !candidate->is_admin_password_login_enabled))
     {
         goto json_failure;
     }
 
-    // write music snapshot names
-    util__json_delete_item_secure(json_root, "music_bot_snapshot");
-    util__json_delete_item_secure(json_root, "music_bot_snapshot_previous");
-    if (!cJSON_AddStringToObject(json_root, "music_bot_snapshot", g_server_settings.music_bot_snapshot) || !cJSON_AddStringToObject(json_root, "music_bot_snapshot_previous", g_server_settings.music_bot_snapshot_previous))
+    // write music snapshot references
+    if (!musicbot_store__write_reference(json_root, candidate))
     {
         goto json_failure;
     }
@@ -3046,14 +2707,14 @@ boole settings__save_server_settings_to_file(void)
     util__json_delete_item_secure(json_root, "is_client_config_embedded");
     util__json_delete_item_secure(json_root, "is_start_page_connect_button_enabled");
     util__json_delete_item_secure(json_root, "is_start_page_import_identity_button_enabled");
-    if (!cJSON_AddBoolToObject(json_root, "is_client_http_enabled", g_server_settings.is_client_http_enabled) || !cJSON_AddBoolToObject(json_root, "is_client_http_blank_when_disabled", g_server_settings.is_client_http_blank_when_disabled) || !cJSON_AddBoolToObject(json_root, "is_client_config_embedded", g_server_settings.is_client_config_embedded) || !cJSON_AddBoolToObject(json_root, "is_start_page_connect_button_enabled", g_server_settings.is_start_page_connect_button_enabled) || !cJSON_AddBoolToObject(json_root, "is_start_page_import_identity_button_enabled", g_server_settings.is_start_page_import_identity_button_enabled))
+    if (!cJSON_AddBoolToObject(json_root, "is_client_http_enabled", candidate->is_client_http_enabled) || !cJSON_AddBoolToObject(json_root, "is_client_http_blank_when_disabled", candidate->is_client_http_blank_when_disabled) || !cJSON_AddBoolToObject(json_root, "is_client_config_embedded", candidate->is_client_config_embedded) || !cJSON_AddBoolToObject(json_root, "is_start_page_connect_button_enabled", candidate->is_start_page_connect_button_enabled) || !cJSON_AddBoolToObject(json_root, "is_start_page_import_identity_button_enabled", candidate->is_start_page_import_identity_button_enabled))
     {
         goto json_failure;
     }
     // the default themes of the served page can be changed in the server settings tab
     util__json_delete_item_secure(json_root, "default_theme");
     util__json_delete_item_secure(json_root, "default_mobile_theme");
-    if (!cJSON_AddStringToObject(json_root, "default_theme", &g_server_settings.default_theme[0]) || !cJSON_AddStringToObject(json_root, "default_mobile_theme", &g_server_settings.default_mobile_theme[0]))
+    if (!cJSON_AddStringToObject(json_root, "default_theme", &candidate->default_theme[0]) || !cJSON_AddStringToObject(json_root, "default_mobile_theme", &candidate->default_mobile_theme[0]))
     {
         goto json_failure;
     }
@@ -3063,7 +2724,7 @@ boole settings__save_server_settings_to_file(void)
     util__json_delete_item_secure(json_root, "session_encryption_layer_count");
     util__json_delete_item_secure(json_root, "session_cipher");
     util__json_delete_item_secure(json_root, "is_random_cipher_layer_enabled");
-    if (!cJSON_AddNumberToObject(json_root, "dh_exchange_count", (double)g_server_settings.dh_exchange_count) || !cJSON_AddNumberToObject(json_root, "session_encryption_layer_count", (double)g_server_settings.session_encryption_layer_count) || !cJSON_AddStringToObject(json_root, "session_cipher", ciphers__name(g_server_settings.session_cipher)) || !cJSON_AddBoolToObject(json_root, "is_random_cipher_layer_enabled", g_server_settings.is_random_cipher_layer_enabled))
+    if (!cJSON_AddNumberToObject(json_root, "dh_exchange_count", (double)candidate->dh_exchange_count) || !cJSON_AddNumberToObject(json_root, "session_encryption_layer_count", (double)candidate->session_encryption_layer_count) || !cJSON_AddStringToObject(json_root, "session_cipher", ciphers__name(candidate->session_cipher)) || !cJSON_AddBoolToObject(json_root, "is_random_cipher_layer_enabled", candidate->is_random_cipher_layer_enabled))
     {
         goto json_failure;
     }
@@ -3075,54 +2736,135 @@ boole settings__save_server_settings_to_file(void)
     {
         goto json_failure;
     }
-    for (key_index = 0; key_index < g_server_settings.keys_count; key_index++)
+    for (key_index = 0; key_index < candidate->keys_count; key_index++)
     {
         entry = cJSON_CreateObject();
-        if (entry == NULL_POINTER || !cJSON_AddStringToObject(entry, "type", ciphers__name(g_server_settings.keys[key_index].type)) || !cJSON_AddStringToObject(entry, "password", g_server_settings.plaintext_keys[key_index]) || !cJSON_AddItemToArray(connection_passwords, entry))
+        if (entry == NULL_POINTER || candidate->plaintext_keys[key_index][0] == 0 || !cJSON_AddStringToObject(entry, "type", ciphers__name(candidate->keys[key_index].type)) || !cJSON_AddStringToObject(entry, "password", candidate->plaintext_keys[key_index]) || !cJSON_AddItemToArray(connection_passwords, entry))
         {
             util__json_delete_secure(entry);
             goto json_failure;
         }
     }
 
-    // convert JSON to text
-    json_text = cJSON_Print(json_root);
-    if (json_text == NULL_POINTER)
-    {
-        util__json_delete_secure(json_root);
-        return FALSE;
-    }
-
-    // write the settings file
-    write_succeeded = settings__write_file_atomically("server_settings.json", json_text);
-    if (write_succeeded == TRUE)
-    {
-        log_info("%s", "server settings saved to server_settings.json (general settings, channels, groups)");
-    }
-    else
-    {
-        log_info("%s", "save_server_settings: could not write server_settings.json");
-    }
-
-    // free text and JSON
-    clib__null_memory(json_text, strlen(json_text));
-    cJSON_free(json_text);
-    util__json_delete_secure(json_root);
-
-    return write_succeeded;
+    return TRUE;
 
 json_failure:
-    // free the JSON
-    util__json_delete_secure(json_root);
     return FALSE;
 }
 
 /**
- * @brief saves setup settings and plaintext connection keys to server_settings.json. A failed file
- *        write is reported on stdout; setup continues
+ * @brief formats and flushes a private copy without changing the live file
  *
- * @param char plaintext_keys connection passwords as entered, one per row; the file keeps their text and type so startup can derive the same keys
+ * @param settings_save_t* save -> captured settings
+ *
+ * @return boole -> TRUE if publication can proceed
+ */
+boole settings__stage_save(settings_save_t *save)
+{
+    char *text = NULL_POINTER;
+    boole ready = FALSE;
+
+    text = cJSON_Print(save->document);
+    util__json_delete_secure(save->document);
+    save->document = NULL_POINTER;
+    if (text != NULL_POINTER)
+    {
+        ready = _settings_internal__stage_file("server_settings.json", text, save->temporary, sizeof(save->temporary));
+        clib__null_memory(text, clib__strlen(text));
+        cJSON_free(text);
+    }
+    DBG_SETTINGS log_info("settings file ready %d", ready);
+    return ready;
+}
+
+/**
+ * @brief publishes the save only if no other writer finished first
+ *
+ * @param settings_save_t* save -> flushed settings file
+ *
+ * @return boole -> TRUE when this revision was published
+ */
+boole settings__publish_save(settings_save_t *save)
+{
+    boole saved = FALSE;
+
+    pthread_mutex_lock(&g_settings_publish_mutex);
+    if (save->temporary[0] != 0 && save->revision == atomic_load(&g_settings_revision))
+    {
+        saved = _settings_internal__replace_file("server_settings.json", save->temporary);
+    }
+    pthread_mutex_unlock(&g_settings_publish_mutex);
+    save->published = saved;
+    DBG_SETTINGS log_info("settings revision %llu published %d", save->revision, saved);
+    return saved;
+}
+
+/**
+ * @brief syncs a published settings directory or discards an unfinished file
+ *
+ * @param settings_save_t* save -> save consumed on every path
+ *
+ * @attention release the publication locks before calling this function
+ *
+ * @return void
+ */
+void settings__discard_save(settings_save_t *save)
+{
+    // flush after publication
+    g_settings_directory_sync_failed = FALSE;
+#ifndef WIN32
+    if (save->published)
+    {
+        g_settings_directory_sync_failed = !_settings_internal__sync_directory("server_settings.json");
+    }
+#endif
+
+    // release private copies
+    if (save->temporary[0] != 0)
+    {
+        remove(save->temporary);
+    }
+    util__json_delete_secure(save->document);
+    clib__null_memory(save, sizeof(*save));
+}
+
+/**
+ * @brief checks whether the last published file still needs a directory sync
+ *
+ * @attention read on the saving thread after settings__discard_save and before another save
+ *
+ * @return boole -> TRUE when the rename succeeded but the directory flush failed
+ */
+boole settings__last_save_directory_sync_failed(void)
+{
+    return g_settings_directory_sync_failed;
+}
+
+/**
+ * @brief saves the current server state for callers already holding its locks
+ *
+ * @return boole -> TRUE when the file was published
+ */
+boole settings__save_server_settings_to_file(void)
+{
+    settings_save_t save = { 0 };
+    boole saved = FALSE;
+
+    if (settings__begin_save(&save) && settings__capture_save(&save, &g_server_settings) && settings__stage_save(&save))
+    {
+        saved = settings__publish_save(&save);
+    }
+    settings__discard_save(&save);
+    return saved;
+}
+
+/**
+ * @brief saves the initial settings and plaintext connection keys
+ *
+ * @param char[][256] plaintext_keys -> connection passwords entered during setup
  * @param uint64 keys_count -> number of valid entries in plaintext_keys
+ *
+ * @attention setup continues after reporting a failed write
  *
  * @return void
  */
@@ -3180,6 +2922,10 @@ void settings__save_initial(char plaintext_keys[][256], uint64 keys_count)
     {
         goto json_failure;
     }
+    if (!cJSON_AddNumberToObject(json_root, "outgoing_queue_mib", (double)g_outgoing_queue_mib))
+    {
+        goto json_failure;
+    }
     if (!cJSON_AddNumberToObject(json_root, "max_channel_count", (double)g_server_settings.channel_count_limit))
     {
         goto json_failure;
@@ -3210,7 +2956,7 @@ void settings__save_initial(char plaintext_keys[][256], uint64 keys_count)
     for (i = 0; i < keys_count; i++)
     {
         entry = cJSON_CreateObject();
-        if (entry == NULL_POINTER || cJSON_AddStringToObject(entry, "type", ciphers__name(g_server_settings.keys[i].type)) == NULL_POINTER || cJSON_AddStringToObject(entry, "password", &plaintext_keys[i][0]) == NULL_POINTER)
+        if (entry == NULL_POINTER || plaintext_keys[i][0] == 0 || cJSON_AddStringToObject(entry, "type", ciphers__name(g_server_settings.keys[i].type)) == NULL_POINTER || cJSON_AddStringToObject(entry, "password", &plaintext_keys[i][0]) == NULL_POINTER)
         {
             cJSON_Delete(entry);
             goto json_failure;
@@ -3287,6 +3033,12 @@ void settings__save_initial(char plaintext_keys[][256], uint64 keys_count)
         goto json_failure;
     }
     if (!util__json_add_owned_object(json_root, "is_identity_takeover_allowed", cJSON_CreateBool(g_server_settings.is_identity_takeover_allowed == TRUE)))
+    {
+        goto json_failure;
+    }
+
+    // allow admin password login
+    if (!util__json_add_owned_object(json_root, "is_admin_password_login_enabled", cJSON_CreateBool(g_server_settings.is_admin_password_login_enabled == TRUE)))
     {
         goto json_failure;
     }
@@ -3539,13 +3291,17 @@ void settings__save_initial(char plaintext_keys[][256], uint64 keys_count)
         goto json_failure;
     }
 
-    // pictures are assumed wanted: on by default and never a setup question, only a settings-tab toggle
+    // enable pictures until an admin changes the setting
     if (!util__json_add_owned_object(json_root, "is_chat_picture_allowed", cJSON_CreateBool(g_server_settings.is_chat_picture_allowed == TRUE)))
     {
         goto json_failure;
     }
+    if (!util__json_add_owned_object(json_root, "chat_picture_scope", cJSON_CreateString(g_server_settings.chat_picture_scope)))
+    {
+        goto json_failure;
+    }
 
-    // country blocking is deliberately NOT a setup question; the admin sets it later in the settings tab
+    // leave country blocking to the admin settings
     if (!util__json_add_owned_object(json_root, "is_country_blocking_active", cJSON_CreateBool(g_server_settings.is_country_blocking_active == TRUE)))
     {
         goto json_failure;
@@ -3555,7 +3311,7 @@ void settings__save_initial(char plaintext_keys[][256], uint64 keys_count)
         goto json_failure;
     }
 
-    // the admin log toggles are not setup questions either; all off until the admin turns them on
+    // leave admin logging off by default
     if (!util__json_add_owned_object(json_root, "is_logging_client_joins_enabled", cJSON_CreateBool(g_server_settings.is_logging_client_joins_enabled == TRUE)))
     {
         goto json_failure;
@@ -3603,10 +3359,8 @@ void settings__save_initial(char plaintext_keys[][256], uint64 keys_count)
         goto json_failure;
     }
 
-    // write music snapshot names
-    util__json_delete_item_secure(json_root, "music_bot_snapshot");
-    util__json_delete_item_secure(json_root, "music_bot_snapshot_previous");
-    if (!cJSON_AddStringToObject(json_root, "music_bot_snapshot", g_server_settings.music_bot_snapshot) || !cJSON_AddStringToObject(json_root, "music_bot_snapshot_previous", g_server_settings.music_bot_snapshot_previous))
+    // write music snapshot references
+    if (!musicbot_store__write_reference(json_root, &g_server_settings))
     {
         goto json_failure;
     }
@@ -3632,6 +3386,8 @@ void settings__save_initial(char plaintext_keys[][256], uint64 keys_count)
         goto json_failure;
     }
 
+    DBG_SETTINGS log_info("%s", "writing the initial settings");
+
     // write the settings file
     json_text = cJSON_Print(json_root);
     if (json_text != NULL_POINTER)
@@ -3653,27 +3409,709 @@ json_failure:
     util__json_delete_secure(json_root);
 }
 
-typedef struct saved_channel_graph_node_t
-{
-    int64 id;
-    int64 parent_id;
-    uint64 parent_index;
-    ubyte state;
-} saved_channel_graph_node_t;
-
 // qsort requires an int return value for its comparison callback
+
+// validate before applying changes under the clients write lock
+// a missing password list keeps existing passwords and an empty list clears them
+/**
+ * @brief validates connection encryption fields before updating settings
+ *
+ * @param cJSON* message -> settings fields to validate
+ * @param server_settings_t* destination -> settings to update, or NULL_POINTER for validation only
+ *
+ * @return boole -> TRUE when all supplied fields and passwords are valid
+ */
+boole settings__read_connection_encryption(cJSON *message, server_settings_t *destination)
+{
+    cJSON *type = NULL_POINTER;
+    cJSON *entry_password = NULL_POINTER;
+    cJSON *password = NULL_POINTER;
+    cJSON *exchanges = NULL_POINTER;
+    cJSON *layers = NULL_POINTER;
+    cJSON *cipher = NULL_POINTER;
+    cJSON *random = NULL_POINTER;
+    cJSON *passwords = NULL_POINTER;
+    cJSON *entry = NULL_POINTER;
+    int64 number = 0;
+    crypto_key_t keys[100] = { 0 };
+    uint64 count = 0;
+    boole success = FALSE;
+
+    exchanges = cJSON_GetObjectItemCaseSensitive(message, "dh_exchange_count");
+    layers = cJSON_GetObjectItemCaseSensitive(message, "session_encryption_layer_count");
+    cipher = cJSON_GetObjectItemCaseSensitive(message, "session_cipher");
+    random = cJSON_GetObjectItemCaseSensitive(message, "is_random_cipher_layer_enabled");
+    passwords = cJSON_GetObjectItemCaseSensitive(message, "connection_passwords");
+
+    // check all fields
+    if ((exchanges != NULL_POINTER && !util__json_read_int64(exchanges, 1, LEMON_MAX_DH_EXCHANGES, &number)) || (layers != NULL_POINTER && !util__json_read_int64(layers, 1, LEMON_MAX_SESSION_LAYERS, &number)) || (cipher != NULL_POINTER && (!cJSON_IsString(cipher) || ciphers__type(cipher->valuestring) == 0)) || (random != NULL_POINTER && !cJSON_IsBool(random)) || (passwords != NULL_POINTER && (!cJSON_IsArray(passwords) || cJSON_GetArraySize(passwords) > 100)))
+    {
+        goto done;
+    }
+
+    // create the new keys
+    cJSON_ArrayForEach(entry, passwords)
+    {
+        type = cJSON_GetObjectItemCaseSensitive(entry, "type");
+        entry_password = cJSON_GetObjectItemCaseSensitive(entry, "password");
+        if (!cJSON_IsObject(entry) || !cJSON_IsString(type) || ciphers__type(type->valuestring) == 0 || !cJSON_IsString(entry_password) || clib__string_length(entry_password->valuestring, sizeof(destination->plaintext_keys[0])) <= 0)
+        {
+            goto done;
+        }
+        if (!crypto_metadata__key_from_password(&keys[count], ciphers__type(type->valuestring), entry_password->valuestring))
+        {
+            goto done;
+        }
+        count++;
+    }
+
+    // store values in destination
+    if (destination != NULL_POINTER)
+    {
+        // store exchange, layer counts
+        if (exchanges != NULL_POINTER)
+        {
+            destination->dh_exchange_count = (uint64)exchanges->valuedouble;
+        }
+        if (layers != NULL_POINTER)
+        {
+            destination->session_encryption_layer_count = (uint64)layers->valuedouble;
+        }
+
+        // store the cipher settings
+        if (cipher != NULL_POINTER)
+        {
+            destination->session_cipher = ciphers__type(cipher->valuestring);
+        }
+        if (random != NULL_POINTER)
+        {
+            destination->is_random_cipher_layer_enabled = cJSON_IsTrue(random);
+        }
+
+        // replace the connection keys
+        if (passwords != NULL_POINTER)
+        {
+            ciphers__clear(destination->keys, sizeof(destination->keys));
+            ciphers__clear(destination->plaintext_keys, sizeof(destination->plaintext_keys));
+            clib__copy_memory(keys, destination->keys, count * sizeof(crypto_key_t), sizeof(destination->keys));
+            destination->keys_count = count;
+            count = 0;
+            cJSON_ArrayForEach(entry, passwords)
+            {
+                password = cJSON_GetObjectItemCaseSensitive(entry, "password");
+                clib__string_copy(destination->plaintext_keys[count], sizeof(destination->plaintext_keys[0]), password->valuestring);
+                count++;
+            }
+        }
+    }
+
+    // all fields are valid
+    success = TRUE;
+done:
+    // clear the local keys
+    ciphers__clear(keys, sizeof(keys));
+    return success;
+}
+
+/**
+ * @brief rebuilds and publishes browser connection configuration
+ *
+ * @return void
+ */
+void settings__refresh_client_config(void)
+{
+    _settings_internal__build_and_push_client_config(g_server_settings.websocket_port, g_server_settings.plaintext_keys, g_server_settings.keys_count);
+}
+
+/**
+ * @brief builds the client configuration script injected into the bundled web page
+ *
+ * @param int64 websocket_port -> the port clients should open the websocket on
+ * @param char[][256] plaintext_keys -> the connect keys in cleartext, one per row
+ * @param uint64 keys_count -> how many rows of plaintext_keys are filled
+ *
+ * @note policy flags are always included, while addresses and passwords require config embedding
+ *
+ * @return void
+ */
+static void _settings_internal__build_and_push_client_config(int64 websocket_port, char plaintext_keys[][256], uint64 keys_count)
+{
+    cJSON *entry = NULL_POINTER;
+    char *output = NULL_POINTER;
+    char *input = NULL_POINTER;
+    boole is_wss_enabled = FALSE;
+    boole is_port_in_range = FALSE;
+    boole added_key = FALSE;
+    cJSON *config_object = NULL_POINTER;
+    cJSON *keys_array = NULL_POINTER;
+    char *config_json = NULL_POINTER;
+    char *config_script = NULL_POINTER;
+    uint64 i = 0;
+
+    // build the complete replacement before publishing it to concurrent HTTP requests
+    config_object = cJSON_CreateObject();
+    if (config_object == NULL_POINTER)
+    {
+        goto done;
+    }
+
+    // include connection details only when the operator enabled embedding
+    if (g_server_settings.is_client_config_embedded == TRUE)
+    {
+        // add the websocket port
+        if (cJSON_AddNumberToObject(config_object, "port", (double)websocket_port) == NULL_POINTER)
+        {
+            goto done;
+        }
+
+        // browsers need the public WSS port even when a tunnel provides it
+        is_wss_enabled = (boole)(g_server_settings.is_stunnel_enabled == TRUE || g_server_settings.is_external_wss_enabled == TRUE);
+        is_port_in_range = g_server_settings.wss_port > 0 && g_server_settings.wss_port <= 65535;
+        if (is_wss_enabled && is_port_in_range)
+        {
+            if (cJSON_AddNumberToObject(config_object, "wss_port", (double)g_server_settings.wss_port) == NULL_POINTER)
+            {
+                goto done;
+            }
+        }
+
+        // create the keys array
+        keys_array = cJSON_AddArrayToObject(config_object, "keys");
+        if (keys_array == NULL_POINTER)
+        {
+            goto done;
+        }
+
+        // add each connection key
+        for (i = 0; i < keys_count; i++)
+        {
+            entry = cJSON_CreateObject();
+            if (entry == NULL_POINTER || cJSON_AddStringToObject(entry, "type", ciphers__name(g_server_settings.keys[i].type)) == NULL_POINTER || cJSON_AddStringToObject(entry, "password", &plaintext_keys[i][0]) == NULL_POINTER)
+            {
+                goto done;
+            }
+            added_key = util__json_add_owned_array(keys_array, entry);
+            entry = NULL_POINTER;
+            if (added_key == FALSE)
+            {
+                goto done;
+            }
+        }
+    }
+
+    // add the default themes
+    if (g_server_settings.default_theme[0] != 0)
+    {
+        if (cJSON_AddStringToObject(config_object, "theme", &g_server_settings.default_theme[0]) == NULL_POINTER)
+        {
+            goto done;
+        }
+    }
+    if (g_server_settings.default_mobile_theme[0] != 0)
+    {
+        if (cJSON_AddStringToObject(config_object, "mobile_theme", &g_server_settings.default_mobile_theme[0]) == NULL_POINTER)
+        {
+            goto done;
+        }
+    }
+
+    // page policy is included even when connection passwords are not embedded
+    if (cJSON_AddBoolToObject(config_object, "persist_identity", g_server_settings.is_identity_localstorage_enabled == TRUE) == NULL_POINTER || cJSON_AddBoolToObject(config_object, "is_avatar_upload_allowed", g_server_settings.is_avatar_upload_allowed == TRUE) == NULL_POINTER)
+    {
+        goto done;
+    }
+
+    // use the same page button names as the client configuration tool
+    if (cJSON_AddBoolToObject(config_object, "is_connect_button_shown", g_server_settings.is_start_page_connect_button_enabled == TRUE) == NULL_POINTER || cJSON_AddBoolToObject(config_object, "is_import_identity_button_shown", g_server_settings.is_start_page_import_identity_button_enabled == TRUE) == NULL_POINTER)
+    {
+        goto done;
+    }
+
+    // add the avatar limit
+    if (g_server_settings.is_avatar_upload_allowed == TRUE)
+    {
+        if (cJSON_AddNumberToObject(config_object, "avatar_max_size", (double)g_server_settings.avatar_max_size_bytes) == NULL_POINTER)
+        {
+            goto done;
+        }
+    }
+
+    // convert JSON to text
+    config_json = cJSON_PrintUnformatted(config_object);
+    if (config_json == NULL_POINTER)
+    {
+        goto done;
+    }
+
+    // create the script buffer
+    config_script = calloc(strlen(config_json) * 6 + 64, 1);
+    if (config_script == NULL_POINTER)
+    {
+        goto done;
+    }
+
+    // build the script text
+    strcpy(config_script, "window.__SERVER_CONFIG__=");
+    output = config_script + strlen(config_script);
+    for (input = config_json; *input != 0; input++)
+    {
+        if (*input == '<')
+        {
+            clib__copy_memory("\\u003c", output, 6, 6);
+            output += 6;
+        }
+        else
+        {
+            *output++ = *input;
+        }
+    }
+    *output++ = ';';
+    *output = 0;
+
+done:
+    // publish once on success and clear old secrets on failure
+    http_server__set_client_config(config_script);
+
+    // free the text buffers
+    if (config_script != NULL_POINTER)
+    {
+        ciphers__clear(config_script, strlen(config_script));
+        free(config_script);
+    }
+    if (config_json != NULL_POINTER)
+    {
+        clib__null_memory(config_json, strlen(config_json));
+        cJSON_free(config_json);
+    }
+
+    // free the JSON objects
+    util__json_delete_secure(entry);
+    util__json_delete_secure(config_object);
+}
+
+#ifndef WIN32
+/**
+ * @brief flushes the directory containing the published settings file
+ *
+ * @param char* path -> borrowed file path after a successful rename
+ *
+ * @return boole -> TRUE when the directory entry reached the filesystem
+ */
+static boole _settings_internal__sync_directory(char *path)
+{
+    char directory[1024] = ".";
+    const char *separator = NULL_POINTER;
+    int64 prefix_bytes = 0;
+    int32 descriptor = -1;
+    int32 result = -1;
+
+    // locate parent directory
+    separator = clib__strrchr(path, '/');
+    if (separator != NULL_POINTER)
+    {
+        prefix_bytes = separator == path ? 1 : separator - path;
+        if (!clib__string_copy_n(directory, sizeof(directory), path, prefix_bytes))
+        {
+            goto failed;
+        }
+    }
+
+    // flush the directory entry
+    descriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (descriptor < 0)
+    {
+        goto failed;
+    }
+    do
+    {
+        result = fsync(descriptor);
+    } while (result < 0 && errno == EINTR);
+
+    if (close(descriptor) != 0 || result != 0)
+    {
+        goto failed;
+    }
+    DBG_SETTINGS log_info("%s", "Settings directory synced");
+    return TRUE;
+
+failed:
+    fprintf(stderr, "Saved %s but could not sync its directory. A power failure may undo the save.\n", path);
+    return FALSE;
+}
+#endif
+
+#ifdef WIN32
+/**
+ * @brief creates a settings file accessible only to the server account
+ *
+ * @param char* tmp_path -> borrowed name for the new file
+ *
+ * @return int32 -> descriptor owned by the caller or a negative value on failure
+ */
+static int32 _settings_internal__create_private_file(char *tmp_path)
+{
+    HANDLE token = NULL_POINTER;
+    HANDLE file = INVALID_HANDLE_VALUE;
+    settings_token_user_t account = { 0 };
+    settings_acl_t access = { 0 };
+    SECURITY_DESCRIPTOR security = { 0 };
+    SECURITY_ATTRIBUTES attributes = { 0 };
+    DWORD bytes = 0;
+    int32 descriptor = -1;
+    boole has_account = FALSE;
+
+    // identify the server account
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+    {
+        return -1;
+    }
+    has_account = GetTokenInformation(token, TokenUser, &account, sizeof(account), &bytes) != 0;
+    CloseHandle(token);
+    if (!has_account)
+    {
+        return -1;
+    }
+
+    // prevent inherited access
+    if (!InitializeAcl(&access.acl, sizeof(access), ACL_REVISION) || !AddAccessAllowedAce(&access.acl, ACL_REVISION, FILE_ALL_ACCESS, account.user.User.Sid) || !InitializeSecurityDescriptor(&security, SECURITY_DESCRIPTOR_REVISION) || !SetSecurityDescriptorDacl(&security, TRUE, &access.acl, FALSE) || !SetSecurityDescriptorControl(&security, SE_DACL_PROTECTED, SE_DACL_PROTECTED))
+    {
+        return -1;
+    }
+
+    // create before writing
+    attributes.nLength = sizeof(attributes);
+    attributes.lpSecurityDescriptor = &security;
+    file = CreateFileA(tmp_path, GENERIC_WRITE, 0, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL_POINTER);
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        return -1;
+    }
+
+    // transfer handle ownership
+    descriptor = _open_osfhandle((nint)file, _O_WRONLY | _O_BINARY);
+    if (descriptor < 0)
+    {
+        CloseHandle(file);
+        DeleteFileA(tmp_path);
+    }
+    DBG_SETTINGS log_info("Private settings file opened %d", descriptor >= 0);
+    return descriptor;
+}
+#endif
+
+/**
+ * @brief writes and flushes a private file before publication
+ *
+ * @param char* path -> final destination
+ * @param char* contents -> complete settings text
+ * @param char* tmp_path -> receives the owned file name only on success
+ * @param uint64 capacity -> destination capacity
+ *
+ * @return boole -> TRUE when the file is ready to publish
+ */
+static boole _settings_internal__stage_file(char *path, char *contents, char *tmp_path, uint64 capacity)
+{
+    int32 descriptor = -1;
+    FILE *file = NULL_POINTER;
+    int64 contents_length = 0;
+    boole io_failed = FALSE;
+    int64 path_length = 0;
+#ifdef WIN32
+    uint64 suffix = 0;
+#endif
+
+    // check arguments
+    if (path == NULL_POINTER || contents == NULL_POINTER)
+    {
+        return FALSE;
+    }
+
+    // check the content length
+    contents_length = clib__string_length(contents, SERVER_SETTINGS_MAX_FILE_BYTES + 1);
+    if (contents_length < 0)
+    {
+        // never replace a readable file with one that every settings reader rejects
+        return FALSE;
+    }
+#ifdef WIN32
+    if (!util__fill_secure_random_bytes((uint8 *)&suffix, sizeof(suffix)))
+    {
+        return FALSE;
+    }
+    path_length = clib__string_format(tmp_path, capacity, "%s.tmp.%llu", path, suffix);
+#else
+    path_length = clib__string_format(tmp_path, capacity, "%s.tmp.XXXXXX", path);
+#endif
+    if (path_length < 0 || (uint64)path_length >= capacity)
+    {
+        tmp_path[0] = 0;
+        return FALSE;
+    }
+
+    // create an exclusive file
+#ifdef WIN32
+    descriptor = _settings_internal__create_private_file(tmp_path);
+#else
+    descriptor = mkstemp(tmp_path);
+    if (descriptor >= 0)
+    {
+        // limit access to owner
+        io_failed = fchmod(descriptor, S_IRUSR | S_IWUSR) != 0;
+    }
+#endif
+    if (descriptor < 0)
+    {
+        tmp_path[0] = 0;
+        return FALSE;
+    }
+
+    // open the private file
+    if (!io_failed)
+    {
+        file = PLATFORM_FDOPEN(descriptor, "wb");
+    }
+    if (file == NULL_POINTER)
+    {
+        PLATFORM_CLOSE_FD(descriptor);
+        remove(tmp_path);
+        tmp_path[0] = 0;
+        return FALSE;
+    }
+
+    // write the temporary file
+    io_failed = (boole)(fwrite(contents, 1, (uint64)contents_length, file) != (uint64)contents_length);
+    if (fflush(file) != 0)
+    {
+        io_failed = TRUE;
+    }
+    if (PLATFORM_FILE_SYNC(file) != 0)
+    {
+        io_failed = TRUE;
+    }
+    if (fclose(file) != 0)
+    {
+        io_failed = TRUE;
+    }
+
+    if (io_failed)
+    {
+        remove(tmp_path);
+        tmp_path[0] = 0;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/**
+ * @brief replaces a settings file after it has been flushed
+ *
+ * @param char* path -> published destination
+ * @param char* tmp_path -> completed file in the same directory
+ *
+ * @attention the caller holds the publication mutex
+ *
+ * @return boole -> TRUE after a successful replacement
+ */
+static boole _settings_internal__replace_file(char *path, char *tmp_path)
+{
+    boole succeeded = FALSE;
+#ifdef WIN32
+    uint64 replace_error = 0;
+    uint64 attempt = 0;
+
+    // retry temporary sharing failures
+    for (attempt = 0; attempt < 10; attempt++)
+    {
+        // preserve destination permissions
+        if (ReplaceFileA(path, tmp_path, NULL_POINTER, 0, NULL_POINTER, NULL_POINTER))
+        {
+            succeeded = TRUE;
+            break;
+        }
+        replace_error = GetLastError();
+
+        // publish the first file
+        if (replace_error == ERROR_FILE_NOT_FOUND)
+        {
+            if (MoveFileExA(tmp_path, path, MOVEFILE_WRITE_THROUGH))
+            {
+                succeeded = TRUE;
+                break;
+            }
+            replace_error = GetLastError();
+        }
+
+        // retry only sharing failures
+        if (replace_error != ERROR_ACCESS_DENIED && replace_error != ERROR_SHARING_VIOLATION && replace_error != ERROR_LOCK_VIOLATION)
+        {
+            break;
+        }
+
+        // wait before next attempt
+        if (attempt < 9)
+        {
+            Sleep(20);
+        }
+    }
+
+    // report the failure
+    if (succeeded == FALSE)
+    {
+        log_error("Atomic replacement of %s failed (Windows error %llu)", path, replace_error);
+    }
+#else
+    succeeded = (boole)(rename(tmp_path, path) == 0);
+#endif
+    if (succeeded)
+    {
+        tmp_path[0] = 0;
+        atomic_fetch_add(&g_settings_revision, 1);
+    }
+    return succeeded;
+}
+
+/**
+ * @brief writes stored identities while holding the identity store mutex
+ *
+ * @param cJSON* json_root -> settings document to update
+ * @param boole require_admin -> require an identity that can restore admin access
+ *
+ * @return boole -> TRUE when the document preserves the required access
+ */
+static boole _settings_internal__serialize_identities(cJSON *json_root, boole require_admin)
+{
+    cJSON *json_identities = NULL_POINTER;
+    cJSON *json_identity = NULL_POINTER;
+    cJSON *json_identity_group_ids = NULL_POINTER;
+    uint64 i = 0;
+    uint64 t = 0;
+    boole saved_admin = FALSE;
+
+    // identity storage is off
+    if (g_server_settings.is_identity_storage_enabled == FALSE)
+    {
+        DBG_IDENTITIES log_info("%s", "preserving saved identities while identity storage is disabled");
+        return !require_admin;
+    }
+
+    // lock the identity store
+    pthread_mutex_lock(&g_client_stored_data_mutex);
+
+    // create the identities array
+    util__json_delete_item_secure(json_root, "identities");
+    json_identities = cJSON_CreateArray();
+    if (!util__json_add_owned_object(json_root, "identities", json_identities))
+    {
+        goto json_failure;
+    }
+
+    // write each identity
+    for (i = 0; i < MAX_CLIENT_STORED_DATA; i++)
+    {
+        // keep identities with groups, avatars or offline keys
+        if (g_client_stored_data[i].public_key[0] == 0 || (g_client_stored_data[i].group_id_count == 0 && g_client_stored_data[i].base64_avatar[0] == 0 && g_client_stored_data[i].raw_public_key[0] == 0))
+        {
+            continue;
+        }
+
+        // log the identity slot
+        DBG_IDENTITIES log_info("%s", "saving an identity record");
+
+        // create the identity object
+        json_identity = cJSON_CreateObject();
+        if (!util__json_add_owned_array(json_identities, json_identity))
+        {
+            goto json_failure;
+        }
+
+        // add hash and username
+        if (!cJSON_AddStringToObject(json_identity, "public_key_hash", &g_client_stored_data[i].public_key[0]))
+        {
+            goto json_failure;
+        }
+        if (!cJSON_AddStringToObject(json_identity, "username", &g_client_stored_data[i].username[0]))
+        {
+            goto json_failure;
+        }
+
+        // add the avatar
+        if (g_client_stored_data[i].base64_avatar[0] != 0)
+        {
+            if (!cJSON_AddStringToObject(json_identity, "base64_avatar", &g_client_stored_data[i].base64_avatar[0]))
+            {
+                goto json_failure;
+            }
+        }
+
+        // save visit times only while tracking is enabled
+        if (g_server_settings.is_last_seen_enabled == TRUE && g_client_stored_data[i].last_seen_unix_seconds != 0)
+        {
+            if (!cJSON_AddNumberToObject(json_identity, "last_seen", (double)g_client_stored_data[i].last_seen_unix_seconds))
+            {
+                goto json_failure;
+            }
+        }
+
+        // save public keys only while offline messages are enabled
+        if (g_server_settings.is_offline_messaging_allowed == TRUE && g_client_stored_data[i].raw_public_key[0] != 0)
+        {
+            if (!cJSON_AddStringToObject(json_identity, "raw_public_key", &g_client_stored_data[i].raw_public_key[0]))
+            {
+                goto json_failure;
+            }
+        }
+
+        // add the group ids
+        json_identity_group_ids = cJSON_CreateArray();
+        if (!util__json_add_owned_object(json_identity, "group_ids", json_identity_group_ids))
+        {
+            goto json_failure;
+        }
+        for (t = 0; t < g_client_stored_data[i].group_id_count; t++)
+        {
+            if (g_client_stored_data[i].group_ids[t] == ADMIN_GROUP_ID)
+            {
+                saved_admin = TRUE;
+            }
+            if (!util__json_add_owned_array(json_identity_group_ids, cJSON_CreateNumber((double)g_client_stored_data[i].group_ids[t])))
+            {
+                goto json_failure;
+            }
+        }
+    }
+
+    // unlock the identity store
+    pthread_mutex_unlock(&g_client_stored_data_mutex);
+
+    // preserve admin access
+    if (require_admin && !saved_admin)
+    {
+        DBG_SETTINGS log_info("No saved administrator identity");
+        return FALSE;
+    }
+    return TRUE;
+
+json_failure:
+    // unlock after a failure
+    pthread_mutex_unlock(&g_client_stored_data_mutex);
+    return FALSE;
+}
+
 /**
  * @brief compares saved channel IDs for sorting
  *
- * @param const void * left -> first saved channel node
- * @param const void * right -> second saved channel node
+ * @param const void* left -> first saved channel node
+ * @param const void* right -> second saved channel node
  *
- * @return int -> negative, zero or positive according to ID order
+ * @return int32 -> negative, zero or positive according to ID order
  */
-static int _settings_internal__compare_channel_ids(const void *left, const void *right)
+static int32 _settings_internal__compare_channel_ids(const void *left, const void *right)
 {
-    const saved_channel_graph_node_t *a = left;
-    const saved_channel_graph_node_t *b = right;
+    const saved_channel_graph_node_t *a = NULL_POINTER;
+    const saved_channel_graph_node_t *b = NULL_POINTER;
+
+    a = left;
+    b = right;
 
     return (a->id > b->id) - (a->id < b->id);
 }
@@ -3694,10 +4132,12 @@ static boole _settings_internal__validate_channel_graph(cJSON *channels)
     uint64 current = 0;
     cJSON *entry = NULL_POINTER;
     saved_channel_graph_node_t *nodes = NULL_POINTER;
-    uint64 capacity = atomic_load(&g_server_settings.max_channel_count);
+    uint64 capacity = 0;
     uint64 count = 0;
     uint64 index = 0;
     boole valid = FALSE;
+
+    capacity = atomic_load(&g_server_settings.max_channel_count);
 
     // no channels saved
     if (channels == NULL_POINTER)
@@ -3821,105 +4261,4 @@ done:
     // free the node array
     free(nodes);
     return valid;
-}
-
-// validate first, then apply to a settings snapshot under the clients write lock
-// A missing password field keeps the list; an explicit empty list removes it
-/**
- * @brief validates connection encryption fields before updating settings
- *
- * @param cJSON * message -> settings fields to validate
- * @param server_settings_t * destination -> settings to update, or NULL_POINTER for validation only
- *
- * @return boole -> TRUE when all supplied fields and passwords are valid
- */
-boole settings__read_connection_encryption(cJSON *message, server_settings_t *destination)
-{
-    cJSON *type = NULL_POINTER;
-    cJSON *entry_password = NULL_POINTER;
-    cJSON *password = NULL_POINTER;
-    cJSON *exchanges = cJSON_GetObjectItemCaseSensitive(message, "dh_exchange_count");
-    cJSON *layers = cJSON_GetObjectItemCaseSensitive(message, "session_encryption_layer_count");
-    cJSON *cipher = cJSON_GetObjectItemCaseSensitive(message, "session_cipher");
-    cJSON *random = cJSON_GetObjectItemCaseSensitive(message, "is_random_cipher_layer_enabled");
-    cJSON *passwords = cJSON_GetObjectItemCaseSensitive(message, "connection_passwords");
-    cJSON *entry;
-    int64 number;
-    crypto_key_t keys[100] = { 0 };
-    uint64 count = 0;
-    boole success = FALSE;
-
-    // check all fields
-    if ((exchanges != NULL_POINTER && !util__json_read_int64(exchanges, 1, LEMON_MAX_DH_EXCHANGES, &number)) || (layers != NULL_POINTER && !util__json_read_int64(layers, 1, LEMON_MAX_SESSION_LAYERS, &number)) || (cipher != NULL_POINTER && (!cJSON_IsString(cipher) || ciphers__type(cipher->valuestring) == 0)) || (random != NULL_POINTER && !cJSON_IsBool(random)) || (passwords != NULL_POINTER && (!cJSON_IsArray(passwords) || cJSON_GetArraySize(passwords) > 100)))
-    {
-        goto done;
-    }
-
-    // create the new keys
-    cJSON_ArrayForEach(entry, passwords)
-    {
-        type = cJSON_GetObjectItemCaseSensitive(entry, "type");
-        entry_password = cJSON_GetObjectItemCaseSensitive(entry, "password");
-        if (!cJSON_IsObject(entry) || !cJSON_IsString(type) || ciphers__type(type->valuestring) == 0 || !cJSON_IsString(entry_password) || strlen(entry_password->valuestring) >= 256 || !crypto_metadata__key_from_password(&keys[count], ciphers__type(type->valuestring), entry_password->valuestring))
-        {
-            goto done;
-        }
-        count++;
-    }
-
-    // store values in destination
-    if (destination != NULL_POINTER)
-    {
-        // store exchange, layer counts
-        if (exchanges != NULL_POINTER)
-        {
-            destination->dh_exchange_count = (uint64)exchanges->valuedouble;
-        }
-        if (layers != NULL_POINTER)
-        {
-            destination->session_encryption_layer_count = (uint64)layers->valuedouble;
-        }
-
-        // store the cipher settings
-        if (cipher != NULL_POINTER)
-        {
-            destination->session_cipher = ciphers__type(cipher->valuestring);
-        }
-        if (random != NULL_POINTER)
-        {
-            destination->is_random_cipher_layer_enabled = cJSON_IsTrue(random);
-        }
-
-        // replace the connection keys
-        if (passwords != NULL_POINTER)
-        {
-            ciphers__clear(destination->keys, sizeof(destination->keys));
-            ciphers__clear(destination->plaintext_keys, sizeof(destination->plaintext_keys));
-            clib__copy_memory(keys, destination->keys, count * sizeof(crypto_key_t), sizeof(destination->keys));
-            destination->keys_count = count;
-            count = 0;
-            cJSON_ArrayForEach(entry, passwords)
-            {
-                password = cJSON_GetObjectItemCaseSensitive(entry, "password");
-                clib__copy_memory(password->valuestring, destination->plaintext_keys[count++], strlen(password->valuestring), sizeof(destination->plaintext_keys[0]));
-            }
-        }
-    }
-
-    // all fields are valid
-    success = TRUE;
-done:
-    // clear the local keys
-    ciphers__clear(keys, sizeof(keys));
-    return success;
-}
-
-/**
- * @brief rebuilds and publishes browser connection configuration
- *
- * @return void
- */
-void settings__refresh_client_config(void)
-{
-    _settings_internal__build_and_push_client_config(g_server_settings.websocket_port, g_server_settings.plaintext_keys, g_server_settings.keys_count);
 }

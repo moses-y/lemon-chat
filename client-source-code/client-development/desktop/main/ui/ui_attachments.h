@@ -1,10 +1,12 @@
+// this file declares the attachment controls and image previews
+
 #ifndef LEMON_DESKTOP_UI_ATTACHMENTS_H
 #define LEMON_DESKTOP_UI_ATTACHMENTS_H
 
 #include "../definitions.h"
-
 #include "session/session.h"
 #include "settings/settings.h"
+
 struct gui_node_t;
 
 void desktop_ui_attachments__initialize(desktop_session_t *session, desktop_session_view_t *view, desktop_settings_t *settings);

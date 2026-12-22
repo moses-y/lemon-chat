@@ -1,3 +1,5 @@
+// this file declares the desktop member actions
+
 #ifndef LEMON_DESKTOP_UI_ACTIONS_H
 #define LEMON_DESKTOP_UI_ACTIONS_H
 

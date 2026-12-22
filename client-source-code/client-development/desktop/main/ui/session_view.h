@@ -1,3 +1,5 @@
+// this file declares the channel tree and conversation controls
+
 #ifndef LEMON_DESKTOP_SESSION_VIEW_H
 #define LEMON_DESKTOP_SESSION_VIEW_H
 

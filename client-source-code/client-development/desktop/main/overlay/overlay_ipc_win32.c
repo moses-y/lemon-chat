@@ -1,5 +1,6 @@
+// this file shares channel display updates with the Windows overlay
+
 #include "platform/memory.h"
-// exchanges display only snapshots between the desktop and selected game process
 #include <windows.h>
 #include <stdlib.h>
 #include "overlay_ipc.h"

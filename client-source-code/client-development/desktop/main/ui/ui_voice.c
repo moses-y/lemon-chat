@@ -1,20 +1,129 @@
+// this file draws voice and mute indicators for channels and members
+
 #include "ui/ui_voice.h"
 #include "ui/ui_headers.h"
 #include "widget_registry.h"
 #include "renderer.h"
 
+// static function declarations
+static float _ui_voice_internal__line(float x, float y, float ax, float ay, float bx, float by, float width);
+static float _ui_voice_internal__box(float x, float y, float width, float height, float radius);
+static float _ui_voice_internal__glyph(float x, float y, int64 state);
+static boole _ui_voice_internal__texture(int64 state);
+static void _ui_voice_internal__paint(gui_node_t *node, int64 state);
+static void _ui_voice_internal__draw(gui_node_t *node, float scale);
+
+// file globals
 static widget_vtable_t g_voice_original;
 static widget_vtable_t g_voice_widget;
 static void *g_voice_textures[7][2];
 static boole g_voice_prepared[7];
 
-// declarations
-static void _ui_voice_internal__draw(gui_node_t *node, float scale);
-static boole _ui_voice_internal__texture(int64 state);
-static float _ui_voice_internal__line(float x, float y, float ax, float ay, float bx, float by, float width);
-static float _ui_voice_internal__box(float x, float y, float width, float height, float radius);
-static float _ui_voice_internal__glyph(float x, float y, int64 state);
-static void _ui_voice_internal__paint(gui_node_t *node, int64 state);
+/**
+ * @brief draws the matching channel symbol using the same bounded, antialiased texture cache
+ *
+ * @param gui_node_t* node -> scene owned channel decoration
+ *
+ * @return void
+ */
+void desktop_ui_voice__draw_channel(gui_node_t *node)
+{
+    // draw image or symbol
+    if (node)
+    {
+        if (node->resolved.has_background_image)
+        {
+            scene__emit_default_bg(node, scene__scale());
+            return;
+        }
+        _ui_voice_internal__paint(node, 6);
+    }
+}
+
+/**
+ * @brief releases owned state masks while the renderer remains alive
+ *
+ * @return void
+ */
+void desktop_ui_voice__shutdown(void)
+{
+    int64 index = 0;
+    int64 layer = 0;
+
+    // destroy the textures
+    for (index = 0; index < 7; index++)
+    {
+        for (layer = 0; layer < 2; layer++)
+        {
+            if (g_voice_textures[index][layer])
+            {
+                renderer__destroy_texture(g_voice_textures[index][layer]);
+                g_voice_textures[index][layer] = NULL_POINTER;
+            }
+        }
+        g_voice_prepared[index] = FALSE;
+    }
+}
+
+/**
+ * @brief registers application graphics through Meek UI's public widget API, without changing library code
+ *
+ * @return void
+ */
+void desktop_ui_voice__register(void)
+{
+    const widget_vtable_t *original = NULL_POINTER;
+
+    original = widget_registry__get(GUI_NODE_TYPE__TEXT);
+
+    // check the original widget
+    if (!original || original == &g_voice_widget)
+    {
+        return;
+    }
+
+    // replace the draw function
+    g_voice_original = *original;
+    g_voice_widget = *original;
+    g_voice_widget.emit_draws = _ui_voice_internal__draw;
+    widget_registry__register(GUI_NODE_TYPE__TEXT, &g_voice_widget);
+    DBG_DESKTOP_LOG("Voice indicator drawing registered.");
+}
+
+/**
+ * @brief appends a fixed size graphical audio indicator, leaving row clicks to its parent
+ *
+ * @param gui_node_t* parent -> scene owned member row
+ * @param int64 audio -> protocol state: 1 speaking, 2 ready, 3 microphone off, 4 deafened
+ * @param boole muted -> TRUE when this listener has locally muted the member
+ *
+ * @return void
+ */
+void desktop_ui_voice__append(gui_node_t *parent, int64 audio, boole muted)
+{
+    gui_node_t *icon = NULL_POINTER;
+    const char *klass = NULL_POINTER;
+
+    klass = muted ? "voice-icon-muted" : audio == 1 ? "voice-icon-active" : audio >= 3 ? "voice-icon-disabled" : "voice-icon";
+
+    // check the parent
+    if (!parent)
+    {
+        return;
+    }
+
+    // create the icon node
+    icon = scene__node_new(GUI_NODE_TYPE__TEXT);
+    if (!icon)
+    {
+        return;
+    }
+
+    // set state and class
+    icon->value = muted ? 5 : audio >= 1 && audio <= 4 ? (float)audio : 0;
+    clib__string_format(icon->klass, sizeof(icon->klass), "%s voice-state-%lld", klass, (int64)icon->value);
+    scene__add_child(parent, icon);
+}
 
 /**
  * @brief measures a rounded line in the fixed logical icon canvas
@@ -31,10 +140,15 @@ static void _ui_voice_internal__paint(gui_node_t *node, int64 state);
  */
 static float _ui_voice_internal__line(float x, float y, float ax, float ay, float bx, float by, float width)
 {
-    float dx = bx - ax;
-    float dy = by - ay;
-    float length = dx * dx + dy * dy;
-    float along = length > 0 ? clib__fmaxf(0, clib__fminf(1, ((x - ax) * dx + (y - ay) * dy) / length)) : 0;
+    float dx = 0;
+    float dy = 0;
+    float length = 0;
+    float along = 0;
+
+    dx = bx - ax;
+    dy = by - ay;
+    length = dx * dx + dy * dy;
+    along = length > 0 ? clib__fmaxf(0, clib__fminf(1, ((x - ax) * dx + (y - ay) * dy) / length)) : 0;
 
     // compute the distance
     dx = x - ax - along * dx;
@@ -55,10 +169,16 @@ static float _ui_voice_internal__line(float x, float y, float ax, float ay, floa
  */
 static float _ui_voice_internal__box(float x, float y, float width, float height, float radius)
 {
-    float dx = clib__fabsf(x) - width + radius;
-    float dy = clib__fabsf(y) - height + radius;
-    float outside_x = clib__fmaxf(dx, 0);
-    float outside_y = clib__fmaxf(dy, 0);
+    float dx = 0;
+    float dy = 0;
+    float outside_x = 0;
+    float outside_y = 0;
+
+    dx = clib__fabsf(x) - width + radius;
+    dy = clib__fabsf(y) - height + radius;
+    outside_x = clib__fmaxf(dx, 0);
+    outside_y = clib__fmaxf(dy, 0);
+
     return clib__sqrtf(outside_x * outside_x + outside_y * outside_y) + clib__fminf(clib__fmaxf(dx, dy), 0) - radius;
 }
 
@@ -239,27 +359,6 @@ static void _ui_voice_internal__paint(gui_node_t *node, int64 state)
 }
 
 /**
- * @brief draws the matching channel symbol using the same bounded, antialiased texture cache
- *
- * @param gui_node_t* node -> scene owned channel decoration
- *
- * @return void
- */
-void desktop_ui_voice__draw_channel(gui_node_t *node)
-{
-    // draw image or symbol
-    if (node)
-    {
-        if (node->resolved.has_background_image)
-        {
-            scene__emit_default_bg(node, scene__scale());
-            return;
-        }
-        _ui_voice_internal__paint(node, 6);
-    }
-}
-
-/**
  * @brief resolves the audio state without allocating or animating per client
  *
  * @param gui_node_t* node -> scene owned audio indicator or ordinary text
@@ -269,7 +368,9 @@ void desktop_ui_voice__draw_channel(gui_node_t *node)
  */
 static void _ui_voice_internal__draw(gui_node_t *node, float scale)
 {
-    int64 state = (int64)node->value;
+    int64 state = 0;
+
+    state = (int64)node->value;
 
     // call the original drawing
     if (clib__strncmp(node->klass, "voice-icon", 10) != 0)
@@ -290,84 +391,4 @@ static void _ui_voice_internal__draw(gui_node_t *node, float scale)
     {
         _ui_voice_internal__paint(node, state >= 0 && state <= 5 ? state : 0);
     }
-}
-
-/**
- * @brief releases owned state masks while the renderer remains alive
- *
- * @return void
- */
-void desktop_ui_voice__shutdown(void)
-{
-    int64 index = 0;
-    int64 layer = 0;
-
-    // destroy the textures
-    for (index = 0; index < 7; index++)
-    {
-        for (layer = 0; layer < 2; layer++)
-        {
-            if (g_voice_textures[index][layer])
-            {
-                renderer__destroy_texture(g_voice_textures[index][layer]);
-                g_voice_textures[index][layer] = NULL;
-            }
-        }
-        g_voice_prepared[index] = FALSE;
-    }
-}
-
-/**
- * @brief registers application graphics through Meek UI's public widget API, without changing library code
- *
- * @return void
- */
-void desktop_ui_voice__register(void)
-{
-    const widget_vtable_t *original = widget_registry__get(GUI_NODE_TYPE__TEXT);
-
-    // check the original widget
-    if (!original || original == &g_voice_widget)
-    {
-        return;
-    }
-
-    // replace the draw function
-    g_voice_original = *original;
-    g_voice_widget = *original;
-    g_voice_widget.emit_draws = _ui_voice_internal__draw;
-    widget_registry__register(GUI_NODE_TYPE__TEXT, &g_voice_widget);
-}
-
-/**
- * @brief appends a fixed size graphical audio indicator, leaving row clicks to its parent
- *
- * @param gui_node_t* parent -> scene owned member row
- * @param int64 audio -> protocol state: 1 speaking, 2 ready, 3 microphone off, 4 deafened
- * @param boole muted -> TRUE when this listener has locally muted the member
- *
- * @return void
- */
-void desktop_ui_voice__append(gui_node_t *parent, int64 audio, boole muted)
-{
-    gui_node_t *icon = NULL_POINTER;
-    const char *klass = muted ? "voice-icon-muted" : audio == 1 ? "voice-icon-active" : audio >= 3 ? "voice-icon-disabled" : "voice-icon";
-
-    // check the parent
-    if (!parent)
-    {
-        return;
-    }
-
-    // create the icon node
-    icon = scene__node_new(GUI_NODE_TYPE__TEXT);
-    if (!icon)
-    {
-        return;
-    }
-
-    // set state and class
-    icon->value = muted ? 5 : audio >= 1 && audio <= 4 ? (float)audio : 0;
-    clib__string_format(icon->klass, sizeof(icon->klass), "%s voice-state-%lld", klass, (int64)icon->value);
-    scene__add_child(parent, icon);
 }

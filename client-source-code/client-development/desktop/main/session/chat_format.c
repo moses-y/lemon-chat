@@ -1,3 +1,5 @@
+// this file validates and stores chat display preferences
+
 #include "session/chat_format.h"
 #include "cJSON.h"
 
@@ -20,7 +22,7 @@ void desktop_chat_format__default(desktop_chat_format_t *format)
 /**
  * @brief checks the font token, optional RGB color and size from 12 through 30 pixels
  *
- * @param const desktop_chat_format_t* format -> format to validate, or NULL
+ * @param const desktop_chat_format_t* format -> format to validate, or NULL_POINTER
  *
  * @return boole -> TRUE if every field is valid
  */
@@ -75,7 +77,7 @@ boole desktop_chat_format__valid(const desktop_chat_format_t *format)
  */
 void desktop_chat_format__read(desktop_chat_format_t *format, const cJSON *object)
 {
-    desktop_chat_format_t candidate;
+    desktop_chat_format_t candidate = { 0 };
     const cJSON *field = NULL_POINTER;
 
     // set the default format
@@ -108,14 +110,14 @@ void desktop_chat_format__read(desktop_chat_format_t *format, const cJSON *objec
 /**
  * @brief adds formatting fields to a message before encryption
  *
- * @param const desktop_chat_format_t* format -> requested format, or NULL to use defaults
+ * @param const desktop_chat_format_t* format -> requested format, or NULL_POINTER to use defaults
  * @param cJSON* object -> JSON message to update
  *
  * @return boole -> TRUE if all fields were added
  */
 boole desktop_chat_format__write(const desktop_chat_format_t *format, cJSON *object)
 {
-    desktop_chat_format_t fallback;
+    desktop_chat_format_t fallback = { 0 };
 
     // replace an invalid format
     if (!desktop_chat_format__valid(format))

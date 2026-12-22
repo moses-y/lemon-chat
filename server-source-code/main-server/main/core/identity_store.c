@@ -1,5 +1,6 @@
+// this file stores identities, groups, avatars and offline messages
+
 #include "../clib/clib_vector.h"
-// this file remembers clients' identities, avatars and groups, and holds messages for offline clients
 #include "identity_store.h"
 #include "permissions.h"
 #include "../definitions.h"
@@ -7,30 +8,27 @@
 #include "../../third-party/rxi-log/log.h"
 #include "../../third-party/eteran-cvector/cvector.h"
 #include "../base.h"
-
 #include "../memory_manager.h"
 #include "../clib/clib.h"
 #include "../util.h"
 #include "../../third-party/zhicheng/base64.h"
 #include "../../third-party/ITH-sha/sha256.h"
 
+// file globals
 uint64 g_offline_message_sequence_counter = 0;
 offline_chat_message_t *g_offline_messages = NULL_POINTER;
 pthread_mutex_t g_offline_messages_mutex = PTHREAD_MUTEX_INITIALIZER;
 client_stored_data_t *g_client_stored_data;
 
-// take the identity or offline-message mutex after the other server locks
-// do not take another lock while holding either of these mutexes
+// take the identity or offline message mutex last and release it before locking again
 pthread_mutex_t g_client_stored_data_mutex = PTHREAD_MUTEX_INITIALIZER;
-
-// declarations
 
 /**
  * @brief looks for the supplied key string in stored identity records
  *
  * @param char* public_key -> key string to compare with stored records
  *
- * @return boole TRUE if a matching record exists, otherwise FALSE
+ * @return boole -> TRUE if a matching record exists, otherwise FALSE
  */
 boole identity_store__is_public_key_present_in_client_stored_data(char *public_key)
 {
@@ -45,7 +43,7 @@ boole identity_store__is_public_key_present_in_client_stored_data(char *public_k
     {
         if (clib__is_string_equal(g_client_stored_data[i].public_key, public_key) == TRUE)
         {
-            DBG_IDENTITIES log_info("%s %s %s %s", "public key found in client stored data ", g_client_stored_data[i].public_key, public_key, "\n");
+            DBG_IDENTITIES log_info("%s", "matched a stored identity");
             result = TRUE;
             break;
         }
@@ -64,7 +62,7 @@ boole identity_store__is_public_key_present_in_client_stored_data(char *public_k
  * @param char* out_username -> receives the saved username
  * @param uint64 out_username_size -> size of out_username in bytes
  *
- * @return boole -> TRUE when the identity is saved and has a username; FALSE otherwise, out_username is then empty
+ * @return boole -> TRUE when the identity is saved and has a username, FALSE otherwise, out_username is then empty
  */
 boole identity_store__read_identity_username(const char *public_key, char *out_username, uint64 out_username_size)
 {
@@ -102,14 +100,13 @@ boole identity_store__read_identity_username(const char *public_key, char *out_u
 }
 
 /**
- * @brief restores a client's saved groups using the hash of its public key. Restoring the admin
- *        group also restores admin access
- *
- * @attention the caller must check that identity storage is enabled
+ * @brief restores saved groups and admin access for a returning client
  *
  * @param client_t* client -> the freshly authenticated client whose groups should be restored
  *
- * @note the caller must hold the clients write lock (client->group_ids and is_admin are written) and the groups read lock (g_groups_array is read). the store itself is guarded by g_client_stored_data_mutex
+ * @attention check that identity storage is enabled and hold the clients write lock and groups read lock
+ *
+ * @note this function takes g_client_stored_data_mutex after the other locks
  *
  * @return void
  */
@@ -132,7 +129,7 @@ void identity_store__restore_identity_groups(client_t *client)
     // hash the public key
     util__hash_password_to_base64(client->public_key, identity_hash, sizeof(identity_hash));
 
-    DBG_IDENTITIES log_info("%s %llu %s %s %s", "restore_identity_groups: client_id", client->client_id, "connecting with identity hash [", identity_hash, "] \n");
+    DBG_IDENTITIES log_info("%s", "checking stored groups");
 
     // lock the identity store
     pthread_mutex_lock(&g_client_stored_data_mutex);
@@ -149,14 +146,13 @@ void identity_store__restore_identity_groups(client_t *client)
         // skip other identities
         if (clib__is_string_equal(g_client_stored_data[i].public_key, identity_hash) == FALSE)
         {
-            DBG_IDENTITIES log_info("%s %llu %s %s %s", "restore_identity_groups: store slot", i, "holds a different identity [", g_client_stored_data[i].public_key, "] \n");
             continue;
         }
 
         // reserve space for groups
         if (g_client_stored_data[i].group_id_count > MAX_GROUPS_FOR_SINGLE_CLIENT || !clib__int_vector_reserve(&client->group_ids, cvector_size(client->group_ids) + MAX_GROUPS_FOR_SINGLE_CLIENT))
         {
-            // never restore only a subset: omitting a restrictive group can grant rights
+            // restore all groups together to preserve restrictions
             pthread_mutex_unlock(&g_client_stored_data_mutex);
             client->is_authenticated = FALSE;
             ws_abort_client(client->p_ws_connection);
@@ -180,7 +176,7 @@ void identity_store__restore_identity_groups(client_t *client)
             }
 
             // add the group
-            cvector_push_back(client->group_ids, (int)group_id);
+            cvector_push_back(client->group_ids, (int32)group_id);
             restored_count++;
             DBG_IDENTITIES log_info("%s %llu %s", "restore_identity_groups: restored group id", group_id, "\n");
 
@@ -201,7 +197,7 @@ void identity_store__restore_identity_groups(client_t *client)
     // log the result
     if (match_found == FALSE)
     {
-        DBG_IDENTITIES log_info("%s %s %s", "restore_identity_groups: NO stored identity matched hash [", identity_hash, "] - client starts with no restored groups (wrong passphrase, or the identity was never saved) \n");
+        DBG_IDENTITIES log_info("%s", "no stored groups found for this identity");
     }
     else
     {
@@ -210,14 +206,13 @@ void identity_store__restore_identity_groups(client_t *client)
 }
 
 /**
- * @brief restores a reconnecting identity's persisted avatar (matched by public-key hash) into the
- *        live client, so it can be served to others immediately without waiting for a re-upload
- *        kept separate from group restore so it can run when avatars are allowed even if
- *        group-identities are disabled
+ * @brief restores the saved avatar independently of group restoration
  *
- * @param client_t* client -> the just-authenticated client
+ * @param client_t* client -> the just authenticated client
  *
- * @note takes g_client_stored_data_mutex (a leaf lock). call with the clients lock held (it writes client->base64_avatar, a heap block freed on disconnect)
+ * @attention the caller holds the clients lock while the avatar is replaced
+ *
+ * @note this function takes g_client_stored_data_mutex after the other locks
  *
  * @return void
  */
@@ -273,8 +268,11 @@ void identity_store__restore_identity_avatar(client_t *client)
 }
 
 /**
- * @brief saves connected users' current groups and offline messaging keys in memory. The caller
- *        holds the clients and groups locks
+ * @brief saves connected clients' groups and offline messaging keys in memory
+ *
+ * @attention the caller holds the clients and groups locks
+ *
+ * @return void
  */
 void identity_store__snapshot_connected_clients_into_identity_store(void)
 {
@@ -289,14 +287,15 @@ void identity_store__snapshot_connected_clients_into_identity_store(void)
 }
 
 /**
- * @brief copies a client's current groups to the identity store for later reconnects. Saving
- *        settings separately persists the changes to disk
- *
- * @details Does nothing when identity storage is disabled. Removing all groups keeps an entry only when it still has an avatar or offline messaging key
+ * @brief updates the client's stored groups for the next reconnect
  *
  * @param client_t* client -> the client whose groups just changed
  *
- * @note the caller must hold the clients lock (client->group_ids is read). the store itself is guarded by g_client_stored_data_mutex, taken here
+ * @attention the caller holds the clients lock while the group list is read
+ *
+ * @note this function takes g_client_stored_data_mutex after the other locks
+ *
+ * @note disabled storage skips updates and empty entries survive only with an avatar or offline key
  *
  * @return void
  */
@@ -369,7 +368,7 @@ void identity_store__sync_client_identity_in_store(client_t *client)
         return;
     }
 
-    // has groups but no entry yet: take the first free slot
+    // use a free slot for the new identity
     if (slot == -1)
     {
         for (j = 0; j < MAX_CLIENT_STORED_DATA; j++)
@@ -390,8 +389,7 @@ void identity_store__sync_client_identity_in_store(client_t *client)
         return;
     }
 
-    // rewrite the identity fields but PRESERVE base64_avatar (nulling the whole slot would delete a
-    // stored avatar). a first-free slot is already fully zeroed, so this is correct for new entries too
+    // keep the saved avatar when updating groups
     clib__null_memory(&g_client_stored_data[slot].public_key[0], MAX_PUBLIC_KEY_LENGTH);
     clib__null_memory(&g_client_stored_data[slot].username[0], USERNAME_MAX_LENGTH);
     clib__null_memory(&g_client_stored_data[slot].group_ids[0], sizeof(g_client_stored_data[slot].group_ids));
@@ -412,23 +410,22 @@ void identity_store__sync_client_identity_in_store(client_t *client)
         g_client_stored_data[slot].group_id_count++;
     }
 
-    DBG_IDENTITIES log_info("%s %llu %s %lld %s %llu %s %s %s", "sync_identity: client_id", client->client_id, "mirrored into slot", slot, "with", (uint64)g_client_stored_data[slot].group_id_count, "group(s), hash [", identity_hash, "] \n");
+    DBG_IDENTITIES log_info("%s", "updated the stored identity groups");
 
     // unlock the identity store
     pthread_mutex_unlock(&g_client_stored_data_mutex);
 }
 
 /**
- * @brief removes one stored identity (by its base64(SHA256(public_key)) hash) from the in-memory
- *        store. the on-disk copy is untouched until the next "save server settings" re-serializes
- *        the store without it. stripping the groups off a currently-connected holder is the
- *        caller's job
+ * @brief removes the identity from memory and leaves the disk copy until the next settings save
  *
  * @param char* identity_hash -> the base64 hash identifying the identity to drop
  *
- * @return boole TRUE if a matching entry was found and cleared
+ * @attention the caller must update any connected client separately
  *
- * @note the store is guarded by g_client_stored_data_mutex, taken here (a leaf lock)
+ * @note this function takes g_client_stored_data_mutex after the other locks
+ *
+ * @return boole -> TRUE if a matching entry was found and cleared
  */
 boole identity_store__delete_identity_from_store_by_hash(char *identity_hash)
 {
@@ -451,7 +448,7 @@ boole identity_store__delete_identity_from_store_by_hash(char *identity_hash)
         {
             clib__null_memory(&g_client_stored_data[i], sizeof(client_stored_data_t));
             found = TRUE;
-            DBG_IDENTITIES log_info("%s %llu %s %s %s", "delete_identity: cleared store slot", i, "for hash [", identity_hash, "] \n");
+            DBG_IDENTITIES log_info("%s", "removed the stored identity");
             break;
         }
     }
@@ -463,15 +460,14 @@ boole identity_store__delete_identity_from_store_by_hash(char *identity_hash)
 }
 
 /**
- * @brief stores or clears an identity's avatar by public-key hash. Creates an entry when needed;
- *        changes reach disk on the next settings save
- *
- * @details A null or empty avatar clears it and removes the entry if no groups or offline messaging key remain
+ * @brief stores or clears the avatar for an identity
  *
  * @param char* identity_hash -> base64(SHA256(public_key)) of the identity, the store's key
  * @param char* base64_avatar -> the base64 avatar to store, or NULL/empty to clear it
  *
- * @note guarded by g_client_stored_data_mutex (a leaf lock)
+ * @note this function takes g_client_stored_data_mutex after the other locks
+ *
+ * @note A null or empty avatar clears it and removes the entry if no groups or offline messaging key remain
  *
  * @return void
  */
@@ -546,7 +542,7 @@ void identity_store__set_identity_avatar_by_hash(char *identity_hash, char *base
     }
     else if (g_client_stored_data[slot].group_id_count == 0 && g_client_stored_data[slot].raw_public_key[0] == 0)
     {
-        // cleared the avatar and the slot holds neither groups nor an offline messaging key -> drop it entirely
+        // drop the empty identity
         clib__null_memory(&g_client_stored_data[slot], sizeof(client_stored_data_t));
     }
 
@@ -555,8 +551,7 @@ void identity_store__set_identity_avatar_by_hash(char *identity_hash, char *base
 }
 
 /**
- * @brief updates a stored identity's last-seen time in Unix seconds. Requires identity storage and
- *        last-seen recording to be enabled. The timestamp reaches disk on the next settings save
+ * @brief records the last visit in Unix seconds when identity and visit tracking are enabled
  *
  * @param char* identity_hash -> base64 hash of the client's public key
  *
@@ -596,9 +591,7 @@ void identity_store__touch_identity_last_seen_by_hash(char *identity_hash)
 }
 
 /**
- * @brief stores an identity's RSA public key so peers can send it offline messages. Requires
- *        identity storage and offline messaging to be enabled. Creates an entry if the identity has
- *        none
+ * @brief stores the public key for offline messaging when both features are enabled
  *
  * @param char* identity_hash -> base64 hash of the public key (the store's key)
  * @param char* raw_public_key -> the public key itself
@@ -678,7 +671,9 @@ void identity_store__store_identity_raw_public_key(char *identity_hash, char *ra
 /**
  * @brief removes the public key used to send offline messages to this identity
  *
- * @param identity_hash Identity whose saved public key is removed
+ * @param char* identity_hash -> identity whose saved public key is removed
+ *
+ * @return void
  */
 void identity_store__clear_identity_raw_public_key(char *identity_hash)
 {
@@ -708,23 +703,23 @@ void identity_store__clear_identity_raw_public_key(char *identity_hash)
 }
 
 /**
- * @brief stores one text message for an identity that is not connected right now. the payload is
- *        copied onto the heap and is never inspected: it arrived encrypted with the RECIPIENT's
- *        public key, so the server cannot read it and neither can anybody else
+ * @brief queues an encrypted message for an offline recipient
  *
  * @param char* recipient_identity_hash -> recipient identity
  * @param char* sender_identity_hash -> who sent it
  * @param char* sender_name -> the sender's name, for display on delivery
- * @param char* base64_encrypted_message -> opaque ciphertext
+ * @param char* base64_encrypted_message -> borrowed ciphertext copied into the inbox on success
  *
- * @return boole TRUE when the message was queued
+ * @note this function takes g_offline_messages_mutex after the other locks
  *
- * @note takes g_offline_messages_mutex (leaf lock)
+ * @return boole -> TRUE when the message was queued
  */
 boole identity_store__queue_offline_message(char *recipient_identity_hash, char *sender_identity_hash, char *sender_name, char *base64_encrypted_message)
 {
     uint64 i = 0;
-    uint64 message_length = 0;
+    int64 message_length_bytes = 0;
+    offline_chat_message_t replacement = { 0 };
+    offline_chat_message_t *slot = NULL_POINTER;
     uint64 messages_for_recipient = 0;
     int64 free_slot = -1;
     int64 oldest_slot = -1;
@@ -738,18 +733,23 @@ boole identity_store__queue_offline_message(char *recipient_identity_hash, char 
     }
 
     // check message length
-    message_length = clib__utf8_string_length(base64_encrypted_message);
-    if (message_length == 0 || message_length >= MAX_OFFLINE_MESSAGE_LENGTH)
+    message_length_bytes = clib__string_length(base64_encrypted_message, MAX_OFFLINE_MESSAGE_LENGTH);
+    if (message_length_bytes <= 0)
     {
         DBG_IDENTITIES log_info("%s", "queue_offline_message: empty or oversize message dropped \n");
+        return FALSE;
+    }
+
+    // prepare the sender details
+    if (!clib__string_copy(replacement.recipient_identity_hash, sizeof(replacement.recipient_identity_hash), recipient_identity_hash) || !clib__string_copy(replacement.sender_identity_hash, sizeof(replacement.sender_identity_hash), sender_identity_hash) || !clib__string_copy(replacement.sender_name, sizeof(replacement.sender_name), sender_name))
+    {
         return FALSE;
     }
 
     // lock the offline messages
     pthread_mutex_lock(&g_offline_messages_mutex);
 
-    // one pass: count what this recipient already has waiting, find a free slot, and remember the
-    // oldest entry of this recipient in case the per-identity limit is reached
+    // find a free slot and the oldest message for this recipient
     for (i = 0; i < MAX_OFFLINE_MESSAGES; i++)
     {
         if (g_offline_messages[i].is_used == FALSE)
@@ -773,15 +773,9 @@ boole identity_store__queue_offline_message(char *recipient_identity_hash, char 
         }
     }
 
-    // recipient is at their personal limit: drop their oldest to make room, so a busy conversation
-    // keeps the most recent messages instead of refusing new ones forever
+    // replace the oldest message when the recipient reaches the limit
     if (messages_for_recipient >= MAX_OFFLINE_MESSAGES_PER_IDENTITY && oldest_slot != -1)
     {
-        if (g_offline_messages[oldest_slot].base64_encrypted_message != NULL_POINTER)
-        {
-            memorymanager__free((nuint)g_offline_messages[oldest_slot].base64_encrypted_message);
-        }
-        clib__null_memory(&g_offline_messages[oldest_slot], sizeof(offline_chat_message_t));
         free_slot = oldest_slot;
     }
 
@@ -793,38 +787,30 @@ boole identity_store__queue_offline_message(char *recipient_identity_hash, char 
         return FALSE;
     }
 
-    // allocate the message copy
-    message_copy = (char *)memorymanager__allocate(message_length + 1, MEMALLOC_OFFLINE_MESSAGE);
+    // prepare before replacing
+    message_copy = (char *)memorymanager__allocate((uint64)message_length_bytes + 1, MEMALLOC_OFFLINE_MESSAGE);
     if (message_copy == NULL_POINTER)
     {
         pthread_mutex_unlock(&g_offline_messages_mutex);
         return FALSE;
     }
 
-    // copy the message
-    clib__null_memory(&g_offline_messages[free_slot], sizeof(offline_chat_message_t));
-    clib__copy_memory(base64_encrypted_message, message_copy, message_length, message_length);
+    // copy including terminator
+    clib__copy_memory(base64_encrypted_message, message_copy, message_length_bytes + 1, message_length_bytes + 1);
+    replacement.is_used = TRUE;
+    replacement.base64_encrypted_message = message_copy;
+    replacement.message_length = (uint64)message_length_bytes;
+    replacement.queued_unix_seconds = (int64)time(NULL_POINTER);
+    replacement.sequence_number = ++g_offline_message_sequence_counter;
 
-    // set the slot fields
-    g_offline_messages[free_slot].is_used = TRUE;
-    g_offline_messages[free_slot].base64_encrypted_message = message_copy;
-    g_offline_messages[free_slot].message_length = message_length;
-    g_offline_messages[free_slot].queued_unix_seconds = (int64)time(NULL_POINTER);
-    g_offline_message_sequence_counter++;
-    g_offline_messages[free_slot].sequence_number = g_offline_message_sequence_counter;
-
-    // copy recipient and sender
-    clib__string_copy(g_offline_messages[free_slot].recipient_identity_hash, sizeof(g_offline_messages[free_slot].recipient_identity_hash), recipient_identity_hash);
-
-    if (sender_identity_hash != NULL_POINTER)
+    // commit the replacement
+    slot = &g_offline_messages[free_slot];
+    if (slot->is_used)
     {
-        clib__string_copy(g_offline_messages[free_slot].sender_identity_hash, sizeof(g_offline_messages[free_slot].sender_identity_hash), sender_identity_hash);
+        memorymanager__free((nuint)slot->base64_encrypted_message);
     }
-
-    if (sender_name != NULL_POINTER)
-    {
-        clib__string_copy(g_offline_messages[free_slot].sender_name, sizeof(g_offline_messages[free_slot].sender_name), sender_name);
-    }
+    *slot = replacement;
+    clib__null_memory(&replacement, sizeof(replacement));
 
     DBG_IDENTITIES log_info("%s %llu %s", "queue_offline_message: queued as sequence", g_offline_messages[free_slot].sequence_number, "\n");
 
@@ -835,14 +821,13 @@ boole identity_store__queue_offline_message(char *recipient_identity_hash, char 
 }
 
 /**
- * @brief drops every queued message for one identity, freeing their payloads. used after delivery
- *        and when an identity is deleted from the store
+ * @brief releases all messages queued for an identity after delivery or deletion
  *
  * @param char* identity_hash -> whose messages to drop
  *
- * @return void
+ * @note this function takes g_offline_messages_mutex after the other locks
  *
- * @note takes g_offline_messages_mutex (leaf lock)
+ * @return void
  */
 void identity_store__free_offline_messages_for_identity(char *identity_hash)
 {
@@ -856,6 +841,8 @@ void identity_store__free_offline_messages_for_identity(char *identity_hash)
 
     // lock the offline messages
     pthread_mutex_lock(&g_offline_messages_mutex);
+
+    DBG_IDENTITIES log_info("%s", "clearing queued offline messages");
 
     // free matching messages
     for (i = 0; i < MAX_OFFLINE_MESSAGES; i++)
@@ -875,16 +862,15 @@ void identity_store__free_offline_messages_for_identity(char *identity_hash)
 }
 
 /**
- * @brief copies an identity's stored avatar (by hash) into out_buffer. out_buffer is always
- *        null-terminated, and the copy is truncated to out_buffer_size - 1 bytes
+ * @brief copies the saved avatar and reserves one byte for the string terminator
  *
  * @param char* identity_hash -> base64(SHA256(public_key)) of the identity to look up
  * @param char* out_buffer -> receives the stored base64 avatar, emptied first
  * @param uint64 out_buffer_size -> size of out_buffer in bytes, including the null terminator
  *
- * @note guarded by g_client_stored_data_mutex (a leaf lock)
+ * @note this function takes g_client_stored_data_mutex after the other locks
  *
- * @return boole -> TRUE only if the identity was found and held a non-empty avatar
+ * @return boole -> TRUE only if the identity was found and held a nonempty avatar
  */
 boole identity_store__get_identity_avatar_by_hash(char *identity_hash, char *out_buffer, uint64 out_buffer_size)
 {
@@ -923,24 +909,25 @@ boole identity_store__get_identity_avatar_by_hash(char *identity_hash, char *out
 }
 
 /**
- * @brief adds or removes a group on a stored identity, including an offline identity. Changes reach
- *        disk on the next settings save
- *
- * @details An entry without groups, an avatar or an offline key is removed. The caller must separately update any connected client with this identity
+ * @brief updates a stored group assignment for a connected or offline user
  *
  * @param char* identity_hash -> base64 hash of the identity to modify
  * @param uint64 group_id -> the group id to add or remove
  * @param boole add -> TRUE to add the group, FALSE to remove it
  *
- * @return boole -> TRUE if the identity existed (whether or not the group set actually changed)
+ * @attention the caller must update any connected client separately
  *
- * @note the store is guarded by g_client_stored_data_mutex, taken here (a leaf lock)
+ * @note this function takes g_client_stored_data_mutex after the other locks
+ *
+ * @note an entry without groups, an avatar or an offline key is removed
+ *
+ * @return boole -> TRUE only when group membership changed
  */
 boole identity_store__modify_identity_group_in_store(char *identity_hash, uint64 group_id, boole add)
 {
     uint64 i = 0;
     uint64 t = 0;
-    boole found_identity = FALSE;
+    boole changed = FALSE;
     boole has_group = FALSE;
     uint64 group_index = 0;
 
@@ -962,9 +949,6 @@ boole identity_store__modify_identity_group_in_store(char *identity_hash, uint64
             continue;
         }
 
-        // set the found flag
-        found_identity = TRUE;
-
         // find the group
         for (t = 0; t < g_client_stored_data[i].group_id_count; t++)
         {
@@ -983,6 +967,7 @@ boole identity_store__modify_identity_group_in_store(char *identity_hash, uint64
             {
                 g_client_stored_data[i].group_ids[g_client_stored_data[i].group_id_count] = group_id;
                 g_client_stored_data[i].group_id_count++;
+                changed = TRUE;
             }
         }
         else
@@ -995,6 +980,7 @@ boole identity_store__modify_identity_group_in_store(char *identity_hash, uint64
                     g_client_stored_data[i].group_ids[t] = g_client_stored_data[i].group_ids[t + 1];
                 }
                 g_client_stored_data[i].group_id_count--;
+                changed = TRUE;
 
                 // an identity with no groups left is dropped entirely, like everywhere else
                 if (g_client_stored_data[i].group_id_count == 0 && g_client_stored_data[i].raw_public_key[0] == 0 && g_client_stored_data[i].base64_avatar[0] == 0)
@@ -1004,7 +990,7 @@ boole identity_store__modify_identity_group_in_store(char *identity_hash, uint64
             }
         }
 
-        DBG_IDENTITIES log_info("%s %s %s %llu %s %s %s", "modify_identity_group:", (add == TRUE) ? "added" : "removed", "group", group_id, (add == TRUE) ? "to" : "from", "identity [", identity_hash);
+        DBG_IDENTITIES log_info("Stored group membership changed=%d", changed);
 
         break;
     }
@@ -1012,13 +998,15 @@ boole identity_store__modify_identity_group_in_store(char *identity_hash, uint64
     // unlock the identity store
     pthread_mutex_unlock(&g_client_stored_data_mutex);
 
-    return found_identity;
+    return changed;
 }
 
 /**
  * @brief removes a deleted group from saved memberships before its id can be reused
  *
- * @param group_id -> -> group being deleted
+ * @param uint64 group_id -> group being deleted
+ *
+ * @return void
  */
 void identity_store__remove_group_from_all_identities(uint64 group_id)
 {
@@ -1026,6 +1014,8 @@ void identity_store__remove_group_from_all_identities(uint64 group_id)
     uint64 source = 0;
     uint64 destination = 0;
     client_stored_data_t *identity = NULL_POINTER;
+
+    DBG_IDENTITIES log_info("%s", "removing a deleted group from saved identities");
 
     // remove from every identity
     pthread_mutex_lock(&g_client_stored_data_mutex);
@@ -1046,10 +1036,13 @@ void identity_store__remove_group_from_all_identities(uint64 group_id)
 }
 
 /**
- * @brief saves an offline messaging key only when the user's groups allow receiving offline
- *        messages. The caller holds the clients and groups locks
+ * @brief saves an offline messaging key only when the user's groups allow offline delivery
  *
- * @param client Connected user whose saved key is updated
+ * @param client_t* client -> connected user whose saved key is updated
+ *
+ * @attention the caller holds the clients and groups locks
+ *
+ * @return void
  */
 void identity_store__update_offline_public_key(client_t *client)
 {

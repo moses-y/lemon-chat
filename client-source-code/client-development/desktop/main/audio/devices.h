@@ -1,3 +1,5 @@
+// this file lists audio devices and resolves saved device selections
+
 #ifndef LEMON_DESKTOP_DEVICES_H
 #define LEMON_DESKTOP_DEVICES_H
 

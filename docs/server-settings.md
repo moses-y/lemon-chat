@@ -13,7 +13,7 @@ For the first login, follow [Administration](administration.md#open-the-admin-se
 1. Connect to the server.
 2. Click the **lock icon in the upper toolbar** to open **Admin Password**, enter your admin password in the **password** field, and select **send**. The [illustrated login steps](administration.md#open-the-admin-settings-with-the-password) show the icon and dialog.
 3. Open **Server administration** and choose the page for the options you need.
-4. Change the options, then select **Save all settings** in the fixed footer.
+4. Change the options, then select **Save settings** in the fixed footer.
 
 The footer saves changes across all eight settings pages. Groups, emojis and log settings keep their own save controls.
 
@@ -35,6 +35,12 @@ Suppose Alice wants to stop offering the browser download while keeping her curr
 Chat uses its own WebSocket listener, so both choices leave chat connections running. Alice can enable the page again from her existing client. The port and webroot remain the ones configured at startup; enabling a busy port fails and keeps the previous settings. First-time setup also asks which disabled behavior to use.
 
 If Alice enables **embed connection details**, each new download includes the current connection ports and typed connection passwords. Anyone who can download that page can read those passwords. Turning embedding off removes those details from subsequent responses; public client policy and theme defaults can still be supplied. It cannot erase a page or password someone downloaded earlier.
+
+### Administrator access
+
+When `is_admin_password_login_enabled` is true, the server accepts the administrator password. It defaults to true. To disable it safely, save an identity with Admin access first. See [Administrator access](administration.md#administrator-access) for both confirmation prompts and the way back in.
+
+The settings editor sends a new password only when you enter one. `new_admin_password` and `confirm_disable_admin_password_login` are [request fields](messages.md#client-request-save_server_settings). Do not add them to `server_settings.json`.
 
 ### The start page and the default themes
 
@@ -76,7 +82,7 @@ exposed as HTTP files.
 
 ## Keeping music bots for a restart
 
-Suppose Alice has a music bot with three uploaded songs and wants that playlist back after restarting. Uploads and playback normally stay in RAM. Selecting **Save all settings** also saves the music bots and their uploaded playlists by default. Under **Voice and video**, Alice can turn off **include music bots and uploaded playlists in this save** to save settings without updating the saved music. The checkbox keeps her choice after saving.
+Suppose Alice has a music bot with three uploaded songs and wants that playlist back after restarting. Under **Voice and video**, she chooses **Save settings and music**. A regular **Save settings** leaves the saved playlist alone. If the server offers **Import older playlist**, Alice can explicitly import an older snapshot awaiting recovery.
 
 The server collects the bot names, permanent channels, playlist slots, song names, uploaded MP3 bytes and paused state into one snapshot. It writes a separate `music-bots-<random>.bin` file beside `server_settings.json`, which stores only the file reference. A later save that includes music replaces that snapshot and removes the previous copy. No snapshot file is created when there are no bots. Incomplete uploads must finish before a music save, and a snapshot's playlist data is limited to 1 GiB.
 
@@ -106,7 +112,7 @@ Restoration needs the passwords and types used **when the snapshot was saved**, 
 
 If Alice restarts with different keys, the server keeps the snapshot and shows a restoration warning in server settings. She can supply the original typed passwords and select **Retry restoration**, or explicitly choose **Clear from disk**. Recovery passwords are used only for that attempt and do not replace connection passwords or get saved to the settings file. Leaving the recovery list empty retries with the current server keys.
 
-Wrong keys, damaged data, unavailable channels, insufficient client slots or insufficient RAM leave the saved file in place. Restoration rolls back partially created bots. A failed snapshot cannot be overwritten until the failure is resolved or the saved file is explicitly deleted. To save other settings in the meantime, turn off **include music bots and uploaded playlists in this save**; the saved music remains on disk. The delete button asks for confirmation because unrestored songs would be lost. Songs already in RAM remain available.
+Wrong keys, damaged data, missing channels or insufficient client slots or RAM can prevent restoration. The server keeps the snapshot for recovery. Use **Save settings** to save unrelated changes while recovery is pending. **Clear from disk** removes both saved copies after confirmation. Songs already in RAM remain available.
 
 Restoration does not delete or rewrite the saved file, and the same playlist cannot be restored
 twice during one server run. If **Clear from disk** cannot overwrite, flush or delete a file,
@@ -174,7 +180,7 @@ Hiding the public list does not stop clients from receiving the settings they ne
 | Voice and video | Audio, video, music bot audio, connection methods, connection cooldown, scrolling song names, and saving or restoring music bots and playlists. |
 | Browser page | Serving the browser client, behavior when HTTP is disabled, embedded connection details, the start page buttons, and the default themes. |
 
-For example, if people should attach documents to a conversation, open **Chat and files**, enable **allow file uploads in chat**, and choose the maximum file size. Select **Save all settings** after reviewing the values.
+For example, if people should attach documents to a conversation, open **Chat and files**, enable **allow file uploads in chat**, and choose the maximum file size. Select **Save settings** after reviewing the values.
 
 ![Chat and files page with private messages and file uploads enabled, a 12 MB file limit and a 4 MB picture limit.](images/server-chat-upload-settings.jpg)
 
@@ -191,6 +197,19 @@ Suppose you now want to lower that count to 3. Channels with IDs 3 and 4 would f
 Raising the count allocates more slots immediately after a successful save; restarting is unnecessary. A failed allocation or save keeps the previous array and count. Both growth and shrinkage preserve the retained channels and their members.
 
 The setting accepts whole numbers from **1 to 2147483647**, subject to available memory and the platform's allocation size. The upper value comes from the channel-ID format; it is not a promise that a machine can allocate that many channels. **100 is the default, not a fixed capacity.** A count of 1 allows only root. Setup asks for this count, and the settings file stores it as `"max_channel_count": 5`. Older files without the field use 100. Invalid file values or saved channel IDs outside the configured array stop startup with an explanation; invalid live updates leave the current settings unchanged.
+
+### Allow pictures
+
+Suppose you want people to share pictures in a channel while keeping them out of private chats. In **Chat and files**, enable **allow pictures** and set **allow pictures in** to **Channels only**. Save the settings. The server checks the destination when it accepts the upload and again when the upload finishes.
+
+| Selection | `is_chat_picture_allowed` | `chat_picture_scope` |
+| --- | --- | --- |
+| All chats | `true` | `"all"` |
+| Channels only | `true` | `"channel"` |
+| Private chats only | `true` | `"private"` |
+| Pictures disabled | `false` | The saved selection has no effect until pictures are enabled again. |
+
+Private messaging must also be enabled for direct pictures. The sender still needs permission. File attachments and avatars have separate settings.
 
 ### Blocking incoming attachments
 
@@ -216,7 +235,7 @@ This choice applies to audio and video. The main chat connection always uses Web
 
 ![Voice and video page with audio and video enabled and audio and video connections set to WebSocket only.](images/server-audio-video-settings.jpg)
 
-*Find **audio and video connections** under **Voice and video**. Here the server allows both audio and video, using WebSocket only. Select **Save all settings** to apply your selection.*
+*Find **audio and video connections** under **Voice and video**. Here the server allows both audio and video, using WebSocket only. Select **Save settings** to apply your selection.*
 
 Choosing **WebSocket only** allows audio and video without WebRTC. The client opens separate audio and video WebSockets at the same server address and port as the main chat connection.
 
@@ -231,6 +250,10 @@ The server and the channel must both allow audio before users can send audio. Th
 Video streaming is off in the server's default settings. The browser's **Create Channel** dialog also starts with **Enable Streaming** off, so enable streaming on both the server and the channel. A channel can have only one screen share or video stream at a time.
 
 ## Connection handling
+
+### Outgoing WebSocket queue
+
+`outgoing_queue_mib` in `server_settings.json` controls the memory budget for outgoing chat queues. The default `0` selects automatic sizing. For example, `256` sets a budget of 256 MiB. Enter a nonnegative whole number that fits the platform after conversion to bytes. The server reads this setting at startup. It is separate from the attachment size limits and the browser settings request.
 
 ### Login and identity options
 
@@ -263,6 +286,8 @@ For example, with idle mode disabled, a client sends a valid upload chunk 70 sec
 **Additional WebSocket ping check** is a separate connection check. It is off by default. Changing one of these options does not change the other.
 
 ### Sharing files over a slow connection
+
+If Alex and Jamie receive the same file, Jamie can continue receiving chunks while Alex’s connection is busy. The server tracks progress separately for each recipient. A [file_receive_cancelled](messages.md#server-response-file_receive_cancelled) message tells the affected client which partial transfer to discard.
 
 When an upload fills the browser's outgoing buffer beyond 64 KiB, the browser waits before sending the next file chunk. It checks for room again every 25 milliseconds. Chat and keep-alive messages can still be queued while the upload waits. A chunk already handed to the socket cannot be overtaken, so this pacing keeps the upload backlog small rather than removing network delays. If no room becomes available within two minutes, the upload stops and can be retried.
 

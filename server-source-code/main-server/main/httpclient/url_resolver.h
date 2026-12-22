@@ -1,3 +1,5 @@
+// this file declares the queue for link preview requests
+
 #ifndef URL_RESOLVER_H
 #define URL_RESOLVER_H
 

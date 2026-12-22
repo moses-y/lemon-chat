@@ -1,3 +1,5 @@
+// this file handles secondary clicks and dismisses open menus
+
 #ifdef _WIN32
 #include <windows.h>
 #include <commctrl.h>
@@ -9,11 +11,62 @@
 #include "platform/memory.h"
 #include "widget_registry.h"
 
+// static function declarations
+static void _ui_pointer_internal__down(gui_node_t *node, int64 x, int64 y, int64 button);
+#ifdef _WIN32
+static LRESULT CALLBACK _ui_pointer_internal__window(HWND window, UINT message, WPARAM word, LPARAM data, UINT_PTR identifier, DWORD_PTR context);
+static BOOL CALLBACK _ui_pointer_internal__attach(HWND window, LPARAM context);
+#endif
+
+// file globals
 static widget_vtable_t g_pointer_widgets[GUI_NODE_TYPE__COUNT];
 static void (*g_pointer_down[GUI_NODE_TYPE__COUNT])(gui_node_t *, int64, int64, int64);
 
-// declarations
-static void _ui_pointer_internal__down(gui_node_t *node, int64 x, int64 y, int64 button);
+#ifdef _WIN32
+static boole g_pointer_installed;
+static boole g_pointer_pressed;
+#endif
+
+/**
+ * @brief installs the Windows secondary button adapter. Other backends already deliver these events
+ *
+ * @return boole -> TRUE when native pointer input is ready
+ */
+boole desktop_ui_pointer__initialize(void)
+{
+    const widget_vtable_t *original = NULL_POINTER;
+    int64 type = 0;
+
+    // replace every press function
+    for (type = 0; type < GUI_NODE_TYPE__COUNT; type++)
+    {
+        original = widget_registry__get((gui_node_type_e)type);
+        if (original && original->on_mouse_down != _ui_pointer_internal__down)
+        {
+            g_pointer_widgets[type] = *original;
+            g_pointer_down[type] = original->on_mouse_down;
+            g_pointer_widgets[type].on_mouse_down = _ui_pointer_internal__down;
+            widget_registry__register((gui_node_type_e)type, &g_pointer_widgets[type]);
+        }
+    }
+#ifdef _WIN32
+    // search the thread windows
+    if (!g_pointer_installed)
+    {
+        EnumThreadWindows(GetCurrentThreadId(), _ui_pointer_internal__attach, 0);
+    }
+    DBG_DESKTOP
+    {
+        if (!g_pointer_installed)
+        {
+            DBG_DESKTOP_LOG("Could not install Windows pointer handling.");
+        }
+    }
+    return g_pointer_installed;
+#else
+    return TRUE;
+#endif
+}
 
 /**
  * @brief keeps secondary clicks on tree rows and dismisses popups on the first outside press
@@ -27,10 +80,12 @@ static void _ui_pointer_internal__down(gui_node_t *node, int64 x, int64 y, int64
  */
 static void _ui_pointer_internal__down(gui_node_t *node, int64 x, int64 y, int64 button)
 {
-    gui_node_t *parent = node;
+    gui_node_t *parent = NULL_POINTER;
     boole row = FALSE;
     boole tree = FALSE;
     boole menu = FALSE;
+
+    parent = node;
 
     // search the parent nodes
     while (parent)
@@ -69,13 +124,6 @@ static void _ui_pointer_internal__down(gui_node_t *node, int64 x, int64 y, int64
 }
 
 #ifdef _WIN32
-static boole g_pointer_installed;
-static boole g_pointer_pressed;
-
-// declarations
-static LRESULT CALLBACK _ui_pointer_internal__window(HWND window, UINT message, WPARAM word, LPARAM data, UINT_PTR identifier, DWORD_PTR context);
-static BOOL CALLBACK _ui_pointer_internal__attach(HWND window, LPARAM context);
-
 /**
  * @brief forwards secondary clicks missing from the current Windows backend, on this window's UI thread
  *
@@ -90,9 +138,13 @@ static BOOL CALLBACK _ui_pointer_internal__attach(HWND window, LPARAM context);
  */
 static LRESULT CALLBACK _ui_pointer_internal__window(HWND window, UINT message, WPARAM word, LPARAM data, UINT_PTR identifier, DWORD_PTR context)
 {
-    int64 x = (SHORT)LOWORD(data);
-    int64 y = (SHORT)HIWORD(data);
+    int64 x = 0;
+    int64 y = 0;
+
     (void)context;
+
+    x = (SHORT)LOWORD(data);
+    y = (SHORT)HIWORD(data);
 
     // send the right press
     if (message == WM_RBUTTONDOWN)
@@ -146,6 +198,7 @@ static LRESULT CALLBACK _ui_pointer_internal__window(HWND window, UINT message, 
 static BOOL CALLBACK _ui_pointer_internal__attach(HWND window, LPARAM context)
 {
     wchar_t name[64] = { 0 };
+
     (void)context;
 
     // attach to the window
@@ -159,37 +212,3 @@ static BOOL CALLBACK _ui_pointer_internal__attach(HWND window, LPARAM context)
     return !g_pointer_installed;
 }
 #endif
-
-/**
- * @brief installs the Windows secondary button adapter. Other backends already deliver these events
- *
- * @return boole -> TRUE when native pointer input is ready
- */
-boole desktop_ui_pointer__initialize(void)
-{
-    const widget_vtable_t *original = NULL_POINTER;
-    int64 type = 0;
-
-    // replace every press function
-    for (type = 0; type < GUI_NODE_TYPE__COUNT; type++)
-    {
-        original = widget_registry__get((gui_node_type_e)type);
-        if (original && original->on_mouse_down != _ui_pointer_internal__down)
-        {
-            g_pointer_widgets[type] = *original;
-            g_pointer_down[type] = original->on_mouse_down;
-            g_pointer_widgets[type].on_mouse_down = _ui_pointer_internal__down;
-            widget_registry__register((gui_node_type_e)type, &g_pointer_widgets[type]);
-        }
-    }
-#ifdef _WIN32
-    // search the thread windows
-    if (!g_pointer_installed)
-    {
-        EnumThreadWindows(GetCurrentThreadId(), _ui_pointer_internal__attach, 0);
-    }
-    return g_pointer_installed;
-#else
-    return TRUE;
-#endif
-}

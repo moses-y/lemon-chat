@@ -1,4 +1,5 @@
 // this file checks incoming chat messages, edits, typing notifications, pokes and URL preview requests
+
 #include "client_msg.h"
 #include "../../core/permissions.h"
 #include <string.h>
@@ -12,125 +13,23 @@
 #include "../../../third-party/rxi-log/log.h"
 #include "../../../third-party/zhicheng/base64.h"
 
+// local defines
 // the purposes a direct message can name in its "purpose" field
-#define DIRECT_MESSAGE_PURPOSE_CONVERSATION "conversation"
-#define DIRECT_MESSAGE_PURPOSE_CHANNEL_KEYS "channel_keys"
-#define DIRECT_MESSAGE_PURPOSE_SEEN_RECEIPT "seen_receipt"
+#define LOCAL_DEFINE__DIRECT_MESSAGE_PURPOSE_CONVERSATION "conversation"
+#define LOCAL_DEFINE__DIRECT_MESSAGE_PURPOSE_CHANNEL_KEYS "channel_keys"
+#define LOCAL_DEFINE__DIRECT_MESSAGE_PURPOSE_SEEN_RECEIPT "seen_receipt"
 
-// declarations
+// static function declarations
+static boole _client_msg_chat_internal__is_json_chat_message_format_valid(cJSON *json_root, uint64 client_id);
 static cstring _client_msg_chat_internal__read_direct_message_purpose(cJSON *json_message_object);
 static cstring _client_msg_chat_internal__channel_message_refusal(client_t *sender, channel_t *channel);
-static boole _client_msg_chat_internal__is_json_chat_message_format_valid(cJSON *json_root, uint64 client_id);
 static void _client_msg_chat_internal__process_chat_message_action(cJSON *json_root, uint64 sender_client_id, char *outbound_action_type, boole is_edit);
 static boole _client_msg_chat_internal__is_json_poke_client_request_format_valid(cJSON *json_root, uint64 client_id);
 static boole _client_msg_chat_internal__is_offline_chat_message_valid(cJSON *json_root);
 static boole _client_msg_chat_internal__is_call_idle_client_message_valid(cJSON *json_root);
 
 /**
- * @brief verifies if received json has needed keys and values
- *
- * @param cJSON* json_root -> the parsed client request
- * @param uint64 client_id -> id of the client
- *
- * @note this function is used for processing four different kinds of client messages, direct chat message, channel chat message, direct chat picture, channel chat picture
- *
- * @return boole
- */
-static boole _client_msg_chat_internal__is_json_chat_message_format_valid(cJSON *json_root, uint64 client_id)
-{
-    cJSON *json_chat_message_value = NULL_POINTER;
-    cJSON *json_receiver_id = NULL_POINTER;
-    cJSON *json_local_message_id = NULL_POINTER;
-    cJSON *json_message_object = NULL_POINTER;
-    uint64 validated_id = 0;
-    uint64 receiver_count = g_server_settings.max_client_count > g_server_settings.max_channel_count ? g_server_settings.max_client_count : g_server_settings.max_channel_count;
-
-    // existence of "message" has already been checked at this point
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-
-    // json_message_object exists, continue validating received json
-    json_chat_message_value = cJSON_GetObjectItemCaseSensitive(json_message_object, "value");
-    if (cJSON_IsString(json_chat_message_value) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(json_chat_message_value) \n");
-        return FALSE;
-    }
-
-    // refuse a null value
-    if (json_chat_message_value->valuestring == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_chat_message_value->valuestring == NULL \n");
-        return FALSE;
-    }
-
-    // refuse an empty value
-    if (clib__utf8_string_length(json_chat_message_value->valuestring) == 0)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " clib__utf8_string_length(json_chat_message_value->valuestring) \n");
-        return FALSE;
-    }
-
-    // reserve space for base64 expansion, sender fields and the transport envelope
-    // reject values that would exceed the configured WebSocket frame limit
-    if (clib__utf8_string_length_check_max_length(json_chat_message_value->valuestring, (int64)((g_server_settings.websocket_message_max_length * 3) / 4 - 2048)) == -1)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " chat message value too large \n");
-        return FALSE;
-    }
-
-    // check the receiver id
-    json_receiver_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "receiver_id");
-    if (receiver_count == 0 || util__json_read_uint64(json_receiver_id, receiver_count - 1, &validated_id) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsNumber(json_receiver_id) \n");
-        return FALSE;
-    }
-
-    // check local message id
-    json_local_message_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "local_message_id");
-    if (util__json_read_uint64(json_local_message_id, 9007199254740991ULL, &validated_id) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsNumber(json_local_message_id) \n");
-        return FALSE;
-    }
-
-    return TRUE;
-}
-
-/**
- * @brief reads the sender's declared purpose for permission checks
- *        direct message content remains encrypted for the receiver and unreadable here
- *        the receiver checks that decrypted content matches the declared purpose
- *        the conversation purpose covers text, edits, reactions and closing a conversation
- *
- * @param cJSON* json_message_object -> the "message" object of the request
- *
- * @return cstring -> DIRECT_MESSAGE_PURPOSE_CHANNEL_KEYS, DIRECT_MESSAGE_PURPOSE_SEEN_RECEIPT or DIRECT_MESSAGE_PURPOSE_CONVERSATION; a request that names no purpose or an unknown one is handled as conversation content
- */
-static cstring _client_msg_chat_internal__read_direct_message_purpose(cJSON *json_message_object)
-{
-    cJSON *json_purpose = cJSON_GetObjectItemCaseSensitive(json_message_object, "purpose");
-
-    // default is conversation
-    if (cJSON_IsString(json_purpose) == FALSE || json_purpose->valuestring == NULL_POINTER)
-    {
-        return DIRECT_MESSAGE_PURPOSE_CONVERSATION;
-    }
-
-    // known purposes
-    if (clib__strcmp(json_purpose->valuestring, DIRECT_MESSAGE_PURPOSE_CHANNEL_KEYS) == 0)
-    {
-        return DIRECT_MESSAGE_PURPOSE_CHANNEL_KEYS;
-    }
-    if (clib__strcmp(json_purpose->valuestring, DIRECT_MESSAGE_PURPOSE_SEEN_RECEIPT) == 0)
-    {
-        return DIRECT_MESSAGE_PURPOSE_SEEN_RECEIPT;
-    }
-    return DIRECT_MESSAGE_PURPOSE_CONVERSATION;
-}
-
-/**
- * @brief this function processes direct chat message
+ * @brief processes direct chat message
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 sender_client_id -> id of the client that sent the request
@@ -200,9 +99,9 @@ void client_msg__chat__process_direct_chat_message(cJSON *json_root, uint64 send
     is_receiver_music_bot = receiver->is_music_bot;
 
     // channel keys
-    if (clib__strcmp(purpose, DIRECT_MESSAGE_PURPOSE_CHANNEL_KEYS) == 0)
+    if (clib__strcmp(purpose, LOCAL_DEFINE__DIRECT_MESSAGE_PURPOSE_CHANNEL_KEYS) == 0)
     {
-        // channel keys always reach the members of the sender's channel; no other check applies
+        // distribute channel keys only within the sender's channel
         if (is_receiver_existing == FALSE || sender->is_idle == TRUE || is_receiver_idle == TRUE || sender->channel_id != receiver->channel_id)
         {
             clib__unlock(&g_clients_global_rwlock_guard);
@@ -211,7 +110,7 @@ void client_msg__chat__process_direct_chat_message(cJSON *json_root, uint64 send
     }
     else
     {
-        // private messaging can be switched off for the whole server; music bots still receive messages
+        // allow music bot messages when private chat is disabled
         if (g_server_settings.is_private_messaging_allowed == FALSE && is_receiver_music_bot == FALSE)
         {
             DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client_msg__chat__process_direct_chat_message client : ", sender_client_id, " private messages are disabled on this server \n");
@@ -219,8 +118,8 @@ void client_msg__chat__process_direct_chat_message(cJSON *json_root, uint64 send
             return;
         }
 
-        // a read receipt needs no permission; it is dropped without a notice when it cannot be delivered
-        is_receipt = (boole)(clib__strcmp(purpose, DIRECT_MESSAGE_PURPOSE_SEEN_RECEIPT) == 0);
+        // silently drop undeliverable read receipts
+        is_receipt = (boole)(clib__strcmp(purpose, LOCAL_DEFINE__DIRECT_MESSAGE_PURPOSE_SEEN_RECEIPT) == 0);
 
         // require both the server setting and permission to message an idle recipient
         if (is_receiver_idle == TRUE && (g_server_settings.is_sending_text_to_idle_clients_allowed == FALSE || permissions__is_allowed(sender, PERMISSION_MESSAGE_IDLE_CLIENTS) == FALSE))
@@ -267,32 +166,7 @@ void client_msg__chat__process_direct_chat_message(cJSON *json_root, uint64 send
 }
 
 /**
- * @brief checks whether a client may send or edit text in the channel it is in
- *
- * @param client_t* sender -> client making the request, with the clients lock held
- * @param channel_t* channel -> the sender's channel, with the channels lock held
- *
- * @return cstring -> NULL_POINTER when allowed; otherwise the name of the permission or power that refused it
- */
-static cstring _client_msg_chat_internal__channel_message_refusal(client_t *sender, channel_t *channel)
-{
-    // check the send permission
-    if (permissions__is_allowed(sender, PERMISSION_SEND_CHANNEL_MESSAGES) == FALSE)
-    {
-        return permissions__name(PERMISSION_SEND_CHANNEL_MESSAGES);
-    }
-
-    // check the channel power
-    if (permissions__can_use_channel(sender, channel, PERMISSION_CHANNEL_MESSAGE_POWER) == FALSE)
-    {
-        return permissions__power_name(PERMISSION_CHANNEL_MESSAGE_POWER);
-    }
-    return NULL_POINTER;
-}
-
-/**
- * @brief this function processes a channel chat message, broadcasting it to clients in the sender's
- *        channel
+ * @brief broadcasts a chat message to clients in the sender's channel
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 sender_client_id -> id of the client that sent the request
@@ -303,7 +177,7 @@ void client_msg__chat__process_channel_chat_message(cJSON *json_root, uint64 sen
 {
     boole is_channel_existing = FALSE;
 
-    // cJSON* json_receiver_id = 0; json contains this ID, but it is not needed. id of channel is taken from sender's client struct
+    // use the channel from the sender's current session
     cJSON *json_local_message_id = NULL_POINTER;
     cJSON *json_chat_message_value = NULL_POINTER;
     cJSON *json_message_object = NULL_POINTER;
@@ -377,8 +251,497 @@ channel_message_done:
 }
 
 /**
- * @brief validates and forwards a message action with the requester's identity and admin status
- *        recipients decide whether the requester may change their stored message
+ * @brief forwards a deletion request to the original conversation
+ *
+ * @param cJSON* json_root -> the parsed client request
+ * @param uint64 sender_client_id -> id of the client that sent the request
+ *
+ * @return void
+ */
+void client_msg__chat__process_delete_chat_message_request(cJSON *json_root, uint64 sender_client_id)
+{
+    _client_msg_chat_internal__process_chat_message_action(json_root, sender_client_id, "chat_message_delete", FALSE);
+}
+
+/**
+ * @brief forwards an edit request to the original conversation
+ *
+ * @param cJSON* json_root -> the parsed client request
+ * @param uint64 sender_client_id -> id of the client that sent the request
+ *
+ * @return void
+ */
+void client_msg__chat__process_edit_chat_message_request(cJSON *json_root, uint64 sender_client_id)
+{
+    _client_msg_chat_internal__process_chat_message_action(json_root, sender_client_id, "chat_message_edit", TRUE);
+}
+
+/**
+ * @brief forwards a poke to the requested client
+ *
+ * @param cJSON* json_root -> the parsed client request
+ * @param uint64 sender_client_id -> id of the client that sent the request
+ *
+ * @return void
+ */
+void client_msg__chat__process_poke_client_request(cJSON *json_root, uint64 sender_client_id)
+{
+    cJSON *json_message_object = NULL_POINTER;
+    cJSON *json_receiver_id = NULL_POINTER;
+    cJSON *json_poke_message = NULL_POINTER;
+    cstring refusal = NULL_POINTER;
+
+    // check the spam protection
+    if (base__is_request_allowed_based_on_spam_protection(sender_client_id) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "client_msg__chat__process_poke_client_request base__is_request_allowed_based_on_spam_protection == FALSE \n");
+        return;
+    }
+
+    // check the poke request
+    if (_client_msg_chat_internal__is_json_poke_client_request_format_valid(json_root, sender_client_id) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "client_msg__chat__process_poke_client_request client_msg__is_json_poke_client_request_format_valid == FALSE \n");
+        return;
+    }
+
+    // read message and receiver
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+
+    json_poke_message = cJSON_GetObjectItemCaseSensitive(json_message_object, "poke_message");
+    json_receiver_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "client_id");
+
+    // lock the clients
+    clib__read_lock(&g_clients_global_rwlock_guard);
+    if (base__is_current_client_request(sender_client_id) == FALSE)
+    {
+        clib__unlock(&g_clients_global_rwlock_guard);
+        return;
+    }
+
+    // check rights, send poke
+    if (g_clients_array[json_receiver_id->valueint].is_authenticated == TRUE)
+    {
+        // the sender needs the poke permission and enough poke power against the receiver's protection
+        refusal = permissions__contact_refusal(&g_clients_array[sender_client_id], &g_clients_array[json_receiver_id->valueint], PERMISSION_SEND_POKES);
+        if (refusal != NULL_POINTER)
+        {
+            server_msg__administration__send_permission_denied_to_single_client(&g_clients_array[sender_client_id], refusal);
+        }
+        else
+        {
+            server_msg__chat__send_poke_to_single_client(&g_clients_array[json_receiver_id->valueint], &g_clients_array[sender_client_id], json_poke_message->valuestring);
+        }
+    }
+
+    // unlock the clients
+    clib__unlock(&g_clients_global_rwlock_guard);
+}
+
+/**
+ * @brief forwards typing metadata when enabled. No message content is sent or stored
+ *
+ * @param cJSON* json_root -> the parsed client request
+ * @param uint64 sender_client_id -> id of the client that is typing
+ *
+ * @attention this function takes the clients read lock
+ *
+ * @return void
+ */
+void client_msg__chat__process_typing_indicator_request(cJSON *json_root, uint64 sender_client_id)
+{
+    boole is_direct_message = FALSE;
+    cJSON *json_message_object = NULL_POINTER;
+    cJSON *json_receiver_type = NULL_POINTER;
+    cJSON *json_receiver_id = NULL_POINTER;
+    uint64 receiver_id = 0;
+    uint64 receiver_count = 0;
+
+    // check the typing setting
+    if (g_server_settings.is_typing_indicator_allowed == FALSE)
+    {
+        return;
+    }
+
+    // check the spam protection
+    if (base__is_request_allowed_based_on_spam_protection(sender_client_id) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "client_msg__chat__process_typing_indicator_request spam protection == FALSE \n");
+        return;
+    }
+
+    // check the message object
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    if (json_message_object == NULL_POINTER)
+    {
+        return;
+    }
+
+    // read the receiver fields
+    json_receiver_type = cJSON_GetObjectItemCaseSensitive(json_message_object, "receiver_type");
+    json_receiver_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "receiver_id");
+
+    // check the receiver type
+    if (cJSON_IsString(json_receiver_type) == FALSE || json_receiver_type->valuestring == NULL_POINTER)
+    {
+        return;
+    }
+
+    // allow user or channel
+    is_direct_message = clib__is_string_equal(json_receiver_type->valuestring, "user");
+
+    if (is_direct_message == FALSE && clib__is_string_equal(json_receiver_type->valuestring, "channel") == FALSE)
+    {
+        // only those two kinds of conversation exist
+        return;
+    }
+
+    // check the receiver id
+    receiver_count = is_direct_message == TRUE ? g_server_settings.max_client_count : g_server_settings.max_channel_count;
+    if (receiver_count == 0 || util__json_read_uint64(json_receiver_id, receiver_count - 1, &receiver_id) == FALSE)
+    {
+        return;
+    }
+
+    // lock the clients
+    clib__read_lock(&g_clients_global_rwlock_guard);
+    if (base__is_current_client_request(sender_client_id) == FALSE)
+    {
+        goto label_client_msg__process_typing_indicator_request_end;
+    }
+
+    // limit typing indicators to the sender's channel
+    if (is_direct_message == FALSE && g_clients_array[sender_client_id].channel_id != receiver_id)
+    {
+        goto label_client_msg__process_typing_indicator_request_end;
+    }
+
+    // a client that may not send a direct message to somebody may not announce typing to them either
+    if (is_direct_message == TRUE && (g_server_settings.is_private_messaging_allowed == FALSE || permissions__contact_refusal(&g_clients_array[sender_client_id], &g_clients_array[receiver_id], PERMISSION_SEND_DIRECT_MESSAGES) != NULL_POINTER))
+    {
+        goto label_client_msg__process_typing_indicator_request_end;
+    }
+
+    // send the typing indicator
+    server_msg__chat__send_typing_indicator(&g_clients_array[sender_client_id], json_receiver_type->valuestring, receiver_id);
+
+label_client_msg__process_typing_indicator_request_end:
+    // unlock the clients
+    clib__unlock(&g_clients_global_rwlock_guard);
+}
+
+/**
+ * @brief queues an offline message and tells the sender whether it was stored
+ *
+ * @param cJSON* json_root -> request containing the recipient identity and encrypted message
+ * @param uint64 sender_client_id -> client sending the message
+ *
+ * @return void
+ */
+void client_msg__chat__process_offline_chat_message(cJSON *json_root, uint64 sender_client_id)
+{
+    client_t *sender = NULL_POINTER;
+    cJSON *message = NULL_POINTER;
+    cJSON *id = NULL_POINTER;
+    char *recipient = NULL_POINTER;
+    cstring result = "invalid";
+    char sender_hash[IDENTITY_HASH_MAX_LENGTH] = { 0 };
+    char connected_hash[IDENTITY_HASH_MAX_LENGTH] = { 0 };
+    uint64 i = 0;
+    uint64 local_message_id = 0;
+    boole stored = FALSE;
+
+    // identify the request
+    message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    id = cJSON_GetObjectItemCaseSensitive(message, "local_message_id");
+    if (id != NULL_POINTER && !util__json_read_uint64(id, 9007199254740991ULL, &local_message_id))
+    {
+        return;
+    }
+
+    // retain the original sender
+    clib__read_lock(&g_clients_global_rwlock_guard);
+    if (!base__is_current_client_request(sender_client_id))
+    {
+        clib__unlock(&g_clients_global_rwlock_guard);
+        return;
+    }
+
+    // validate the message
+    sender = &g_clients_array[sender_client_id];
+    if (!_client_msg_chat_internal__is_offline_chat_message_valid(json_root))
+    {
+        goto label_offline_message_end;
+    }
+    recipient = cJSON_GetObjectItemCaseSensitive(message, "recipient_identity_hash")->valuestring;
+
+    // check both permissions
+    if (!g_server_settings.is_identity_storage_enabled || !g_server_settings.is_offline_messaging_allowed || !permissions__is_allowed(sender, PERMISSION_SEND_OFFLINE_MESSAGES) || !permissions__is_identity_allowed(recipient, PERMISSION_RECEIVE_OFFLINE_MESSAGES))
+    {
+        result = "not_allowed";
+        if (id == NULL_POINTER)
+        {
+            server_msg__administration__send_access_denied_to_single_client(sender, NULL_POINTER);
+        }
+        goto label_offline_message_end;
+    }
+
+    // recipient must be offline
+    for (i = 0; i < (uint64)g_server_settings.max_client_count; i++)
+    {
+        if (g_clients_array[i].is_existing == FALSE || g_clients_array[i].is_authenticated == FALSE || g_clients_array[i].public_key[0] == 0)
+        {
+            continue;
+        }
+        util__hash_password_to_base64(g_clients_array[i].public_key, connected_hash, sizeof(connected_hash));
+        if (clib__is_string_equal(connected_hash, recipient) == TRUE)
+        {
+            result = "online";
+            goto label_offline_message_end;
+        }
+    }
+
+    // store the offline message
+    util__hash_password_to_base64(sender->public_key, sender_hash, sizeof(sender_hash));
+    DBG_CLIENT_MESSAGE log_info("Submitting offline message for storage");
+    stored = identity_store__queue_offline_message(recipient, sender_hash, sender->username, cJSON_GetObjectItemCaseSensitive(message, "value")->valuestring);
+    result = stored ? "queued" : "storage_unavailable";
+
+label_offline_message_end:
+    // report the outcome
+    server_msg__chat__send_offline_message_result(sender, local_message_id, result);
+    clib__unlock(&g_clients_global_rwlock_guard);
+}
+
+/**
+ * @brief processes a request to call an idle client (notify them so they can come back)
+ *
+ * @param cJSON* json_root -> the parsed client request
+ * @param uint64 sender_client_id -> id of the client that sent the request
+ *
+ * @return void
+ */
+void client_msg__chat__process_call_idle_client_message(cJSON *json_root, uint64 sender_client_id)
+{
+    boole is_invalid_caller = FALSE;
+    boole is_unavailable_callee = FALSE;
+    client_t *caller = NULL_POINTER;
+    client_t *callee = NULL_POINTER;
+    cJSON *json_message_object = NULL_POINTER;
+    cJSON *json_callee_client_id = NULL_POINTER;
+
+    // check the call request
+    if (_client_msg_chat_internal__is_call_idle_client_message_valid(json_root) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "client_msg__chat__process_call_idle_client_message is not valid");
+        return;
+    }
+
+    // read the callee id
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    json_callee_client_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "client_id");
+
+    // lock the clients
+    clib__write_lock(&g_clients_global_rwlock_guard);
+
+    // recheck the sender under the write lock
+    caller = &g_clients_array[sender_client_id];
+
+    // caller must be authenticated
+    is_invalid_caller = (base__is_current_client_request(sender_client_id) == FALSE) || (caller->is_authenticated == FALSE || caller->is_existing == FALSE);
+    if (is_invalid_caller == TRUE)
+    {
+        goto label_client_msg__process_call_idle_client_message_end;
+    }
+
+    // check the call permission
+    if (g_server_settings.is_idle_mode_allowed == FALSE || permissions__is_allowed(caller, PERMISSION_CALL_IDLE_CLIENTS) == FALSE)
+    {
+        server_msg__administration__send_permission_denied_to_single_client(caller, g_server_settings.is_idle_mode_allowed == TRUE ? permissions__name(PERMISSION_CALL_IDLE_CLIENTS) : NULL_POINTER);
+        goto label_client_msg__process_call_idle_client_message_end;
+    }
+
+    // find the callee
+    callee = &g_clients_array[json_callee_client_id->valueint];
+
+    // callee must be idle
+    is_unavailable_callee = callee->is_authenticated == FALSE || callee->is_existing == FALSE || callee->is_idle == FALSE || callee->is_music_bot == TRUE;
+    if (is_unavailable_callee == TRUE)
+    {
+        goto label_client_msg__process_call_idle_client_message_end;
+    }
+
+    // send the call event
+    server_msg__channel__send_call_event_to_idle_client(callee, caller);
+
+label_client_msg__process_call_idle_client_message_end:
+    // unlock the clients
+    clib__unlock(&g_clients_global_rwlock_guard);
+}
+
+/**
+ * @brief checks a URL preview request and asks the HTTP client to look up the page
+ *
+ * @param cJSON* json_root -> message containing the URL and request ID
+ * @param uint64 client_id -> client requesting the preview
+ * @param ws_cli_conn_t* socket -> connection that sent the request
+ *
+ * @return void
+ */
+void client_msg__chat__process_resolve_url_request(cJSON *json_root, uint64 client_id, ws_cli_conn_t *socket)
+{
+    cJSON *message = NULL_POINTER;
+    cJSON *url = NULL_POINTER;
+    cJSON *request_id = NULL_POINTER;
+    httpclient_url_t parsed;
+
+    message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    url = cJSON_GetObjectItemCaseSensitive(message, "url");
+    request_id = cJSON_GetObjectItemCaseSensitive(message, "request_id");
+
+    // check the request fields
+    if (!cJSON_IsString(url) || !cJSON_IsString(request_id) || clib__strlen(url->valuestring) > 2048 || !request_id->valuestring[0] || clib__strlen(request_id->valuestring) > 64 || httpclient__parse_url(url->valuestring, &parsed) != HTTPCLIENT_OK)
+    {
+        return;
+    }
+
+    // add lookup to queue
+    DBG_URL_PREVIEW log_info("Requesting URL preview");
+    url_resolver__queue_lookup(url->valuestring, request_id->valuestring, client_id, socket);
+}
+
+/**
+ * @brief checks the request fields and values
+ *
+ * @param cJSON* json_root -> the parsed client request
+ * @param uint64 client_id -> id of the client
+ *
+ * @return boole -> TRUE when the request fields are valid, otherwise FALSE
+ */
+static boole _client_msg_chat_internal__is_json_chat_message_format_valid(cJSON *json_root, uint64 client_id)
+{
+    cJSON *json_chat_message_value = NULL_POINTER;
+    cJSON *json_receiver_id = NULL_POINTER;
+    cJSON *json_local_message_id = NULL_POINTER;
+    cJSON *json_message_object = NULL_POINTER;
+    uint64 validated_id = 0;
+    uint64 receiver_count = 0;
+
+    receiver_count = g_server_settings.max_client_count > g_server_settings.max_channel_count ? g_server_settings.max_client_count : g_server_settings.max_channel_count;
+
+    // existence of "message" has already been checked at this point
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+
+    // json_message_object exists, continue validating received json
+    json_chat_message_value = cJSON_GetObjectItemCaseSensitive(json_message_object, "value");
+    if (cJSON_IsString(json_chat_message_value) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsString(json_chat_message_value) \n");
+        return FALSE;
+    }
+
+    // refuse a null value
+    if (json_chat_message_value->valuestring == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " json_chat_message_value->valuestring == NULL \n");
+        return FALSE;
+    }
+
+    // refuse an empty value
+    if (clib__utf8_string_length(json_chat_message_value->valuestring) == 0)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " clib__utf8_string_length(json_chat_message_value->valuestring) \n");
+        return FALSE;
+    }
+
+    // reserve space for base64 expansion, sender fields and the transport envelope
+    // reject values that would exceed the configured WebSocket frame limit
+    if (clib__utf8_string_length_check_max_length(json_chat_message_value->valuestring, (int64)((g_server_settings.websocket_message_max_length * 3) / 4 - 2048)) == -1)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " chat message value too large \n");
+        return FALSE;
+    }
+
+    // check the receiver id
+    json_receiver_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "receiver_id");
+    if (receiver_count == 0 || util__json_read_uint64(json_receiver_id, receiver_count - 1, &validated_id) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsNumber(json_receiver_id) \n");
+        return FALSE;
+    }
+
+    // check local message id
+    json_local_message_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "local_message_id");
+    if (util__json_read_uint64(json_local_message_id, 9007199254740991ULL, &validated_id) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s %llu %s", "client : ", client_id, " cJSON_IsNumber(json_local_message_id) \n");
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/**
+ * @brief reads the declared purpose of an encrypted direct message for permission checks
+ *
+ * @param cJSON* json_message_object -> the "message" object of the request
+ *
+ * @return cstring -> channel key, seen receipt or conversation purpose, defaulting to conversation
+ */
+static cstring _client_msg_chat_internal__read_direct_message_purpose(cJSON *json_message_object)
+{
+    cJSON *json_purpose = NULL_POINTER;
+
+    json_purpose = cJSON_GetObjectItemCaseSensitive(json_message_object, "purpose");
+
+    // default is conversation
+    if (cJSON_IsString(json_purpose) == FALSE || json_purpose->valuestring == NULL_POINTER)
+    {
+        return LOCAL_DEFINE__DIRECT_MESSAGE_PURPOSE_CONVERSATION;
+    }
+
+    // known purposes
+    if (clib__strcmp(json_purpose->valuestring, LOCAL_DEFINE__DIRECT_MESSAGE_PURPOSE_CHANNEL_KEYS) == 0)
+    {
+        return LOCAL_DEFINE__DIRECT_MESSAGE_PURPOSE_CHANNEL_KEYS;
+    }
+    if (clib__strcmp(json_purpose->valuestring, LOCAL_DEFINE__DIRECT_MESSAGE_PURPOSE_SEEN_RECEIPT) == 0)
+    {
+        return LOCAL_DEFINE__DIRECT_MESSAGE_PURPOSE_SEEN_RECEIPT;
+    }
+    return LOCAL_DEFINE__DIRECT_MESSAGE_PURPOSE_CONVERSATION;
+}
+
+/**
+ * @brief checks whether a client may send or edit text in the channel it is in
+ *
+ * @param client_t* sender -> client making the request
+ * @param channel_t* channel -> the sender's channel
+ *
+ * @attention the caller holds the clients lock
+ *
+ * @attention the caller holds the channels lock
+ *
+ * @return cstring -> NULL_POINTER when allowed. otherwise the name of the permission or power that refused it
+ */
+static cstring _client_msg_chat_internal__channel_message_refusal(client_t *sender, channel_t *channel)
+{
+    // check the send permission
+    if (permissions__is_allowed(sender, PERMISSION_SEND_CHANNEL_MESSAGES) == FALSE)
+    {
+        return permissions__name(PERMISSION_SEND_CHANNEL_MESSAGES);
+    }
+
+    // check the channel power
+    if (permissions__can_use_channel(sender, channel, PERMISSION_CHANNEL_MESSAGE_POWER) == FALSE)
+    {
+        return permissions__power_name(PERMISSION_CHANNEL_MESSAGE_POWER);
+    }
+    return NULL_POINTER;
+}
+
+/**
+ * @brief forwards a message action with the identity and administrator status recipients need to authorize it
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 sender_client_id -> id of the client that sent the request
@@ -469,6 +832,7 @@ static void _client_msg_chat_internal__process_chat_message_action(cJSON *json_r
     // send to one user
     if (clib__is_string_equal(receiver_type, "user") == TRUE)
     {
+        DBG_CLIENT_MESSAGE log_info("Processing message edit or deletion");
         // read the receiver id
         json_receiver_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "receiver_id");
         if (g_server_settings.max_client_count > 0 && util__json_read_uint64(json_receiver_id, g_server_settings.max_client_count - 1, &receiver_id) == TRUE)
@@ -526,40 +890,12 @@ static void _client_msg_chat_internal__process_chat_message_action(cJSON *json_r
 }
 
 /**
- * @brief processes a request to delete a chat message (rebroadcasts a delete action to the right
- *        audience)
- *
- * @param cJSON* json_root -> the parsed client request
- * @param uint64 sender_client_id -> id of the client that sent the request
- *
- * @return void
- */
-void client_msg__chat__process_delete_chat_message_request(cJSON *json_root, uint64 sender_client_id)
-{
-    _client_msg_chat_internal__process_chat_message_action(json_root, sender_client_id, "chat_message_delete", FALSE);
-}
-
-/**
- * @brief processes a request to edit a chat message (rebroadcasts an edit action to the right
- *        audience)
- *
- * @param cJSON* json_root -> the parsed client request
- * @param uint64 sender_client_id -> id of the client that sent the request
- *
- * @return void
- */
-void client_msg__chat__process_edit_chat_message_request(cJSON *json_root, uint64 sender_client_id)
-{
-    _client_msg_chat_internal__process_chat_message_action(json_root, sender_client_id, "chat_message_edit", TRUE);
-}
-
-/**
- * @brief verifies if received json has needed keys and values
+ * @brief checks the request fields and values
  *
  * @param cJSON* json_root -> the parsed client request
  * @param uint64 client_id -> id of the client
  *
- * @return boole
+ * @return boole -> TRUE when the request fields are valid, otherwise FALSE
  */
 static boole _client_msg_chat_internal__is_json_poke_client_request_format_valid(cJSON *json_root, uint64 client_id)
 {
@@ -612,166 +948,11 @@ static boole _client_msg_chat_internal__is_json_poke_client_request_format_valid
 }
 
 /**
- * @brief this function processes a poke-client request, forwarding the poke message to the target
- *        client
- *
- * @param cJSON* json_root -> the parsed client request
- * @param uint64 sender_client_id -> id of the client that sent the request
- *
- * @return void
- */
-void client_msg__chat__process_poke_client_request(cJSON *json_root, uint64 sender_client_id)
-{
-    cJSON *json_message_object = NULL_POINTER;
-    cJSON *json_receiver_id = NULL_POINTER;
-    cJSON *json_poke_message = NULL_POINTER;
-    cstring refusal = NULL_POINTER;
-
-    // check the spam protection
-    if (base__is_request_allowed_based_on_spam_protection(sender_client_id) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "client_msg__chat__process_poke_client_request base__is_request_allowed_based_on_spam_protection == FALSE \n");
-        return;
-    }
-
-    // check the poke request
-    if (_client_msg_chat_internal__is_json_poke_client_request_format_valid(json_root, sender_client_id) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "client_msg__chat__process_poke_client_request client_msg__is_json_poke_client_request_format_valid == FALSE \n");
-        return;
-    }
-
-    // read message and receiver
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-
-    json_poke_message = cJSON_GetObjectItemCaseSensitive(json_message_object, "poke_message");
-    json_receiver_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "client_id");
-
-    // lock the clients
-    clib__read_lock(&g_clients_global_rwlock_guard);
-    if (base__is_current_client_request(sender_client_id) == FALSE)
-    {
-        clib__unlock(&g_clients_global_rwlock_guard);
-        return;
-    }
-
-    // check rights, send poke
-    if (g_clients_array[json_receiver_id->valueint].is_authenticated == TRUE)
-    {
-        // the sender needs the poke permission and enough poke power against the receiver's protection
-        refusal = permissions__contact_refusal(&g_clients_array[sender_client_id], &g_clients_array[json_receiver_id->valueint], PERMISSION_SEND_POKES);
-        if (refusal != NULL_POINTER)
-        {
-            server_msg__administration__send_permission_denied_to_single_client(&g_clients_array[sender_client_id], refusal);
-        }
-        else
-        {
-            server_msg__chat__send_poke_to_single_client(&g_clients_array[json_receiver_id->valueint], &g_clients_array[sender_client_id], json_poke_message->valuestring);
-        }
-    }
-
-    // unlock the clients
-    clib__unlock(&g_clients_global_rwlock_guard);
-}
-
-/**
- * @brief forwards typing metadata when enabled. No message content is sent or stored
- *
- * @param cJSON* json_root -> the parsed client request
- * @param uint64 sender_client_id -> id of the client that is typing
- *
- * @attention this function uses read lock on clients_global_rwlock_guard
- *
- * @return void
- */
-void client_msg__chat__process_typing_indicator_request(cJSON *json_root, uint64 sender_client_id)
-{
-    boole is_direct_message = FALSE;
-    cJSON *json_message_object = NULL_POINTER;
-    cJSON *json_receiver_type = NULL_POINTER;
-    cJSON *json_receiver_id = NULL_POINTER;
-    uint64 receiver_id = 0;
-    uint64 receiver_count = 0;
-
-    // check the typing setting
-    if (g_server_settings.is_typing_indicator_allowed == FALSE)
-    {
-        return;
-    }
-
-    // check the spam protection
-    if (base__is_request_allowed_based_on_spam_protection(sender_client_id) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "client_msg__chat__process_typing_indicator_request spam protection == FALSE \n");
-        return;
-    }
-
-    // check the message object
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    if (json_message_object == NULL_POINTER)
-    {
-        return;
-    }
-
-    // read the receiver fields
-    json_receiver_type = cJSON_GetObjectItemCaseSensitive(json_message_object, "receiver_type");
-    json_receiver_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "receiver_id");
-
-    // check the receiver type
-    if (cJSON_IsString(json_receiver_type) == FALSE || json_receiver_type->valuestring == NULL_POINTER)
-    {
-        return;
-    }
-
-    // allow user or channel
-    is_direct_message = clib__is_string_equal(json_receiver_type->valuestring, "user");
-
-    if (is_direct_message == FALSE && clib__is_string_equal(json_receiver_type->valuestring, "channel") == FALSE)
-    {
-        return; // only those two kinds of conversation exist
-    }
-
-    // check the receiver id
-    receiver_count = is_direct_message == TRUE ? g_server_settings.max_client_count : g_server_settings.max_channel_count;
-    if (receiver_count == 0 || util__json_read_uint64(json_receiver_id, receiver_count - 1, &receiver_id) == FALSE)
-    {
-        return;
-    }
-
-    // lock the clients
-    clib__read_lock(&g_clients_global_rwlock_guard);
-    if (base__is_current_client_request(sender_client_id) == FALSE)
-    {
-        goto label_client_msg__process_typing_indicator_request_end;
-    }
-
-    // a channel indicator may only be sent into the channel the sender actually stands in, so nobody
-    // can announce itself into a room it is not in
-    if (is_direct_message == FALSE && g_clients_array[sender_client_id].channel_id != receiver_id)
-    {
-        goto label_client_msg__process_typing_indicator_request_end;
-    }
-
-    // a client that may not send a direct message to somebody may not announce typing to them either
-    if (is_direct_message == TRUE && (g_server_settings.is_private_messaging_allowed == FALSE || permissions__contact_refusal(&g_clients_array[sender_client_id], &g_clients_array[receiver_id], PERMISSION_SEND_DIRECT_MESSAGES) != NULL_POINTER))
-    {
-        goto label_client_msg__process_typing_indicator_request_end;
-    }
-
-    // send the typing indicator
-    server_msg__chat__send_typing_indicator(&g_clients_array[sender_client_id], json_receiver_type->valuestring, receiver_id);
-
-label_client_msg__process_typing_indicator_request_end:
-    // unlock the clients
-    clib__unlock(&g_clients_global_rwlock_guard);
-}
-
-/**
  * @brief checks the saved recipient identity and encrypted offline message
  *
- * @param json_root Parsed request
+ * @param cJSON* json_root -> Parsed request
  *
- * @return TRUE if the recipient hash and encrypted message have valid types and lengths
+ * @return boole -> TRUE if the recipient hash and encrypted message have valid types and lengths
  */
 static boole _client_msg_chat_internal__is_offline_chat_message_valid(cJSON *json_root)
 {
@@ -795,7 +976,7 @@ static boole _client_msg_chat_internal__is_offline_chat_message_valid(cJSON *jso
     }
 
     // check the hash length
-    if (clib__utf8_string_length(json_recipient_identity_hash->valuestring) == 0 || clib__utf8_string_length(json_recipient_identity_hash->valuestring) >= IDENTITY_HASH_MAX_LENGTH)
+    if (clib__string_length(json_recipient_identity_hash->valuestring, IDENTITY_HASH_MAX_LENGTH) <= 0)
     {
         DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_chat_internal__is_offline_chat_message_valid recipient_identity_hash length \n");
         return FALSE;
@@ -810,7 +991,7 @@ static boole _client_msg_chat_internal__is_offline_chat_message_valid(cJSON *jso
     }
 
     // check the value length
-    if (clib__utf8_string_length(json_value->valuestring) == 0 || clib__utf8_string_length(json_value->valuestring) >= MAX_OFFLINE_MESSAGE_LENGTH)
+    if (clib__string_length(json_value->valuestring, MAX_OFFLINE_MESSAGE_LENGTH) <= 0)
     {
         DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_chat_internal__is_offline_chat_message_valid value length \n");
         return FALSE;
@@ -820,76 +1001,11 @@ static boole _client_msg_chat_internal__is_offline_chat_message_valid(cJSON *jso
 }
 
 /**
- * @brief stores an encrypted message when the sender and saved recipient have the required
- *        permissions
- *
- * @param json_root Request containing the recipient identity and encrypted message
- * @param sender_client_id Client sending the message
- */
-void client_msg__chat__process_offline_chat_message(cJSON *json_root, uint64 sender_client_id)
-{
-    client_t *sender = NULL_POINTER;
-    cJSON *message = NULL_POINTER;
-    const char *recipient = NULL_POINTER;
-    char sender_hash[IDENTITY_HASH_MAX_LENGTH] = { 0 };
-    char connected_hash[IDENTITY_HASH_MAX_LENGTH] = { 0 };
-    uint64 i = 0;
-
-    // check the offline message
-    if (_client_msg_chat_internal__is_offline_chat_message_valid(json_root) == FALSE)
-    {
-        return;
-    }
-
-    // read the recipient hash
-    message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    recipient = cJSON_GetObjectItemCaseSensitive(message, "recipient_identity_hash")->valuestring;
-
-    // lock the clients
-    clib__read_lock(&g_clients_global_rwlock_guard);
-    if (base__is_current_client_request(sender_client_id) == FALSE)
-    {
-        goto label_offline_message_end;
-    }
-
-    // check settings and permissions
-    sender = &g_clients_array[sender_client_id];
-    if (g_server_settings.is_identity_storage_enabled == FALSE || g_server_settings.is_offline_messaging_allowed == FALSE || permissions__is_allowed(sender, PERMISSION_SEND_OFFLINE_MESSAGES) == FALSE || permissions__is_identity_allowed(recipient, PERMISSION_RECEIVE_OFFLINE_MESSAGES) == FALSE)
-    {
-        server_msg__administration__send_access_denied_to_single_client(sender, NULL_POINTER);
-        goto label_offline_message_end;
-    }
-
-    // recipient must be offline
-    for (i = 0; i < (uint64)g_server_settings.max_client_count; i++)
-    {
-        if (g_clients_array[i].is_existing == FALSE || g_clients_array[i].is_authenticated == FALSE || g_clients_array[i].public_key[0] == 0)
-        {
-            continue;
-        }
-        util__hash_password_to_base64(g_clients_array[i].public_key, connected_hash, sizeof(connected_hash));
-        if (clib__is_string_equal(connected_hash, recipient) == TRUE)
-        {
-            goto label_offline_message_end;
-        }
-    }
-
-    // store the offline message
-    util__hash_password_to_base64(sender->public_key, sender_hash, sizeof(sender_hash));
-    identity_store__queue_offline_message((char *)recipient, sender_hash, sender->username, cJSON_GetObjectItemCaseSensitive(message, "value")->valuestring);
-
-label_offline_message_end:
-    // unlock the clients
-    clib__unlock(&g_clients_global_rwlock_guard);
-}
-
-/**
- * @brief validates a call-idle-client message: the target client id is present and within range
+ * @brief validates a call idle client message: the target client id is present and within range
  *
  * @param cJSON* json_root -> the parsed client request
- * @note this is just first glance check
  *
- * @return boole
+ * @return boole -> TRUE when the request fields are valid, otherwise FALSE
  */
 static boole _client_msg_chat_internal__is_call_idle_client_message_valid(cJSON *json_root)
 {
@@ -916,94 +1032,4 @@ static boole _client_msg_chat_internal__is_call_idle_client_message_valid(cJSON 
     }
 
     return TRUE;
-}
-
-/**
- * @brief processes a request to call an idle client (notify them so they can come back)
- *
- * @param cJSON* json_root -> the parsed client request
- * @param uint64 sender_client_id -> id of the client that sent the request
- *
- * @return void
- */
-void client_msg__chat__process_call_idle_client_message(cJSON *json_root, uint64 sender_client_id)
-{
-    boole status0 = FALSE;
-    client_t *caller = NULL_POINTER;
-    client_t *callee = NULL_POINTER;
-    cJSON *json_message_object = NULL_POINTER;
-    cJSON *json_callee_client_id = NULL_POINTER;
-
-    // check the call request
-    if (_client_msg_chat_internal__is_call_idle_client_message_valid(json_root) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "client_msg__chat__process_call_idle_client_message is not valid");
-        return;
-    }
-
-    // read the callee id
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    json_callee_client_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "client_id");
-
-    // lock the clients
-    clib__write_lock(&g_clients_global_rwlock_guard);
-
-    // check if the client that sent the message is valid: connected and existing
-    // this was checked before but not within write lock like here
-    caller = &g_clients_array[sender_client_id];
-
-    // caller must be authenticated
-    status0 = (base__is_current_client_request(sender_client_id) == FALSE) || (caller->is_authenticated == FALSE || caller->is_existing == FALSE);
-    if (status0 == TRUE)
-    {
-        goto label_client_msg__process_call_idle_client_message_end;
-    }
-
-    // check the call permission
-    if (g_server_settings.is_idle_mode_allowed == FALSE || permissions__is_allowed(caller, PERMISSION_CALL_IDLE_CLIENTS) == FALSE)
-    {
-        server_msg__administration__send_permission_denied_to_single_client(caller, g_server_settings.is_idle_mode_allowed == TRUE ? permissions__name(PERMISSION_CALL_IDLE_CLIENTS) : NULL_POINTER);
-        goto label_client_msg__process_call_idle_client_message_end;
-    }
-
-    // find the callee
-    callee = &g_clients_array[json_callee_client_id->valueint];
-
-    // callee must be idle
-    status0 = callee->is_authenticated == FALSE || callee->is_existing == FALSE || callee->is_idle == FALSE || callee->is_music_bot == TRUE;
-    if (status0 == TRUE)
-    {
-        goto label_client_msg__process_call_idle_client_message_end;
-    }
-
-    // send the call event
-    server_msg__channel__send_call_event_to_idle_client(callee, caller);
-
-label_client_msg__process_call_idle_client_message_end:
-    // unlock the clients
-    clib__unlock(&g_clients_global_rwlock_guard);
-}
-
-/**
- * @brief checks a URL preview request and asks the HTTP client to look up the page
- *
- * @param cJSON* json_root -> message containing the URL and request ID
- * @param uint64 client_id -> client requesting the preview
- * @param ws_cli_conn_t* socket -> connection that sent the request
- */
-void client_msg__chat__process_resolve_url_request(cJSON *json_root, uint64 client_id, ws_cli_conn_t *socket)
-{
-    cJSON *message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    cJSON *url = cJSON_GetObjectItemCaseSensitive(message, "url");
-    cJSON *request_id = cJSON_GetObjectItemCaseSensitive(message, "request_id");
-    httpclient_url_t parsed;
-
-    // check the request fields
-    if (!cJSON_IsString(url) || !cJSON_IsString(request_id) || clib__strlen(url->valuestring) > 2048 || !request_id->valuestring[0] || clib__strlen(request_id->valuestring) > 64 || httpclient__parse_url(url->valuestring, &parsed) != HTTPCLIENT_OK)
-    {
-        return;
-    }
-
-    // add lookup to queue
-    url_resolver__queue_lookup(url->valuestring, request_id->valuestring, client_id, socket);
 }

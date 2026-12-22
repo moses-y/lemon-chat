@@ -1,3 +1,5 @@
+// this file declares shared helpers for JSON, files, threads and time
+
 #ifndef UTIL_H
 #define UTIL_H
 
@@ -20,9 +22,10 @@ void util__sleep_for_milliseconds(uint64 milliseconds);
 
 void util__get_executable_directory(char *out_directory, uint64 out_directory_size);
 
-boole util__fill_secure_random_bytes(ubyte *out_buffer, uint64 length);
+boole util__fill_secure_random_bytes(uint8 *out_buffer, uint64 length);
 boole util__fill_block_of_data_with_ascii_characters(char *block, uint64 length);
 void util__free_json_message(cJSON *json_root_object1, char *json_root_object1_string);
+boole util__is_valid_new_admin_password(cstring password);
 void util__hash_password_to_base64(cstring plaintext, char *out, int64 out_size);
 boole util__password_matches(char *plaintext, char *stored_base64_hash);
 

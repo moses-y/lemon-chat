@@ -1,3 +1,5 @@
+// this file selects the shared ciphers and provides hashing operations
+
 #ifndef LEMON_CIPHERS_H
 #define LEMON_CIPHERS_H
 

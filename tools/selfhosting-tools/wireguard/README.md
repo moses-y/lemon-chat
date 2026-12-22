@@ -70,7 +70,7 @@ Setup generates these local files; they are not additional programs:
 
 The Windows launchers use `-ExecutionPolicy Bypass` for that PowerShell process; they do not change
 the machine's saved execution policy. Setup can install packages, enable a tunnel service, change
-firewall/routing rules and edit `buildresult/server_settings.json`. It connects to the VPS you enter;
+firewall/routing rules and edit `buildresult/server/<platform>-<architecture>/server_settings.json`. It connects to the VPS you enter;
 package installation also contacts the configured package repositories (or winget on Windows).
 Status uploads temporary diagnostic scripts and makes connection checks, but does not reconfigure
 the tunnel. The installed background component is WireGuard and its startup/shutdown firewall hooks.
@@ -125,11 +125,11 @@ the internet using WireGuard?". After a yes the server asks "Run the tunnel setu
 settings first and then starts the setup. On Windows `run_setup.bat`
 opens in its own window; on Linux `setup.sh` runs in the same terminal. When the setup has ended, the
 server reads the values it wrote and continues its start, so no restart is needed. The question
-appears when the server is started from the repository's `buildresult` directory, because the scripts
-update `buildresult/server_settings.json`. The port check of step 6 reports no answer in this case,
+appears when the server is started from the repository's `buildresult/server/<platform>-<architecture>` directory, because the scripts
+update `buildresult/server/<platform>-<architecture>/server_settings.json`. The port check of step 6 reports no answer in this case,
 because the server does not listen yet; `status` shows the result once the server runs.
 
-By hand: complete the server's first-time setup so that `buildresult/server_settings.json` exists.
+By hand: complete the server's first-time setup so that `buildresult/server/<platform>-<architecture>/server_settings.json` exists.
 The tunnel setup refuses to continue with missing or invalid settings.
 
 Windows: double-click `run_setup.bat` in the `tools\selfhosting-tools\wireguard` folder. It asks for administrator rights,
@@ -159,7 +159,7 @@ Steps the script performs:
    An unrelated existing `wg0` is refused; it is never backed up and replaced.
 3. Writes the host tunnel config (`lemon-wg0.conf` on Windows, `/etc/wireguard/lemon-wg0.conf` on
    Linux), installs it as a service and waits for the handshake.
-4. Sets in `buildresult/server_settings.json`: `is_wireguard_mode_active` true,
+4. Sets in `buildresult/server/<platform>-<architecture>/server_settings.json`: `is_wireguard_mode_active` true,
    `webrtc_public_address` to the router address, `webrtc_port_range_begin` and `webrtc_port_range_end`
    to the UDP range, and `is_same_ip_address_allowed` true in ports-only mode. A running chat server
    has to be restarted afterwards. A server that started this setup from its first-time setup reads
@@ -266,7 +266,7 @@ next to its executable at start and launches the bundled stunnel with it. On Win
 console build `tstunnel.exe` and falls back to `stunnel.exe`; the child is tied to the server's
 process, so it ends with the server, and a leftover from a hard kill is terminated at the next start.
 The Windows build script builds both binaries in Git for Windows' bash and copies them into
-`buildresult`; no extra Perl is needed, the modules OpenSSL's build wants are vendored under
+`buildresult/server/<platform>-<architecture>`; no extra Perl is needed, the modules OpenSSL's build wants are vendored under
 `third-party/stunnel/perl-extra-lib`.
 
 The certificate is obtained once by the operator and renewed like this:

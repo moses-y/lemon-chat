@@ -1,35 +1,16 @@
+// this file checks action targets and sends client and moderation requests
+
 #include "clib.h"
 #include "session/session_internal.h"
 #include "msg/client/client_msg.h"
 
-// declarations
+// static function declarations
 static int64 _client_msg_actions_internal__target(desktop_session_t *session, const desktop_action_t *action);
 
 /**
- * @brief rechecks a captured target on the worker before building any outgoing action
+ * @brief checks the selected target and applies local settings or sends a server request
  *
- * @param desktop_session_t* session -> worker-owned connection
- * @param const desktop_action_t* action -> copied GUI request
- *
- * @return int64 -> current client slot, or -1 after a move, disconnect or identity change
- */
-static int64 _client_msg_actions_internal__target(desktop_session_t *session, const desktop_action_t *action)
-{
-    int64 slot = desktop_session__client(session, action->peer);
-
-    // refuse a changed target
-    if (slot < 0 || session->model.clients[slot].serial != action->serial || session->model.clients[slot].channel != action->channel || (action->peer == session->model.local_id && action->type != DESKTOP_ACTION_ACCESS && !(action->type >= DESKTOP_ACTION_GROUP_ADD && action->type <= DESKTOP_ACTION_CHANNEL_GROUP)))
-    {
-        desktop_session__detail(session, "This client changed channel or disconnected. Select them again.", 0);
-        return -1;
-    }
-    return slot;
-}
-
-/**
- * @brief sends existing server actions without predicting permission rules on the client
- *
- * @param desktop_session_t* session -> authenticated worker-owned connection
+ * @param desktop_session_t* session -> authenticated worker connection
  * @param const desktop_action_t* action -> captured target and bounded values
  *
  * @return void
@@ -37,15 +18,17 @@ static int64 _client_msg_actions_internal__target(desktop_session_t *session, co
 void client_msg__actions__send(desktop_session_t *session, const desktop_action_t *action)
 {
     cJSON *message = NULL_POINTER;
-    boole complete = 0;
+    boole complete = FALSE;
     int64 slot = -1;
     uint64 required = 0;
     const char *name = NULL_POINTER;
-    const desktop_client_t *target = NULL_POINTER;
+    desktop_client_t *target = NULL_POINTER;
 
     // refuse actions while idle
     if (session->model.idle && action->type != DESKTOP_ACTION_RETURN && action->type < DESKTOP_ACTION_IGNORE)
     {
+        DBG_DESKTOP_LOG("Client action refused while idle");
+
         desktop_session__detail(session, "Return from idle mode before using this action.", 0);
         return;
     }
@@ -79,6 +62,8 @@ void client_msg__actions__send(desktop_session_t *session, const desktop_action_
     // check permissions and revision
     if (action->type >= DESKTOP_ACTION_KICK_SERVER && action->type <= DESKTOP_ACTION_CHANNEL_GROUP && (!desktop_session__allows(&session->model, target, action->type, action->value) || (action->type >= DESKTOP_ACTION_GROUP_ADD && action->catalog_revision != session->model.tree_revision)))
     {
+        DBG_DESKTOP_LOG("Client action refused after a permission or group change");
+
         desktop_session__detail(session, "The group or your permissions changed. Open the menu again.", 0);
         return;
     }
@@ -101,7 +86,7 @@ void client_msg__actions__send(desktop_session_t *session, const desktop_action_
     case DESKTOP_ACTION_IDLE:
         // build the idle request
         message = client_msg__delivery__new_message("go_to_idle_mode_request");
-        complete = message != NULL;
+        complete = message != NULL_POINTER;
         break;
     case DESKTOP_ACTION_RETURN:
         // skip when not idle
@@ -128,7 +113,7 @@ void client_msg__actions__send(desktop_session_t *session, const desktop_action_
     case DESKTOP_ACTION_SERVER_INFO:
         // build the info request
         message = client_msg__delivery__new_message("load_server_info");
-        complete = message != NULL;
+        complete = message != NULL_POINTER;
         break;
     case DESKTOP_ACTION_ACCESS:
         // build the access request
@@ -218,4 +203,29 @@ void client_msg__actions__send(desktop_session_t *session, const desktop_action_
     {
         desktop_session__detail(session, action->type == DESKTOP_ACTION_POKE ? "Poke sent." : "Request sent. Waiting for the server.", 0);
     }
+}
+
+/**
+ * @brief rechecks a captured target on the worker before building any outgoing action
+ *
+ * @param desktop_session_t* session -> worker connection
+ * @param const desktop_action_t* action -> copied GUI request
+ *
+ * @return int64 -> current client slot, or -1 after a move, disconnect or identity change
+ */
+static int64 _client_msg_actions_internal__target(desktop_session_t *session, const desktop_action_t *action)
+{
+    int64 slot = 0;
+
+    slot = desktop_session__client(session, action->peer);
+
+    // refuse a changed target
+    if (slot < 0 || session->model.clients[slot].serial != action->serial || session->model.clients[slot].channel != action->channel || (action->peer == session->model.local_id && action->type != DESKTOP_ACTION_ACCESS && !(action->type >= DESKTOP_ACTION_GROUP_ADD && action->type <= DESKTOP_ACTION_CHANNEL_GROUP)))
+    {
+        DBG_DESKTOP_LOG("Client action refused because the target changed");
+
+        desktop_session__detail(session, "This client changed channel or disconnected. Select them again.", 0);
+        return -1;
+    }
+    return slot;
 }

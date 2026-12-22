@@ -1,5 +1,6 @@
+// this file manages client identity, session negotiation and message encryption
+
 #include "clib.h"
-// existing Lemon identity and metadata protocol, using the vendored crypto primitives
 #include <stdlib.h>
 #include <stdatomic.h>
 #include "crypto/crypto_session.h"
@@ -20,6 +21,10 @@
 #include "mbedtls/sha256.h"
 #include "mbedtls/constant_time.h"
 
+// local defines
+#define LOCAL_DEFINE__CONTENT_LIMIT_BYTES (40ULL * 1024 * 1024)
+
+// local structs
 struct desktop_crypto_t
 {
     mbedtls_entropy_context entropy;
@@ -40,7 +45,30 @@ struct desktop_crypto_t
     char first_mix[DESKTOP_DH_TEXT_CAPACITY];
 };
 
-// the browser calculation has static scratch storage. Serialize native callers
+// shared identity generator
+ubyte *rsa_keygen__get_seed_buffer(void);
+ubyte *rsa_keygen__get_result(int index);
+int rsa_keygen__generate(int bits, int seed_length);
+void rsa_keygen__clear_sensitive(void);
+
+// static function declarations
+static boole _crypto_session_internal__prepare_exchange(desktop_crypto_t *crypto);
+static boole _crypto_session_internal__base64(char *output, uint64 output_capacity, const ubyte *bytes, uint64 length);
+static void _crypto_session_internal__layer(const ubyte key[32], const ubyte iv[16], ubyte *bytes, uint64 length);
+static boole _crypto_session_internal__mac(desktop_crypto_t *crypto, const char *iv, const char *data, ubyte output[32], boole receiving);
+static boole _crypto_session_internal__flat_envelope(const char *text, uint64 length, uint64 maximum_members);
+static boole _crypto_session_internal__content_envelope(const char *text, uint64 length, cJSON **root, ubyte iv[16], const char **encoded);
+static char *_crypto_session_internal__content(desktop_crypto_t *crypto, const desktop_content_keys_t *keys, const char *text, boole encrypt);
+static boole _crypto_session_internal__attachment_derive(const desktop_content_keys_t *keys, const ubyte iv[16], ubyte derived[160]);
+static boole _crypto_session_internal__attachment_tag(const ubyte derived[160], const ubyte iv[16], const ubyte *data, size_t size, ubyte tag[32]);
+static char *_crypto_session_internal__attachment(desktop_crypto_t *crypto, const desktop_content_keys_t *keys, const char *text, boole encrypt, boole picture, uint64 padding, boole require_authentication);
+static boole _crypto_session_internal__channel_derive(const desktop_content_keys_t *keys, ubyte derived[32]);
+static boole _crypto_session_internal__direct_file_derive(const desktop_content_keys_t *keys, ubyte derived[160]);
+static boole _crypto_session_internal__direct_file_tag(const ubyte derived[160], const ubyte *data, uint64 length, ubyte tag[32]);
+static char *_crypto_session_internal__direct_content(const desktop_content_keys_t *keys, const char *text, uint64 padding, boole authenticated, boole encrypt);
+
+// file globals
+// serialize access to the shared identity calculation buffer
 static atomic_flag g_identity_lock = ATOMIC_FLAG_INIT;
 
 /**
@@ -49,7 +77,7 @@ static atomic_flag g_identity_lock = ATOMIC_FLAG_INIT;
  * @param desktop_crypto_t* crypto -> authenticated session crypto
  * @param desktop_media_keys_t* keys -> cleared on failure. Never publish to the GUI or overlay
  *
- * @return boole -> 1 when the DH session is established
+ * @return boole -> TRUE when the DH session is established
  */
 boole crypto_session__media_keys(desktop_crypto_t *crypto, desktop_media_keys_t *keys)
 {
@@ -59,7 +87,7 @@ boole crypto_session__media_keys(desktop_crypto_t *crypto, desktop_media_keys_t 
     // check the session
     if (!crypto || !crypto->session_ready)
     {
-        return 0;
+        return FALSE;
     }
 
     // copy the keys
@@ -69,7 +97,7 @@ boole crypto_session__media_keys(desktop_crypto_t *crypto, desktop_media_keys_t 
     keys->server_count = crypto->server_key_count;
     clib__memcpy(keys->server_types, crypto->server_types, sizeof(keys->server_types));
     keys->negotiated = crypto->negotiated;
-    return 1;
+    return TRUE;
 }
 
 /**
@@ -79,65 +107,29 @@ boole crypto_session__media_keys(desktop_crypto_t *crypto, desktop_media_keys_t 
  * @param ubyte* bytes -> destination with size bytes
  * @param uint64 size -> requested byte count, limited to 256
  *
- * @return boole -> 1 when filled
+ * @return boole -> TRUE when filled
  */
 boole crypto_session__random(desktop_crypto_t *crypto, ubyte *bytes, uint64 size)
 {
     return crypto && bytes && size <= 256 && mbedtls_ctr_drbg_random(&crypto->random, bytes, size) == 0;
 }
 
-// declarations
-ubyte *rsa_keygen__get_seed_buffer(void);
-ubyte *rsa_keygen__get_result(int index);
-int rsa_keygen__generate(int bits, int seed_length);
-void rsa_keygen__clear_sensitive(void);
-static boole _crypto_session_internal__base64(char *output, uint64 output_capacity, const ubyte *bytes, uint64 length);
-static boole _crypto_session_internal__mac(desktop_crypto_t *crypto, const char *iv, const char *data, ubyte output[32], boole receiving);
-static void _crypto_session_internal__layer(const ubyte key[32], const ubyte iv[16], ubyte *bytes, uint64 length);
-static char *_crypto_session_internal__content(desktop_crypto_t *crypto, const desktop_content_keys_t *keys, const char *text, boole encrypt);
-static boole _crypto_session_internal__content_envelope(const char *text, uint64 length, cJSON **root, ubyte iv[16], const char **encoded);
-static boole _crypto_session_internal__flat_envelope(const char *text, uint64 length, uint64 maximum_members);
-static char *_crypto_session_internal__attachment(desktop_crypto_t *crypto, const desktop_content_keys_t *keys, const char *text, boole encrypt, boole picture, uint64 padding, boole require_authentication);
-
-/**
- * @brief encodes bytes into a capacity carrying string buffer
- *
- * @param char* output -> writable destination including terminator space
- * @param uint64 output_capacity -> destination capacity in bytes, including its terminator
- * @param const ubyte* bytes -> source bytes
- * @param uint64 length -> source byte count
- *
- * @return boole -> 1 on success
- */
-static boole _crypto_session_internal__base64(char *output, uint64 output_capacity, const ubyte *bytes, uint64 length)
-{
-    size_t written = 0;
-
-    // check the output
-    if (!output || !output_capacity)
-    {
-        return 0;
-    }
-
-    // encode the bytes
-    output[0] = 0;
-    return mbedtls_base64_encode((ubyte *)output, output_capacity, &written, bytes, length) == 0;
-}
-
 /**
  * @brief initializes per session entropy and crypto contexts
  *
- * @return desktop_crypto_t* -> owned state, or NULL on allocation/entropy failure
+ * @return desktop_crypto_t* -> owned state, or NULL_POINTER on allocation/entropy failure
  */
 desktop_crypto_t *crypto_session__create(void)
 {
-    desktop_crypto_t *crypto = calloc(1, sizeof(*crypto));
+    desktop_crypto_t *crypto = NULL_POINTER;
     const ubyte personalization[] = "lemon-chat-desktop";
+
+    crypto = calloc(1, sizeof(*crypto));
 
     // check the allocation
     if (!crypto)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // prepare the contexts
@@ -151,7 +143,7 @@ desktop_crypto_t *crypto_session__create(void)
     if (mbedtls_ctr_drbg_seed(&crypto->random, mbedtls_entropy_func, &crypto->entropy, personalization, sizeof(personalization) - 1) != 0)
     {
         crypto_session__destroy(crypto);
-        return NULL;
+        return NULL_POINTER;
     }
     return crypto;
 }
@@ -161,17 +153,19 @@ desktop_crypto_t *crypto_session__create(void)
  *
  * @param const desktop_crypto_t* source -> session owned identity, read only on the session worker
  *
- * @return desktop_crypto_t* -> independent owned context, or NULL
+ * @return desktop_crypto_t* -> independent owned context, or NULL_POINTER
  */
 desktop_crypto_t *crypto_session__copy_identity(const desktop_crypto_t *source)
 {
-    desktop_crypto_t *copy = source ? crypto_session__create() : NULL;
+    desktop_crypto_t *copy = NULL_POINTER;
+
+    copy = source ? crypto_session__create() : NULL_POINTER;
 
     // copy RSA key
     if (copy && mbedtls_rsa_copy(&copy->rsa, &source->rsa) != 0)
     {
         crypto_session__destroy(copy);
-        copy = NULL;
+        copy = NULL_POINTER;
     }
     return copy;
 }
@@ -179,19 +173,20 @@ desktop_crypto_t *crypto_session__copy_identity(const desktop_crypto_t *source)
 /**
  * @brief clears and releases a session's owned cryptographic material
  *
- * @param desktop_crypto_t* crypto -> owned state, or NULL
+ * @param desktop_crypto_t* crypto -> owned state, or NULL_POINTER
  *
  * @return void
  */
 void crypto_session__destroy(desktop_crypto_t *crypto)
 {
+    int64 index = 0;
     // free crypto state
     if (crypto)
     {
         mbedtls_rsa_free(&crypto->rsa);
         mbedtls_mpi_free(&crypto->modulus);
         mbedtls_mpi_free(&crypto->exponent);
-        for (unsigned int index = 0; index < LEMON_MAX_DH_EXCHANGES; index++)
+        for (index = 0; index < LEMON_MAX_DH_EXCHANGES; index++)
         {
             mbedtls_mpi_free(&crypto->exponents[index]);
         }
@@ -212,20 +207,20 @@ void crypto_session__destroy(desktop_crypto_t *crypto)
  * @param char* identity -> writable buffer of at least 201 bytes
  * @param uint64 identity_capacity -> destination capacity in bytes, including its terminator
  *
- * @return boole -> 1 when a complete identity was written
+ * @return boole -> TRUE when a complete identity was written
  */
 boole crypto_session__new_identity(char *identity, uint64 identity_capacity)
 {
     desktop_crypto_t *crypto = NULL_POINTER;
     ubyte bytes[100] = { 0 };
     const char hex[] = "0123456789abcdef";
-    uint64 index = 0;
-    boole complete = 0;
+    int64 index = 0;
+    boole complete = FALSE;
 
     // check buffer size
     if (!identity || identity_capacity < sizeof(bytes) * 2 + 1)
     {
-        return 0;
+        return FALSE;
     }
 
     // create crypto state
@@ -241,7 +236,7 @@ boole crypto_session__new_identity(char *identity, uint64 identity_capacity)
             identity[index * 2 + 1] = hex[bytes[index] & 15];
         }
         identity[sizeof(bytes) * 2] = 0;
-        complete = 1;
+        complete = TRUE;
     }
 
     // clear random bytes
@@ -259,7 +254,7 @@ boole crypto_session__new_identity(char *identity, uint64 identity_capacity)
  * @param char* public_key -> base64 of the modulus, matching the existing protocol
  * @param uint64 public_key_capacity -> destination capacity in bytes, including its terminator
  *
- * @return boole -> 1 on success
+ * @return boole -> TRUE on success
  */
 boole crypto_session__identity(desktop_crypto_t *crypto, const char *identity, int64 bits, char *public_key, uint64 public_key_capacity)
 {
@@ -288,7 +283,7 @@ boole crypto_session__identity(desktop_crypto_t *crypto, const char *identity, i
  * @param char* public_key -> receives the base64 modulus
  * @param uint64 public_key_capacity -> destination capacity including the terminator
  *
- * @return boole -> 1 when the key pair and public modulus are ready
+ * @return boole -> TRUE when the key pair and public modulus are ready
  */
 boole crypto_session__identity_seed(desktop_crypto_t *crypto, const ubyte digest[32], int64 bits, char *public_key, uint64 public_key_capacity)
 {
@@ -296,14 +291,14 @@ boole crypto_session__identity_seed(desktop_crypto_t *crypto, const ubyte digest
     const char hex[] = "0123456789abcdef";
     ubyte *seed = NULL_POINTER;
     mbedtls_mpi values[5] = { 0 };
-    uint64 index = 0;
+    int64 index = 0;
     uint64 size = 0;
-    boole complete = 0;
+    boole complete = FALSE;
 
     // check arguments
     if (!crypto || !digest || bits < 2048 || bits > 8192 || bits % 256)
     {
-        return 0;
+        return FALSE;
     }
 
     // prepare big numbers
@@ -338,7 +333,7 @@ boole crypto_session__identity_seed(desktop_crypto_t *crypto, const ubyte digest
     // clear state and unlock
     rsa_keygen__clear_sensitive();
     atomic_flag_clear_explicit(&g_identity_lock, memory_order_release);
-    // generator order is N, E, D, P, Q. The import API takes N, P, Q, D, E
+    // reorder the generator values from N, E, D, P, Q to N, P, Q, D, E
     complete = complete && mbedtls_rsa_import(&crypto->rsa, &values[0], &values[3], &values[4], &values[2], &values[1]) == 0 && mbedtls_rsa_complete(&crypto->rsa) == 0 && mbedtls_rsa_check_privkey(&crypto->rsa) == 0 && mbedtls_rsa_set_padding(&crypto->rsa, MBEDTLS_RSA_PKCS_V15, MBEDTLS_MD_NONE) == 0;
 
     // encode public key
@@ -362,20 +357,22 @@ boole crypto_session__identity_seed(desktop_crypto_t *crypto, const ubyte digest
  * @param desktop_crypto_t* crypto -> worker-owned state
  * @param const char* keys -> key strings in the server's configured order. Empty means none
  *
- * @return boole -> 1 on success. 0 on an empty interior row or too many keys
+ * @return boole -> TRUE on success, otherwise FALSE on an empty interior row or too many keys
  */
 boole crypto_session__server_keys(desktop_crypto_t *crypto, const char *keys)
 {
-    const char *cursor = keys;
+    const char *cursor = NULL_POINTER;
     const char *start = NULL_POINTER;
     uint64 length = 0;
-    cJSON *entry;
-    cJSON *password;
-    cJSON *type;
-    int cipher;
-    const char *text;
-    uint64 text_length;
-    boole valid;
+    cJSON *entry = NULL_POINTER;
+    cJSON *password = NULL_POINTER;
+    cJSON *type = NULL_POINTER;
+    int cipher = 0;
+    const char *text = NULL_POINTER;
+    uint64 text_length = 0;
+    boole valid = FALSE;
+
+    cursor = keys;
 
     // clear stored keys
     crypto->server_key_count = 0;
@@ -397,17 +394,17 @@ boole crypto_session__server_keys(desktop_crypto_t *crypto, const char *keys)
         }
 
         // read cipher and password
-        entry = length && start[0] == '{' ? cJSON_ParseWithLength(start, length) : NULL;
+        entry = length && start[0] == '{' ? cJSON_ParseWithLength(start, length) : NULL_POINTER;
         password = cJSON_GetObjectItemCaseSensitive(entry, "password");
         type = cJSON_GetObjectItemCaseSensitive(entry, "type");
         cipher = LEMON_AES256;
         text = start;
         text_length = length;
-        if (cJSON_IsObject(entry) && (password != NULL || type != NULL))
+        if (cJSON_IsObject(entry) && (password != NULL_POINTER || type != NULL_POINTER))
         {
             cipher = ciphers__type(cJSON_GetStringValue(type));
             text = cJSON_GetStringValue(password);
-            text_length = text == NULL ? 0 : clib__strlen(text);
+            text_length = text == NULL_POINTER ? 0 : clib__strlen(text);
         }
 
         // hash password into key
@@ -415,7 +412,7 @@ boole crypto_session__server_keys(desktop_crypto_t *crypto, const char *keys)
         crypto_session__free_json(entry);
         if (!valid)
         {
-            return 0;
+            return FALSE;
         }
 
         // store cipher type
@@ -428,7 +425,7 @@ boole crypto_session__server_keys(desktop_crypto_t *crypto, const char *keys)
             cursor++;
         }
     }
-    return 1;
+    return TRUE;
 }
 
 /**
@@ -438,32 +435,29 @@ boole crypto_session__server_keys(desktop_crypto_t *crypto, const char *keys)
  * @param char* public_mix -> destination for the decimal public mix
  * @param uint64 public_mix_capacity -> destination capacity in bytes, including its terminator
  *
- * @return boole -> 1 on success
+ * @return boole -> TRUE on success
  */
 boole crypto_session__begin_dh(desktop_crypto_t *crypto, char *public_mix, uint64 public_mix_capacity)
 {
-    ubyte bytes[DH_EXPONENT_BITS / 8] = { 0 };
     mbedtls_mpi base = { 0 };
     mbedtls_mpi mix = { 0 };
     size_t written = 0;
-    boole complete = 0;
+    boole complete = FALSE;
 
     // prepare big numbers
     mbedtls_mpi_init(&base);
     mbedtls_mpi_init(&mix);
     crypto->session_ready = 0;
 
-    // create private exponent
-    complete = mbedtls_ctr_drbg_random(&crypto->random, bytes, sizeof(bytes)) == 0;
-    bytes[0] |= 128;
-
     // calculate public mix
-    complete = complete && mbedtls_mpi_read_string(&crypto->modulus, 10, DH_MODULUS_STR) == 0 && mbedtls_mpi_read_binary(&crypto->exponent, bytes, sizeof(bytes)) == 0 && mbedtls_mpi_lset(&base, 2) == 0 && mbedtls_mpi_exp_mod(&mix, &base, &crypto->exponent, &crypto->modulus, NULL) == 0 && mbedtls_mpi_write_string(&mix, 10, public_mix, public_mix_capacity, &written) == 0;
+    complete = _crypto_session_internal__prepare_exchange(crypto);
+    complete = complete && mbedtls_mpi_lset(&base, 2) == 0;
+    complete = complete && mbedtls_mpi_exp_mod(&mix, &base, &crypto->exponent, &crypto->modulus, NULL_POINTER) == 0;
+    complete = complete && mbedtls_mpi_write_string(&mix, 10, public_mix, public_mix_capacity, &written) == 0;
 
     // free big numbers
     mbedtls_mpi_free(&base);
     mbedtls_mpi_free(&mix);
-    mbedtls_platform_zeroize(bytes, sizeof(bytes));
 
     // store public mix
     if (complete)
@@ -479,7 +473,7 @@ boole crypto_session__begin_dh(desktop_crypto_t *crypto, char *public_mix, uint6
  * @param desktop_crypto_t* crypto -> state containing a fresh private exponent
  * @param const char* public_mix -> decimal server public mix
  *
- * @return boole -> 1 on success. Invalid public mixes never activate the session layer
+ * @return boole -> TRUE on success. Invalid public mixes never activate the session layer
  */
 boole crypto_session__finish_dh(desktop_crypto_t *crypto, const char *public_mix)
 {
@@ -488,10 +482,10 @@ boole crypto_session__finish_dh(desktop_crypto_t *crypto, const char *public_mix
     mbedtls_mpi mix = { 0 };
     mbedtls_mpi maximum = { 0 };
     mbedtls_mpi shared = { 0 };
-    // Mbed TLS reserves bits / 2 + overhead even for a shorter decimal result
+    // mbed TLS reserves bits / 2 + overhead even for a shorter decimal result
     char decimal[DESKTOP_DH_TEXT_CAPACITY] = { 0 };
     size_t written = 0;
-    boole complete = 0;
+    boole complete = FALSE;
 
     // prepare big numbers
     mbedtls_mpi_init(&mix);
@@ -499,7 +493,7 @@ boole crypto_session__finish_dh(desktop_crypto_t *crypto, const char *public_mix
     mbedtls_mpi_init(&shared);
 
     // calculate session keys
-    complete = public_mix && clib__strlen(public_mix) < sizeof(decimal) && mbedtls_mpi_read_string(&mix, 10, public_mix) == 0 && mbedtls_mpi_sub_int(&maximum, &crypto->modulus, 1) == 0 && mbedtls_mpi_cmp_int(&mix, 1) > 0 && mbedtls_mpi_cmp_mpi(&mix, &maximum) < 0 && mbedtls_mpi_exp_mod(&shared, &mix, &crypto->exponent, &crypto->modulus, NULL) == 0 && mbedtls_mpi_write_string(&shared, 10, decimal, sizeof(decimal), &written) == 0 && mbedtls_hkdf(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), salt, sizeof(salt) - 1, (const ubyte *)decimal, written - 1, info, sizeof(info) - 1, crypto->session_keys, sizeof(crypto->session_keys)) == 0;
+    complete = public_mix && clib__strlen(public_mix) < sizeof(decimal) && mbedtls_mpi_read_string(&mix, 10, public_mix) == 0 && mbedtls_mpi_sub_int(&maximum, &crypto->modulus, 1) == 0 && mbedtls_mpi_cmp_int(&mix, 1) > 0 && mbedtls_mpi_cmp_mpi(&mix, &maximum) < 0 && mbedtls_mpi_exp_mod(&shared, &mix, &crypto->exponent, &crypto->modulus, NULL_POINTER) == 0 && mbedtls_mpi_write_string(&shared, 10, decimal, sizeof(decimal), &written) == 0 && mbedtls_hkdf(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), salt, sizeof(salt) - 1, (const ubyte *)decimal, written - 1, info, sizeof(info) - 1, crypto->session_keys, sizeof(crypto->session_keys)) == 0;
     crypto->session_ready = complete;
 
     // free big numbers
@@ -519,19 +513,19 @@ boole crypto_session__finish_dh(desktop_crypto_t *crypto, const char *public_mix
  * @param char* plaintext -> bounded challenge response output
  * @param uint64 plaintext_capacity -> destination capacity in bytes, including its terminator
  *
- * @return boole -> 1 on valid padding and a nonempty, NUL free response
+ * @return boole -> TRUE on valid padding and a nonempty, NUL free response
  */
 boole crypto_session__challenge(desktop_crypto_t *crypto, const char *encoded, char *plaintext, uint64 plaintext_capacity)
 {
     ubyte ciphertext[1024] = { 0 };
     size_t length = 0;
     size_t written = 0;
-    boole complete = 0;
+    boole complete = FALSE;
 
     // check arguments
     if (!encoded || !plaintext || plaintext_capacity < 2)
     {
-        return 0;
+        return FALSE;
     }
 
     // decrypt the challenge
@@ -550,59 +544,12 @@ boole crypto_session__challenge(desktop_crypto_t *crypto, const char *encoded, c
 }
 
 /**
- * @brief applies one existing AES-256 CTR layer, resetting its counter for each message
- *
- * @param const ubyte key[32] -> layer key
- * @param const ubyte iv[16] -> message counter
- * @param ubyte* bytes -> data transformed in place
- * @param uint64 length -> byte count
- *
- * @return void
- */
-static void _crypto_session_internal__layer(const ubyte key[32], const ubyte iv[16], ubyte *bytes, uint64 length)
-{
-    struct AES_ctx aes = { 0 };
-
-    // apply the cipher
-    AES_init_ctx_iv(&aes, key, iv);
-    AES_CTR_xcrypt_buffer(&aes, bytes, length);
-
-    // clear cipher state
-    mbedtls_platform_zeroize(&aes, sizeof(aes));
-}
-
-/**
- * @brief computes the protocol HMAC over the base64 IV followed by base64 ciphertext
- *
- * @param desktop_crypto_t* crypto -> established session
- * @param const char* iv -> encoded IV
- * @param const char* data -> encoded ciphertext
- * @param ubyte output[32] -> destination checksum
- * @param boole receiving -> TRUE to use the server sending key, FALSE for the client sending key
- *
- * @return boole -> 1 on success
- */
-static boole _crypto_session_internal__mac(desktop_crypto_t *crypto, const char *iv, const char *data, ubyte output[32], boole receiving)
-{
-    mbedtls_md_context_t context = { 0 };
-    boole complete = 0;
-
-    // calculate the HMAC
-    mbedtls_md_init(&context);
-    complete = mbedtls_md_setup(&context, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1) == 0 && mbedtls_md_hmac_starts(&context, crypto->negotiated.count ? (receiving ? crypto->negotiated.server_mac : crypto->negotiated.client_mac) : crypto->session_keys + 32, 32) == 0 && mbedtls_md_hmac_update(&context, (const ubyte *)iv, clib__strlen(iv)) == 0 && mbedtls_md_hmac_update(&context, (const ubyte *)data, clib__strlen(data)) == 0 && mbedtls_md_hmac_finish(&context, output) == 0;
-
-    // free hash context
-    mbedtls_md_free(&context);
-    return complete;
-}
-
-/**
  * @brief pads, encrypts and authenticates one outgoing metadata message
  *
  * @param desktop_crypto_t* crypto -> worker-owned state
  * @param const char* plaintext -> complete JSON message
  *
- * @return char* -> owned envelope released with crypto_session__free_text, or NULL
+ * @return char* -> owned envelope released with crypto_session__free_text, or NULL_POINTER
  */
 char *crypto_session__encrypt(desktop_crypto_t *crypto, const char *plaintext)
 {
@@ -614,16 +561,20 @@ char *crypto_session__encrypt(desktop_crypto_t *crypto, const char *plaintext)
     char *encoded = NULL_POINTER;
     char *result = NULL_POINTER;
     cJSON *root = NULL_POINTER;
-    uint64 length = clib__strlen(plaintext);
-    uint64 padded = length < 1024 ? 1024 : length;
-    uint64 capacity = (padded + 2) / 3 * 4 + 1;
+    uint64 length = 0;
+    uint64 padded = 0;
+    uint64 capacity = 0;
     uint64 index = 0;
-    boole complete = 0;
+    boole complete = FALSE;
+
+    length = clib__strlen(plaintext);
+    padded = length < 1024 ? 1024 : length;
+    capacity = (padded + 2) / 3 * 4 + 1;
 
     // check message size
     if (capacity > DESKTOP_MESSAGE_LIMIT - 128)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // create buffers and IV
@@ -700,7 +651,7 @@ label_finished:
  * @param const char* envelope -> input frame
  * @param uint64 length -> exact frame byte count
  *
- * @return char* -> owned plaintext released with crypto_session__free_text, or NULL
+ * @return char* -> owned plaintext released with crypto_session__free_text, or NULL_POINTER
  */
 char *crypto_session__decrypt(desktop_crypto_t *crypto, const char *envelope, uint64 length)
 {
@@ -717,12 +668,12 @@ char *crypto_session__decrypt(desktop_crypto_t *crypto, const char *envelope, ui
     size_t data_length = 0;
     uint64 index = 0;
     uint64 capacity = 0;
-    boole complete = 0;
+    boole complete = FALSE;
 
     // check arguments
     if (!envelope || !length || length > DESKTOP_MESSAGE_LIMIT)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // read the JSON
@@ -786,7 +737,7 @@ char *crypto_session__decrypt(desktop_crypto_t *crypto, const char *envelope, ui
             goto label_finished;
         }
     }
-    // zero padding terminates the JSON. Reject hidden nonzero data after it
+    // reject nonzero data after the JSON terminator
     index = clib__strlen(bytes);
     while (index < data_length && !bytes[index])
     {
@@ -802,7 +753,7 @@ label_finished:
     {
         mbedtls_platform_zeroize(bytes, capacity);
         cJSON_free(bytes);
-        bytes = NULL;
+        bytes = NULL_POINTER;
     }
     return bytes;
 }
@@ -810,7 +761,7 @@ label_finished:
 /**
  * @brief clears an owned JSON string before releasing it through cJSON's allocator
  *
- * @param char* text -> owned string, or NULL
+ * @param char* text -> owned string, or NULL_POINTER
  *
  * @return void
  */
@@ -867,7 +818,7 @@ void crypto_session__free_json(cJSON *json)
  * @param desktop_crypto_t* crypto -> worker-owned random source
  * @param desktop_content_keys_t* keys -> writable key set
  *
- * @return boole -> 1 on success
+ * @return boole -> TRUE on success
  */
 boole crypto_session__content_keys(desktop_crypto_t *crypto, desktop_content_keys_t *keys)
 {
@@ -880,18 +831,21 @@ boole crypto_session__content_keys(desktop_crypto_t *crypto, desktop_content_key
  *
  * @param const desktop_content_keys_t* keys -> key set
  *
- * @return char* -> owned JSON string, or NULL
+ * @return char* -> owned JSON string, or NULL_POINTER
  */
 char *crypto_session__keys_json(const desktop_content_keys_t *keys)
 {
-    cJSON *root = cJSON_CreateArray();
+    cJSON *root = NULL_POINTER;
     cJSON *entry = NULL_POINTER;
     cJSON *key = NULL_POINTER;
     cJSON *iv = NULL_POINTER;
     char *result = NULL_POINTER;
-    uint64 index = 0;
-    uint64 byte = 0;
-    boole complete = root != NULL;
+    int64 index = 0;
+    int64 byte = 0;
+    boole complete = FALSE;
+
+    root = cJSON_CreateArray();
+    complete = root != NULL_POINTER;
 
     // add four entries
     for (index = 0; index < 4 && complete; index++)
@@ -900,7 +854,7 @@ char *crypto_session__keys_json(const desktop_content_keys_t *keys)
         entry = cJSON_CreateObject();
         if (!entry)
         {
-            complete = 0;
+            complete = FALSE;
             break;
         }
         cJSON_AddItemToArray(root, entry);
@@ -940,7 +894,7 @@ char *crypto_session__keys_json(const desktop_content_keys_t *keys)
  * @param const char* json -> four numeric array key entries
  * @param desktop_content_keys_t* keys -> output, cleared on failure
  *
- * @return boole -> 1 on success
+ * @return boole -> TRUE on success
  */
 boole crypto_session__read_keys(const char *json, desktop_content_keys_t *keys)
 {
@@ -952,14 +906,14 @@ boole crypto_session__read_keys(const char *json, desktop_content_keys_t *keys)
     int64 part = 0;
     int64 byte = 0;
     int64 count = 0;
-    boole complete = 0;
+    boole complete = FALSE;
     ubyte *output = NULL_POINTER;
 
     // clear the keys
     clib__null_memory(keys, sizeof(*keys));
 
     // read JSON array
-    root = json ? desktop_protocol__parse_json(json, clib__strlen(json), DESKTOP_MESSAGE_LIMIT, CJSON_NESTING_LIMIT) : NULL;
+    root = json ? desktop_protocol__parse_json(json, clib__strlen(json), DESKTOP_MESSAGE_LIMIT, CJSON_NESTING_LIMIT) : NULL_POINTER;
     complete = cJSON_IsArray(root) && cJSON_GetArraySize(root) == 4;
 
     // read four entries
@@ -1000,279 +954,13 @@ boole crypto_session__read_keys(const char *json, desktop_content_keys_t *keys)
 }
 
 /**
- * @brief bounds a flat envelope before cJSON allocates any nodes or strings
- *
- * @param const char* text -> complete, bounded JSON text
- * @param uint64 length -> text byte count excluding its terminator
- * @param uint64 maximum_members -> maximum permitted object fields
- *
- * @return boole -> TRUE when bounded enough for full JSON validation
- */
-static boole _crypto_session_internal__flat_envelope(const char *text, uint64 length, uint64 maximum_members)
-{
-    uint64 index = 0;
-    int64 depth = 0;
-    uint64 strings = 0;
-    uint64 members = 0;
-    uint64 separators = 0;
-    boole quoted = FALSE;
-    boole escaped = FALSE;
-
-    // check arguments
-    if (!text || !length || text[0] != '{' || length > 40ULL * 1024 * 1024 || !maximum_members)
-    {
-        return FALSE;
-    }
-
-    // check every character
-    for (index = 0; index < length; index++)
-    {
-        // count JSON parts
-        if (quoted)
-        {
-            // find string end
-            if (escaped)
-            {
-                if (length - index >= 5 && clib__strncmp(text + index, "u0000", 5) == 0)
-                {
-                    return FALSE;
-                }
-                escaped = FALSE;
-            }
-            else if (text[index] == '\\')
-            {
-                escaped = TRUE;
-            }
-            else if (text[index] == '"')
-            {
-                quoted = FALSE;
-            }
-        }
-        else if (text[index] == '"')
-        {
-            // count new string
-            quoted = TRUE;
-            strings++;
-        }
-        else if (text[index] == '{')
-        {
-            depth++;
-        }
-        else if (text[index] == '}')
-        {
-            depth--;
-        }
-        else if (text[index] == '[' || text[index] == ']')
-        {
-            // refuse arrays
-            return FALSE;
-        }
-        else if (text[index] == ':')
-        {
-            members++;
-        }
-        else if (text[index] == ',')
-        {
-            separators++;
-        }
-
-        // check the limits
-        if (depth < 0 || depth > 1 || strings > maximum_members * 2 || members > maximum_members || separators >= maximum_members)
-        {
-            return FALSE;
-        }
-    }
-
-    // check quotes and braces
-    return !quoted && !depth;
-}
-
-/**
- * @brief validates a flat content envelope before allocating its JSON strings or decoding its IV
- *
- * @param const char* text -> complete, bounded JSON text
- * @param uint64 length -> text byte count excluding its terminator
- * @param cJSON** root -> owned parsed envelope. Caller clears it on success and failure
- * @param ubyte iv[16] -> decoded per message IV
- * @param const char** encoded -> ciphertext borrowed from the parsed envelope on success
- *
- * @return boole -> TRUE for one IV and one nonempty ciphertext string
- */
-static boole _crypto_session_internal__content_envelope(const char *text, uint64 length, cJSON **root, ubyte iv[16], const char **encoded)
-{
-    const cJSON *iv_value = NULL_POINTER;
-    const cJSON *data_value = NULL_POINTER;
-    size_t written = 0;
-
-    // check for flat JSON
-    if (!_crypto_session_internal__flat_envelope(text, length, 2))
-    {
-        return FALSE;
-    }
-
-    // read the JSON
-    *root = desktop_protocol__parse_json(text, length, 40ULL * 1024 * 1024, 1);
-    iv_value = cJSON_GetObjectItemCaseSensitive(*root, "iv");
-    data_value = cJSON_GetObjectItemCaseSensitive(*root, "data");
-
-    // check fields and IV
-    if (!cJSON_IsObject(*root) || cJSON_GetArraySize(*root) != 2 || !cJSON_IsString(iv_value) || !cJSON_IsString(data_value) || !data_value->valuestring[0] || clib__strlen(iv_value->valuestring) != 24 || mbedtls_base64_decode(iv, 16, &written, (const ubyte *)iv_value->valuestring, 24) != 0 || written != 16)
-    {
-        return FALSE;
-    }
-
-    // return the ciphertext
-    *encoded = data_value->valuestring;
-    return TRUE;
-}
-
-/**
- * @brief implements the existing four layer content envelope, including legacy bare base64 reads
- *
- * @param desktop_crypto_t* crypto -> random source for encryption. Unused for decryption
- * @param const desktop_content_keys_t* keys -> channel keys
- * @param const char* text -> plaintext or envelope
- * @param boole encrypt -> nonzero to encrypt
- *
- * @return char* -> owned result, or NULL
- */
-static char *_crypto_session_internal__content(desktop_crypto_t *crypto, const desktop_content_keys_t *keys, const char *text, boole encrypt)
-{
-    cJSON *root = NULL_POINTER;
-    const char *encoded_data = text;
-    ubyte iv[16] = { 0 };
-    ubyte counter[16] = { 0 };
-    char iv_text[25] = { 0 };
-    char *bytes = NULL_POINTER;
-    char *encoded = NULL_POINTER;
-    char *result = NULL_POINTER;
-    uint64 length = clib__strlen(text);
-    uint64 size = 0;
-    size_t written = 0;
-    uint64 capacity = 0;
-    uint64 bytes_capacity = 0;
-    uint64 plaintext_length = 0;
-    uint64 index = 0;
-    uint64 byte = 0;
-
-    // check text length
-    if (length > DESKTOP_MESSAGE_LIMIT / 2)
-    {
-        return NULL;
-    }
-
-    // create byte buffer
-    size = encrypt ? (length < 1024 ? 1024 : length) : length;
-    bytes_capacity = size + 1;
-    bytes = cJSON_malloc(bytes_capacity);
-    if (!bytes)
-    {
-        return NULL;
-    }
-    clib__null_memory(bytes, size + 1);
-
-    // fill byte buffer
-    if (encrypt)
-    {
-        // create random IV
-        if (mbedtls_ctr_drbg_random(&crypto->random, iv, sizeof(iv)) != 0)
-        {
-            goto label_finished;
-        }
-
-        // copy the plaintext
-        clib__memcpy(bytes, text, length);
-    }
-    else
-    {
-        // read IV and data
-        if (text[0] == '{')
-        {
-            if (!_crypto_session_internal__content_envelope(text, length, &root, iv, &encoded_data))
-            {
-                goto label_finished;
-            }
-        }
-
-        // decode base64 data
-        if (mbedtls_base64_decode((ubyte *)bytes, size, &written, (const ubyte *)encoded_data, clib__strlen(encoded_data)) != 0 || !written)
-        {
-            goto label_finished;
-        }
-        size = written;
-    }
-
-    // apply four keys
-    for (index = 0; index < 4; index++)
-    {
-        for (byte = 0; byte < sizeof(counter); byte++)
-        {
-            counter[byte] = keys->ivs[index][byte] ^ iv[byte];
-        }
-        _crypto_session_internal__layer(keys->keys[index], counter, (ubyte *)bytes, size);
-    }
-
-    // build plaintext result
-    if (!encrypt)
-    {
-        // wrong keys generally leave nonzero bytes after the first terminator
-        index = clib__strlen(bytes);
-        plaintext_length = index;
-        while (index < size && !bytes[index])
-        {
-            index++;
-        }
-
-        // copy the plaintext
-        if (index == size)
-        {
-            result = cJSON_malloc(plaintext_length + 1);
-            if (result)
-            {
-                clib__null_memory(result, plaintext_length + 1);
-                clib__memcpy(result, bytes, plaintext_length);
-            }
-        }
-        goto label_finished;
-    }
-
-    // build JSON text
-    root = cJSON_CreateObject();
-    capacity = (size + 2) / 3 * 4 + 1;
-    encoded = calloc(1, capacity);
-    if (root && encoded && _crypto_session_internal__base64(iv_text, sizeof(iv_text), iv, sizeof(iv)) && _crypto_session_internal__base64(encoded, capacity, (ubyte *)bytes, size) && cJSON_AddStringToObject(root, "iv", iv_text) && cJSON_AddStringToObject(root, "data", encoded))
-    {
-        result = cJSON_PrintUnformatted(root);
-    }
-label_finished:
-    // free the buffers
-    crypto_session__free_json(root);
-    if (bytes)
-    {
-        mbedtls_platform_zeroize(bytes, bytes_capacity);
-        cJSON_free(bytes);
-    }
-    if (encoded)
-    {
-        mbedtls_platform_zeroize(encoded, capacity);
-    }
-    free(encoded);
-
-    // clear counter and IV
-    mbedtls_platform_zeroize(counter, sizeof(counter));
-    mbedtls_platform_zeroize(iv, sizeof(iv));
-    mbedtls_platform_zeroize(iv_text, sizeof(iv_text));
-    return result;
-}
-
-/**
  * @brief encrypts a channel message body under a fresh per message IV
  *
  * @param desktop_crypto_t* crypto -> worker-owned random source
  * @param const desktop_content_keys_t* keys -> content key set
  * @param const char* text -> plaintext
  *
- * @return char* -> owned content envelope, or NULL
+ * @return char* -> owned content envelope, or NULL_POINTER
  */
 char *crypto_session__content_encrypt(desktop_crypto_t *crypto, const desktop_content_keys_t *keys, const char *text)
 {
@@ -1285,290 +973,11 @@ char *crypto_session__content_encrypt(desktop_crypto_t *crypto, const desktop_co
  * @param const desktop_content_keys_t* keys -> content key set
  * @param const char* text -> encrypted content
  *
- * @return char* -> owned plaintext, or NULL
+ * @return char* -> owned plaintext, or NULL_POINTER
  */
 char *crypto_session__content_decrypt(const desktop_content_keys_t *keys, const char *text)
 {
-    return _crypto_session_internal__content(NULL, keys, text, 0);
-}
-
-/**
- * @brief derives attachment encryption and MAC keys from content keys and an IV
- *
- * @param const desktop_content_keys_t* keys -> four content keys and their IVs
- * @param const ubyte* iv -> attachment IV used as HKDF salt
- * @param ubyte* derived -> destination for 160 derived bytes
- *
- * @return boole -> true when derivation succeeds
- */
-static boole _crypto_session_internal__attachment_derive(const desktop_content_keys_t *keys, const ubyte iv[16], ubyte derived[160])
-{
-    ubyte material[192];
-    const char label[] = "lemon-attachment-v2";
-    uint64 i = 0;
-    int status = 0;
-
-    // join keys and IVs
-    for (i = 0; i < 4; i++)
-    {
-        clib__memcpy(material + i * 48, keys->keys[i], 32);
-        clib__memcpy(material + i * 48 + 32, keys->ivs[i], 16);
-    }
-
-    // calculate attachment keys
-    status = mbedtls_hkdf(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), iv, 16, material, sizeof(material), (const ubyte *)label, sizeof(label) - 1, derived, 160);
-
-    // clear joined keys
-    mbedtls_platform_zeroize(material, sizeof(material));
-    return status == 0;
-}
-
-/**
- * @brief authenticates an attachment label, IV and ciphertext
- *
- * @param const ubyte* derived -> derived keys containing the MAC key in the last 32 bytes
- * @param const ubyte* iv -> attachment IV
- * @param const ubyte* data -> encrypted attachment bytes
- * @param size_t size -> ciphertext byte count
- * @param ubyte* tag -> destination for the 32 byte MAC
- *
- * @return boole -> true when the MAC was computed
- */
-static boole _crypto_session_internal__attachment_tag(const ubyte derived[160], const ubyte iv[16], const ubyte *data, size_t size, ubyte tag[32])
-{
-    const char label[] = "lemon-attachment-v2";
-    mbedtls_md_context_t context;
-    boole result = FALSE;
-
-    // calculate HMAC tag
-    mbedtls_md_init(&context);
-    result = mbedtls_md_setup(&context, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1) == 0 && mbedtls_md_hmac_starts(&context, derived + 128, 32) == 0 && mbedtls_md_hmac_update(&context, (const ubyte *)label, sizeof(label) - 1) == 0 && mbedtls_md_hmac_update(&context, iv, 16) == 0 && mbedtls_md_hmac_update(&context, data, size) == 0 && mbedtls_md_hmac_finish(&context, tag) == 0;
-
-    // free hash context
-    mbedtls_md_free(&context);
-    return result;
-}
-
-/**
- * @brief follows the browser's separate picture and file encryption formats within the attachment size limit
- *
- * @param desktop_crypto_t* crypto -> random source for file and picture encryption. Unused for decoding
- * @param const desktop_content_keys_t* keys -> captured channel keys
- * @param const char* text -> terminated plaintext, current IV envelope or legacy base64 ciphertext
- * @param boole encrypt -> TRUE to encrypt, FALSE to decrypt
- * @param boole picture -> TRUE for the existing picture IV envelope. FALSE for authenticated v2 files
- * @param uint64 padding -> minimum plaintext bytes, at most 4096
- * @param boole require_authentication -> reject content without the authenticated file format
- *
- * @return char* -> owned terminated result. Free with crypto_session__free_text
- */
-static char *_crypto_session_internal__attachment(desktop_crypto_t *crypto, const desktop_content_keys_t *keys, const char *text, boole encrypt, boole picture, uint64 padding, boole require_authentication)
-{
-    const uint64 limit = 40ULL * 1024 * 1024;
-    cJSON *root = NULL_POINTER;
-    const cJSON *version = NULL_POINTER;
-    const cJSON *nonce = NULL_POINTER;
-    const cJSON *data = NULL_POINTER;
-    const cJSON *code = NULL_POINTER;
-    const char *encoded_data = text;
-    ubyte iv[16] = { 0 };
-    ubyte derived[160] = { 0 };
-    ubyte tag[32] = { 0 };
-    ubyte expected_tag[32] = { 0 };
-    char tag_text[45] = { 0 };
-    boole version2 = encrypt && !picture;
-    ubyte counter[16] = { 0 };
-    uint64 length = text ? clib__strlen(text) : 0;
-    uint64 size = 0;
-    uint64 capacity = 0;
-    uint64 bytes_capacity = 0;
-    uint64 plaintext_length = 0;
-    uint64 index = 0;
-    uint64 byte = 0;
-    size_t written = 0;
-    ubyte *bytes = NULL_POINTER;
-    char *result = NULL_POINTER;
-    char *encoded = NULL_POINTER;
-    char iv_text[25] = { 0 };
-
-    // check arguments
-    if (!keys || !length || length > limit || padding > 4096)
-    {
-        return NULL;
-    }
-
-    // read JSON form
-    if (!encrypt && text[0] == '{')
-    {
-        // check for flat JSON
-        if (!_crypto_session_internal__flat_envelope(text, length, 4))
-        {
-            goto label_finished;
-        }
-
-        // read the JSON
-        root = desktop_protocol__parse_json(text, length, limit, 1);
-        version = cJSON_GetObjectItemCaseSensitive(root, "v");
-        if (version != NULL)
-        {
-            // read version 2 fields
-            nonce = cJSON_GetObjectItemCaseSensitive(root, "iv");
-            data = cJSON_GetObjectItemCaseSensitive(root, "data");
-            code = cJSON_GetObjectItemCaseSensitive(root, "tag");
-            if (!cJSON_IsNumber(version) || version->valuedouble != 2 || cJSON_GetArraySize(root) != 4 || !cJSON_IsString(nonce) || clib__strlen(nonce->valuestring) != 24 || !cJSON_IsString(data) || !data->valuestring[0] || !cJSON_IsString(code) || clib__strlen(code->valuestring) != 44 || mbedtls_base64_decode(iv, sizeof(iv), &written, (const ubyte *)nonce->valuestring, 24) != 0 || written != 16 || mbedtls_base64_decode(tag, sizeof(tag), &written, (const ubyte *)code->valuestring, 44) != 0 || written != 32)
-            {
-                goto label_finished;
-            }
-            version2 = TRUE;
-            encoded_data = data->valuestring;
-        }
-        else
-        {
-            // read IV and data
-            crypto_session__free_json(root);
-            root = NULL;
-            if (!_crypto_session_internal__content_envelope(text, length, &root, iv, &encoded_data))
-            {
-                goto label_finished;
-            }
-        }
-
-        // store data length
-        length = clib__strlen(encoded_data);
-    }
-
-    // refuse content without tag
-    if (!encrypt && require_authentication && !version2)
-    {
-        goto label_finished;
-    }
-
-    // create byte buffer
-    size = encrypt ? (length < padding ? padding : length) : length / 4 * 3 + 3;
-    bytes_capacity = size + 1;
-    bytes = cJSON_malloc(bytes_capacity);
-    if (!bytes)
-    {
-        goto label_finished;
-    }
-    clib__null_memory(bytes, size + 1);
-
-    // fill byte buffer
-    if (encrypt)
-    {
-        if (!crypto_session__random(crypto, iv, sizeof(iv)))
-        {
-            goto label_finished;
-        }
-        clib__memcpy(bytes, text, length);
-    }
-    else if (mbedtls_base64_decode(bytes, size, &written, (const ubyte *)encoded_data, length) != 0 || !written)
-    {
-        goto label_finished;
-    }
-    else
-    {
-        size = written;
-    }
-
-    // calculate keys, check tag
-    if (version2)
-    {
-        if (!_crypto_session_internal__attachment_derive(keys, iv, derived))
-        {
-            goto label_finished;
-        }
-        if (!encrypt && (!_crypto_session_internal__attachment_tag(derived, iv, bytes, size, expected_tag) || mbedtls_ct_memcmp(tag, expected_tag, sizeof(tag)) != 0))
-        {
-            goto label_finished;
-        }
-    }
-
-    // apply four keys
-    for (index = 0; index < 4; index++)
-    {
-        for (byte = 0; byte < sizeof(counter); byte++)
-        {
-            counter[byte] = keys->ivs[index][byte] ^ iv[byte];
-        }
-        _crypto_session_internal__layer(version2 ? derived + index * 32 : keys->keys[index], counter, bytes, size);
-    }
-
-    // build output text
-    if (encrypt)
-    {
-        // check encoded size
-        capacity = (size + 2) / 3 * 4 + 1;
-        if (capacity > limit + 1)
-        {
-            goto label_finished;
-        }
-
-        // build JSON object
-        root = cJSON_CreateObject();
-        encoded = calloc(1, capacity);
-        if (root && encoded && _crypto_session_internal__base64(encoded, capacity, bytes, size) && _crypto_session_internal__base64(iv_text, sizeof(iv_text), iv, sizeof(iv)) && cJSON_AddStringToObject(root, "iv", iv_text) && cJSON_AddStringToObject(root, "data", encoded))
-        {
-            // add version and tag
-            if (version2 && (!_crypto_session_internal__attachment_tag(derived, iv, bytes, size, tag) || !_crypto_session_internal__base64(tag_text, sizeof(tag_text), tag, sizeof(tag)) || !cJSON_AddNumberToObject(root, "v", 2) || !cJSON_AddStringToObject(root, "tag", tag_text)))
-            {
-                goto label_finished;
-            }
-
-            // convert JSON to text
-            result = cJSON_PrintUnformatted(root);
-            if (result && (uint64)clib__strlen(result) > limit)
-            {
-                crypto_session__free_text(result);
-                result = NULL;
-            }
-        }
-    }
-    else
-    {
-        // check zero padding
-        index = clib__strlen((char *)bytes);
-        plaintext_length = index;
-        while (index < size && !bytes[index])
-        {
-            index++;
-        }
-
-        // copy the plaintext
-        if (index == size)
-        {
-            result = cJSON_malloc(plaintext_length + 1);
-            if (result)
-            {
-                clib__null_memory(result, plaintext_length + 1);
-                clib__memcpy(result, bytes, plaintext_length);
-            }
-        }
-    }
-label_finished:
-    // clear keys and tags
-    mbedtls_platform_zeroize(derived, sizeof(derived));
-    mbedtls_platform_zeroize(tag, sizeof(tag));
-    mbedtls_platform_zeroize(expected_tag, sizeof(expected_tag));
-
-    // free the buffers
-    crypto_session__free_json(root);
-    if (bytes)
-    {
-        mbedtls_platform_zeroize(bytes, bytes_capacity);
-        cJSON_free(bytes);
-    }
-    if (encoded)
-    {
-        mbedtls_platform_zeroize(encoded, capacity);
-        free(encoded);
-    }
-
-    // clear counter and IV
-    mbedtls_platform_zeroize(iv_text, sizeof(iv_text));
-    mbedtls_platform_zeroize(counter, sizeof(counter));
-    mbedtls_platform_zeroize(iv, sizeof(iv));
-    return result;
+    return _crypto_session_internal__content(NULL_POINTER, keys, text, 0);
 }
 
 /**
@@ -1579,7 +988,7 @@ label_finished:
  * @param const char* text -> attachment plaintext
  * @param uint64 padding -> protocol padding floor: 1024 for headers, 4096 for bodies
  *
- * @return char* -> owned ciphertext or NULL
+ * @return char* -> owned ciphertext or NULL_POINTER
  */
 char *crypto_session__attachment_encrypt(desktop_crypto_t *crypto, const desktop_content_keys_t *keys, const char *text, uint64 padding)
 {
@@ -1594,7 +1003,7 @@ char *crypto_session__attachment_encrypt(desktop_crypto_t *crypto, const desktop
  * @param const char* text -> picture data URL
  * @param uint64 padding -> minimum plaintext size
  *
- * @return char* -> owned picture envelope or NULL
+ * @return char* -> owned picture envelope or NULL_POINTER
  */
 char *crypto_session__picture_encrypt(desktop_crypto_t *crypto, const desktop_content_keys_t *keys, const char *text, uint64 padding)
 {
@@ -1607,11 +1016,11 @@ char *crypto_session__picture_encrypt(desktop_crypto_t *crypto, const desktop_co
  * @param const desktop_content_keys_t* keys -> captured content keys
  * @param const char* text -> bounded current IV envelope or legacy base64 ciphertext
  *
- * @return char* -> owned plaintext or NULL
+ * @return char* -> owned plaintext or NULL_POINTER
  */
 char *crypto_session__attachment_decrypt(const desktop_content_keys_t *keys, const char *text)
 {
-    return _crypto_session_internal__attachment(NULL, keys, text, FALSE, FALSE, 0, FALSE);
+    return _crypto_session_internal__attachment(NULL_POINTER, keys, text, FALSE, FALSE, 0, FALSE);
 }
 
 /**
@@ -1620,42 +1029,11 @@ char *crypto_session__attachment_decrypt(const desktop_content_keys_t *keys, con
  * @param const desktop_content_keys_t* keys -> captured channel keys
  * @param const char* text -> restored internal file envelope
  *
- * @return char* -> owned plaintext, or NULL
+ * @return char* -> owned plaintext, or NULL_POINTER
  */
 char *crypto_session__file_decrypt(const desktop_content_keys_t *keys, const char *text)
 {
-    return _crypto_session_internal__attachment(NULL, keys, text, FALSE, FALSE, 0, TRUE);
-}
-
-/**
- * @brief derives a separate key for hiding a channel message IV
- *
- * @param const desktop_content_keys_t* keys -> four channel key and IV pairs
- * @param ubyte derived[32] -> AES key for the IV block
- *
- * @return boole -> TRUE when the key was derived
- */
-static boole _crypto_session_internal__channel_derive(const desktop_content_keys_t *keys, ubyte derived[32])
-{
-    const ubyte label[] = "lemon-channel-envelope-v3";
-    ubyte salt[32] = { 0 };
-    ubyte material[192] = { 0 };
-    uint64 index = 0;
-    boole result = FALSE;
-
-    // join keys and IVs
-    for (index = 0; index < 4; index++)
-    {
-        clib__memcpy(material + index * 48, keys->keys[index], 32);
-        clib__memcpy(material + index * 48 + 32, keys->ivs[index], 16);
-    }
-
-    // calculate derived key
-    result = mbedtls_hkdf(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), salt, sizeof(salt), material, sizeof(material), label, sizeof(label) - 1, derived, 32) == 0;
-
-    // clear joined keys
-    mbedtls_platform_zeroize(material, sizeof(material));
-    return result;
+    return _crypto_session_internal__attachment(NULL_POINTER, keys, text, FALSE, FALSE, 0, TRUE);
 }
 
 /**
@@ -1664,11 +1042,10 @@ static boole _crypto_session_internal__channel_derive(const desktop_content_keys
  * @param const desktop_content_keys_t* keys -> current channel key and IV pairs
  * @param const char* content -> internal text, picture or authenticated file envelope
  *
- * @return char* -> owned channel envelope, or NULL
+ * @return char* -> owned channel envelope, or NULL_POINTER
  */
 char *crypto_session__channel_seal(const desktop_content_keys_t *keys, const char *content)
 {
-    const uint64 limit = 40ULL * 1024 * 1024;
     cJSON *body = NULL_POINTER;
     cJSON *envelope = NULL_POINTER;
     const cJSON *version = NULL_POINTER;
@@ -1692,11 +1069,11 @@ char *crypto_session__channel_seal(const desktop_content_keys_t *keys, const cha
     // check arguments
     if (!keys || !content)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // count content length
-    while (length <= limit && content[length])
+    while (length <= LOCAL_DEFINE__CONTENT_LIMIT_BYTES && content[length])
     {
         length++;
     }
@@ -1704,14 +1081,14 @@ char *crypto_session__channel_seal(const desktop_content_keys_t *keys, const cha
     // check for flat JSON
     if (!_crypto_session_internal__flat_envelope(content, length, 4))
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // prepare AES context
     mbedtls_aes_init(&aes);
 
     // read internal content
-    body = desktop_protocol__parse_json(content, length, limit, 1);
+    body = desktop_protocol__parse_json(content, length, LOCAL_DEFINE__CONTENT_LIMIT_BYTES, 1);
     version = cJSON_GetObjectItemCaseSensitive(body, "v");
     nonce = cJSON_GetObjectItemCaseSensitive(body, "iv");
     data = cJSON_GetObjectItemCaseSensitive(body, "data");
@@ -1760,7 +1137,7 @@ char *crypto_session__channel_seal(const desktop_content_keys_t *keys, const cha
 
     // serialize the packet
     encoded_capacity = (packet_length + 2) / 3 * 4 + 1;
-    if (encoded_capacity > limit)
+    if (encoded_capacity > LOCAL_DEFINE__CONTENT_LIMIT_BYTES)
     {
         goto label_finished;
     }
@@ -1771,10 +1148,10 @@ char *crypto_session__channel_seal(const desktop_content_keys_t *keys, const cha
     if (encoded && envelope && _crypto_session_internal__base64(encoded, encoded_capacity, packet, packet_length) && cJSON_AddStringToObject(envelope, "message_value", encoded))
     {
         result = cJSON_PrintUnformatted(envelope);
-        if (result && (uint64)clib__strlen(result) > limit)
+        if (result && (uint64)clib__strlen(result) > LOCAL_DEFINE__CONTENT_LIMIT_BYTES)
         {
             crypto_session__free_text(result);
-            result = NULL;
+            result = NULL_POINTER;
         }
     }
 
@@ -1806,11 +1183,10 @@ label_finished:
  * @param const desktop_content_keys_t* keys -> current or previous channel key and IV pairs
  * @param const char* text -> received channel envelope containing its encrypted IV and ciphertext
  *
- * @return char* -> owned internal content envelope, or NULL
+ * @return char* -> owned internal content envelope, or NULL_POINTER
  */
 char *crypto_session__channel_open(const desktop_content_keys_t *keys, const char *text)
 {
-    const uint64 limit = 40ULL * 1024 * 1024;
     cJSON *envelope = NULL_POINTER;
     cJSON *body = NULL_POINTER;
     const cJSON *value = NULL_POINTER;
@@ -1833,11 +1209,11 @@ char *crypto_session__channel_open(const desktop_content_keys_t *keys, const cha
     // check arguments
     if (!keys || !text)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // count text length
-    while (length <= limit && text[length])
+    while (length <= LOCAL_DEFINE__CONTENT_LIMIT_BYTES && text[length])
     {
         length++;
     }
@@ -1845,14 +1221,14 @@ char *crypto_session__channel_open(const desktop_content_keys_t *keys, const cha
     // check for flat JSON
     if (!_crypto_session_internal__flat_envelope(text, length, 1))
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // prepare AES context
     mbedtls_aes_init(&aes);
 
     // validate public fields
-    envelope = desktop_protocol__parse_json(text, length, limit, 1);
+    envelope = desktop_protocol__parse_json(text, length, LOCAL_DEFINE__CONTENT_LIMIT_BYTES, 1);
     value = cJSON_GetObjectItemCaseSensitive(envelope, "message_value");
     if (!cJSON_IsObject(envelope) || cJSON_GetArraySize(envelope) != 1 || !cJSON_IsString(value) || !value->valuestring[0])
     {
@@ -1903,10 +1279,10 @@ char *crypto_session__channel_open(const desktop_content_keys_t *keys, const cha
 
     // convert JSON to text
     result = cJSON_PrintUnformatted(body);
-    if (result && (uint64)clib__strlen(result) > limit)
+    if (result && (uint64)clib__strlen(result) > LOCAL_DEFINE__CONTENT_LIMIT_BYTES)
     {
         crypto_session__free_text(result);
-        result = NULL;
+        result = NULL_POINTER;
     }
 
 label_finished:
@@ -1934,261 +1310,6 @@ label_finished:
 }
 
 /**
- * @brief derives direct file encryption and authentication keys from its four fresh key pairs
- *
- * @param const desktop_content_keys_t* keys -> four independent key and IV pairs
- * @param ubyte derived[160] -> four AES keys followed by the file MAC key
- *
- * @return boole -> TRUE when derivation succeeded
- */
-static boole _crypto_session_internal__direct_file_derive(const desktop_content_keys_t *keys, ubyte derived[160])
-{
-    const ubyte label[] = "lemon-direct-attachment";
-    ubyte salt[32] = { 0 };
-    ubyte material[192] = { 0 };
-    uint64 index = 0;
-    boole result = FALSE;
-
-    // join keys and IVs
-    for (index = 0; index < 4; index++)
-    {
-        clib__memcpy(material + index * 48, keys->keys[index], 32);
-        clib__memcpy(material + index * 48 + 32, keys->ivs[index], 16);
-    }
-
-    // calculate file keys
-    result = mbedtls_hkdf(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), salt, sizeof(salt), material, sizeof(material), label, sizeof(label) - 1, derived, 160) == 0;
-
-    // clear joined keys
-    mbedtls_platform_zeroize(material, sizeof(material));
-    return result;
-}
-
-/**
- * @brief computes the file integrity check without an extra direct message IV
- *
- * @param const ubyte derived[160] -> derived direct file encryption and MAC keys
- * @param const ubyte* data -> encrypted file header or body
- * @param uint64 length -> ciphertext length
- * @param ubyte tag[32] -> HMAC-SHA256 output
- *
- * @return boole -> TRUE when the tag was computed
- */
-static boole _crypto_session_internal__direct_file_tag(const ubyte derived[160], const ubyte *data, uint64 length, ubyte tag[32])
-{
-    const ubyte label[] = "lemon-direct-attachment";
-    mbedtls_md_context_t context = { 0 };
-    boole result = FALSE;
-
-    // calculate HMAC tag
-    mbedtls_md_init(&context);
-    result = mbedtls_md_setup(&context, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1) == 0 && mbedtls_md_hmac_starts(&context, derived + 128, 32) == 0 && mbedtls_md_hmac_update(&context, label, sizeof(label) - 1) == 0 && mbedtls_md_hmac_update(&context, data, length) == 0 && mbedtls_md_hmac_finish(&context, tag) == 0;
-
-    // free hash context
-    mbedtls_md_free(&context);
-    return result;
-}
-
-/**
- * @brief uses each fresh direct key's own IV, retaining authentication only for files
- *
- * @param const desktop_content_keys_t* keys -> fresh keys for this one direct content item
- * @param const char* text -> plaintext or strict internal direct envelope
- * @param uint64 padding -> encryption padding floor, at most 4096 bytes
- * @param boole authenticated -> TRUE for a file header or body
- * @param boole encrypt -> TRUE to encrypt, FALSE to decrypt
- *
- * @return char* -> owned result, or NULL
- */
-static char *_crypto_session_internal__direct_content(const desktop_content_keys_t *keys, const char *text, uint64 padding, boole authenticated, boole encrypt)
-{
-    const uint64 limit = 40ULL * 1024 * 1024;
-    cJSON *body = NULL_POINTER;
-    const cJSON *data = NULL_POINTER;
-    const cJSON *code = NULL_POINTER;
-    const char *encoded_data = NULL_POINTER;
-    ubyte derived[160] = { 0 };
-    ubyte tag[32] = { 0 };
-    ubyte expected[32] = { 0 };
-    char tag_text[45] = { 0 };
-    ubyte *bytes = NULL_POINTER;
-    char *encoded = NULL_POINTER;
-    char *result = NULL_POINTER;
-    uint64 length = 0;
-    uint64 size = 0;
-    uint64 bytes_capacity = 0;
-    uint64 encoded_capacity = 0;
-    uint64 plaintext_length = 0;
-    uint64 index = 0;
-    size_t written = 0;
-
-    // check arguments
-    if (!keys || !text || padding > 4096)
-    {
-        return NULL;
-    }
-
-    // count text length
-    while (length <= limit && text[length])
-    {
-        length++;
-    }
-
-    // check text length
-    if (!length || length > limit)
-    {
-        return NULL;
-    }
-
-    // read the exact direct shape
-    if (!encrypt)
-    {
-        // check for flat JSON
-        if (!_crypto_session_internal__flat_envelope(text, length, authenticated ? 2 : 1))
-        {
-            goto label_finished;
-        }
-
-        // read and check fields
-        body = desktop_protocol__parse_json(text, length, limit, 1);
-        data = cJSON_GetObjectItemCaseSensitive(body, "data");
-        code = cJSON_GetObjectItemCaseSensitive(body, "tag");
-        if (!cJSON_IsObject(body) || cJSON_GetArraySize(body) != (authenticated ? 2 : 1) || !cJSON_IsString(data) || !data->valuestring[0])
-        {
-            goto label_finished;
-        }
-
-        // decode the tag
-        if (authenticated && (!cJSON_IsString(code) || clib__strlen(code->valuestring) != 44 || mbedtls_base64_decode(tag, sizeof(tag), &written, (const ubyte *)code->valuestring, 44) != 0 || written != 32))
-        {
-            goto label_finished;
-        }
-
-        // store data and length
-        encoded_data = data->valuestring;
-        length = clib__strlen(encoded_data);
-    }
-
-    // create byte buffer
-    size = encrypt ? (length < padding ? padding : length) : length / 4 * 3 + 3;
-    bytes_capacity = size + 1;
-    bytes = cJSON_malloc(bytes_capacity);
-    if (!bytes)
-    {
-        goto label_finished;
-    }
-    clib__null_memory(bytes, bytes_capacity);
-
-    // fill byte buffer
-    if (encrypt)
-    {
-        clib__memcpy(bytes, text, length);
-    }
-    else if (mbedtls_base64_decode(bytes, size, &written, (const ubyte *)encoded_data, length) != 0 || !written)
-    {
-        goto label_finished;
-    }
-    else
-    {
-        size = written;
-    }
-
-    // check files before decryption
-    if (authenticated)
-    {
-        if (!_crypto_session_internal__direct_file_derive(keys, derived))
-        {
-            goto label_finished;
-        }
-        if (!encrypt && (!_crypto_session_internal__direct_file_tag(derived, bytes, size, expected) || mbedtls_ct_memcmp(tag, expected, sizeof(tag)) != 0))
-        {
-            goto label_finished;
-        }
-    }
-
-    // use the four original IVs
-    for (index = 0; index < 4; index++)
-    {
-        _crypto_session_internal__layer(authenticated ? derived + index * 32 : keys->keys[index], keys->ivs[index], bytes, size);
-    }
-
-    // build output text
-    if (encrypt)
-    {
-        // check encoded size
-        encoded_capacity = (size + 2) / 3 * 4 + 1;
-        if (encoded_capacity > limit)
-        {
-            goto label_finished;
-        }
-
-        // build JSON object
-        body = cJSON_CreateObject();
-        encoded = calloc(1, encoded_capacity);
-        if (!body || !encoded || !_crypto_session_internal__base64(encoded, encoded_capacity, bytes, size) || !cJSON_AddStringToObject(body, "data", encoded))
-        {
-            goto label_finished;
-        }
-
-        // add HMAC tag
-        if (authenticated && (!_crypto_session_internal__direct_file_tag(derived, bytes, size, tag) || !_crypto_session_internal__base64(tag_text, sizeof(tag_text), tag, sizeof(tag)) || !cJSON_AddStringToObject(body, "tag", tag_text)))
-        {
-            goto label_finished;
-        }
-
-        // convert JSON to text
-        result = cJSON_PrintUnformatted(body);
-        if (result && (uint64)clib__strlen(result) > limit)
-        {
-            crypto_session__free_text(result);
-            result = NULL;
-        }
-    }
-    else
-    {
-        // check zero padding
-        plaintext_length = clib__strlen((char *)bytes);
-        index = plaintext_length;
-        while (index < size && !bytes[index])
-        {
-            index++;
-        }
-
-        // copy the plaintext
-        if (index == size)
-        {
-            result = cJSON_malloc(plaintext_length + 1);
-            if (result)
-            {
-                clib__null_memory(result, plaintext_length + 1);
-                clib__memcpy(result, bytes, plaintext_length);
-            }
-        }
-    }
-
-label_finished:
-    // free the buffers
-    crypto_session__free_json(body);
-    if (bytes)
-    {
-        mbedtls_platform_zeroize(bytes, bytes_capacity);
-        cJSON_free(bytes);
-    }
-    if (encoded)
-    {
-        mbedtls_platform_zeroize(encoded, encoded_capacity);
-        free(encoded);
-    }
-
-    // clear keys and tags
-    mbedtls_platform_zeroize(derived, sizeof(derived));
-    mbedtls_platform_zeroize(tag, sizeof(tag));
-    mbedtls_platform_zeroize(expected, sizeof(expected));
-    mbedtls_platform_zeroize(tag_text, sizeof(tag_text));
-    return result;
-}
-
-/**
  * @brief encrypts direct content using its four fresh keys and their own IVs
  *
  * @param const desktop_content_keys_t* keys -> fresh key and IV pairs for this content item
@@ -2196,7 +1317,7 @@ label_finished:
  * @param uint64 padding -> minimum plaintext length, at most 4096 bytes
  * @param boole authenticated -> TRUE for file headers and bodies
  *
- * @return char* -> owned internal direct envelope, or NULL
+ * @return char* -> owned internal direct envelope, or NULL_POINTER
  */
 char *crypto_session__direct_content_encrypt(const desktop_content_keys_t *keys, const char *text, uint64 padding, boole authenticated)
 {
@@ -2210,7 +1331,7 @@ char *crypto_session__direct_content_encrypt(const desktop_content_keys_t *keys,
  * @param const char* content -> strict internal direct envelope
  * @param boole authenticated -> TRUE to require and verify the file tag
  *
- * @return char* -> owned plaintext, or NULL
+ * @return char* -> owned plaintext, or NULL_POINTER
  */
 char *crypto_session__direct_content_decrypt(const desktop_content_keys_t *keys, const char *content, boole authenticated)
 {
@@ -2225,11 +1346,10 @@ char *crypto_session__direct_content_decrypt(const desktop_content_keys_t *keys,
  * @param const desktop_content_keys_t* keys -> four fresh content keys and their IVs
  * @param const char* content -> encrypted text, picture or authenticated file envelope
  *
- * @return char* -> owned direct envelope, or NULL
+ * @return char* -> owned direct envelope, or NULL_POINTER
  */
 char *crypto_session__direct_seal(desktop_crypto_t *crypto, const char *public_key, const desktop_content_keys_t *keys, const char *content)
 {
-    const uint64 limit = 40ULL * 1024 * 1024;
     cJSON *body = NULL_POINTER;
     cJSON *protected_keys = NULL_POINTER;
     cJSON *file_body = NULL_POINTER;
@@ -2244,16 +1364,18 @@ char *crypto_session__direct_seal(desktop_crypto_t *crypto, const char *public_k
     char *result = NULL_POINTER;
     ubyte decoded_tag[32] = { 0 };
     size_t written = 0;
-    uint64 length = content ? clib__strlen(content) : 0;
+    uint64 length = 0;
+
+    length = content ? clib__strlen(content) : 0;
 
     // check arguments
-    if (!crypto || !public_key || !keys || !length || length > limit || !_crypto_session_internal__flat_envelope(content, length, 2))
+    if (!crypto || !public_key || !keys || !length || length > LOCAL_DEFINE__CONTENT_LIMIT_BYTES || !_crypto_session_internal__flat_envelope(content, length, 2))
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // read data field
-    body = desktop_protocol__parse_json(content, length, limit, 1);
+    body = desktop_protocol__parse_json(content, length, LOCAL_DEFINE__CONTENT_LIMIT_BYTES, 1);
     data = cJSON_GetObjectItemCaseSensitive(body, "data");
     tag = cJSON_GetObjectItemCaseSensitive(body, "tag");
     if (!cJSON_IsObject(body) || !cJSON_IsString(data) || !data->valuestring[0])
@@ -2293,17 +1415,17 @@ char *crypto_session__direct_seal(desktop_crypto_t *crypto, const char *public_k
         goto label_finished;
     }
     protected_json = cJSON_PrintUnformatted(protected_keys);
-    encrypted_keys = protected_json ? crypto_session__hybrid_encrypt(crypto, public_key, protected_json) : NULL;
+    encrypted_keys = protected_json ? crypto_session__hybrid_encrypt(crypto, public_key, protected_json) : NULL_POINTER;
 
     // build JSON text
     envelope = cJSON_CreateObject();
     if (envelope && encrypted_keys && cJSON_AddStringToObject(envelope, "message_keys", encrypted_keys) && cJSON_AddStringToObject(envelope, "message_value", value))
     {
         result = cJSON_PrintUnformatted(envelope);
-        if (result && (uint64)clib__strlen(result) > limit)
+        if (result && (uint64)clib__strlen(result) > LOCAL_DEFINE__CONTENT_LIMIT_BYTES)
         {
             crypto_session__free_text(result);
-            result = NULL;
+            result = NULL_POINTER;
         }
     }
 
@@ -2328,13 +1450,12 @@ label_finished:
  * @param const struct cJSON* envelope -> direct envelope containing encrypted keys and content
  * @param desktop_content_keys_t* keys -> recovered content keys. Cleared on failure
  *
- * @return char* -> owned internal content envelope, or NULL
+ * @return char* -> owned internal content envelope, or NULL_POINTER
  */
 char *crypto_session__direct_open(desktop_crypto_t *crypto, const struct cJSON *envelope, desktop_content_keys_t *keys)
 {
-    const uint64 limit = 40ULL * 1024 * 1024;
-    const cJSON *encrypted_keys = cJSON_GetObjectItemCaseSensitive(envelope, "message_keys");
-    const cJSON *value = cJSON_GetObjectItemCaseSensitive(envelope, "message_value");
+    const cJSON *encrypted_keys = NULL_POINTER;
+    const cJSON *value = NULL_POINTER;
     const cJSON *data = NULL_POINTER;
     const cJSON *tag = NULL_POINTER;
     cJSON *protected_keys = NULL_POINTER;
@@ -2347,10 +1468,13 @@ char *crypto_session__direct_open(desktop_crypto_t *crypto, const struct cJSON *
     size_t written = 0;
     uint64 length = 0;
 
+    encrypted_keys = cJSON_GetObjectItemCaseSensitive(envelope, "message_keys");
+    value = cJSON_GetObjectItemCaseSensitive(envelope, "message_value");
+
     // check arguments
     if (!keys)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // clear the keys
@@ -2359,14 +1483,14 @@ char *crypto_session__direct_open(desktop_crypto_t *crypto, const struct cJSON *
     // check JSON fields
     if (!crypto || !cJSON_IsObject(envelope) || !cJSON_IsString(encrypted_keys) || clib__strlen(encrypted_keys->valuestring) > 16384 || !cJSON_IsString(value) || !value->valuestring[0] || cJSON_GetArraySize(envelope) != 2)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // check value length
     length = clib__strlen(value->valuestring);
-    if (length > limit)
+    if (length > LOCAL_DEFINE__CONTENT_LIMIT_BYTES)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // recover recipient only data
@@ -2402,7 +1526,7 @@ char *crypto_session__direct_open(desktop_crypto_t *crypto, const struct cJSON *
         {
             goto label_finished;
         }
-        file_body = desktop_protocol__parse_json(value->valuestring, length, limit, 1);
+        file_body = desktop_protocol__parse_json(value->valuestring, length, LOCAL_DEFINE__CONTENT_LIMIT_BYTES, 1);
         data = cJSON_GetObjectItemCaseSensitive(file_body, "data");
         tag = cJSON_GetObjectItemCaseSensitive(file_body, "tag");
         if (!cJSON_IsObject(file_body) || cJSON_GetArraySize(file_body) != 2 || !cJSON_IsString(data) || !data->valuestring[0] || !cJSON_IsString(tag) || clib__strlen(tag->valuestring) != 44 || mbedtls_base64_decode(decoded_tag, sizeof(decoded_tag), &written, (const ubyte *)tag->valuestring, 44) != 0 || written != 32 || !cJSON_AddStringToObject(body, "data", data->valuestring) || !cJSON_AddStringToObject(body, "tag", tag->valuestring))
@@ -2442,7 +1566,7 @@ label_finished:
  * @param const char* public_key -> receiver's base64 modulus, exponent 3
  * @param const char* text -> ASCII key array JSON
  *
- * @return char* -> owned hybrid envelope, or NULL
+ * @return char* -> owned hybrid envelope, or NULL_POINTER
  */
 char *crypto_session__hybrid_encrypt(desktop_crypto_t *crypto, const char *public_key, const char *text)
 {
@@ -2459,13 +1583,17 @@ char *crypto_session__hybrid_encrypt(desktop_crypto_t *crypto, const char *publi
     ubyte *body = NULL_POINTER;
     char *body_text = NULL_POINTER;
     char *result = NULL_POINTER;
-    uint64 length = clib__strlen(text);
-    uint64 padded = (length + 15) / 16 * 16;
+    uint64 length = 0;
+    uint64 padded = 0;
     size_t modulus_length = 0;
     uint64 key_length = 0;
-    uint64 body_capacity = (padded + 18) / 3 * 4 + 1;
+    uint64 body_capacity = 0;
     uint64 capacity = 0;
-    uint64 index = 0;
+    int64 index = 0;
+
+    length = clib__strlen(text);
+    padded = (length + 15) / 16 * 16;
+    body_capacity = (padded + 18) / 3 * 4 + 1;
 
     // prepare the contexts
     mbedtls_rsa_init(&rsa);
@@ -2474,7 +1602,7 @@ char *crypto_session__hybrid_encrypt(desktop_crypto_t *crypto, const char *publi
     mbedtls_mpi_init(&exponent);
 
     // prepare both keys
-    if (!length || length > 16384 || mbedtls_base64_decode(raw_modulus, sizeof(raw_modulus), &modulus_length, (const ubyte *)public_key, clib__strlen(public_key)) != 0 || modulus_length < 256 || mbedtls_mpi_read_binary(&modulus, raw_modulus, modulus_length) != 0 || mbedtls_mpi_lset(&exponent, 3) != 0 || mbedtls_rsa_import(&rsa, &modulus, NULL, NULL, NULL, &exponent) != 0 || mbedtls_rsa_complete(&rsa) != 0 || mbedtls_rsa_check_pubkey(&rsa) != 0 || mbedtls_rsa_set_padding(&rsa, MBEDTLS_RSA_PKCS_V15, MBEDTLS_MD_NONE) != 0 || mbedtls_ctr_drbg_random(&crypto->random, key, sizeof(key)) != 0 || mbedtls_ctr_drbg_random(&crypto->random, iv, sizeof(iv)) != 0)
+    if (!length || length > 16384 || mbedtls_base64_decode(raw_modulus, sizeof(raw_modulus), &modulus_length, (const ubyte *)public_key, clib__strlen(public_key)) != 0 || modulus_length < 256 || mbedtls_mpi_read_binary(&modulus, raw_modulus, modulus_length) != 0 || mbedtls_mpi_lset(&exponent, 3) != 0 || mbedtls_rsa_import(&rsa, &modulus, NULL_POINTER, NULL_POINTER, NULL_POINTER, &exponent) != 0 || mbedtls_rsa_complete(&rsa) != 0 || mbedtls_rsa_check_pubkey(&rsa) != 0 || mbedtls_rsa_set_padding(&rsa, MBEDTLS_RSA_PKCS_V15, MBEDTLS_MD_NONE) != 0 || mbedtls_ctr_drbg_random(&crypto->random, key, sizeof(key)) != 0 || mbedtls_ctr_drbg_random(&crypto->random, iv, sizeof(iv)) != 0)
     {
         goto label_finished;
     }
@@ -2553,12 +1681,12 @@ label_finished:
  * @param desktop_crypto_t* crypto -> initialized local RSA identity
  * @param const char* text -> encrypted key array JSON
  *
- * @return char* -> owned ASCII plaintext, or NULL
+ * @return char* -> owned ASCII plaintext, or NULL_POINTER
  */
 char *crypto_session__hybrid_decrypt(desktop_crypto_t *crypto, const char *text)
 {
     mbedtls_aes_context aes = { 0 };
-    const char *separator = clib__strchr(text, '?');
+    const char *separator = NULL_POINTER;
     ubyte ciphertext[1024] = { 0 };
     ubyte utf8_key[1024] = { 0 };
     ubyte key[32] = { 0 };
@@ -2566,13 +1694,16 @@ char *crypto_session__hybrid_decrypt(desktop_crypto_t *crypto, const char *text)
     ubyte *body = NULL_POINTER;
     char *result = NULL_POINTER;
     size_t length = 0;
-    uint64 rsa_length = mbedtls_rsa_get_len(&crypto->rsa);
+    uint64 rsa_length = 0;
     size_t decoded_length = 0;
     uint64 key_length = 0;
     uint64 capacity = 0;
     size_t body_length = 0;
     uint64 index = 0;
     int64 value = 0;
+
+    separator = clib__strchr(text, '?');
+    rsa_length = mbedtls_rsa_get_len(&crypto->rsa);
 
     // decode encrypted key
     mbedtls_aes_init(&aes);
@@ -2678,25 +1809,35 @@ label_finished:
  * @param const cJSON* policy -> server negotiation policy
  * @param const char* public_key -> client public identity key
  *
- * @return cJSON* -> owned JSON request, or NULL on invalid input or setup failure
+ * @return cJSON* -> owned JSON request, or NULL_POINTER on invalid input or setup failure
  */
 cJSON *crypto_session__negotiate(desktop_crypto_t *crypto, const cJSON *policy, const char *public_key)
 {
-    const cJSON *version = cJSON_GetObjectItemCaseSensitive(policy, "version");
-    const cJSON *exchanges = cJSON_GetObjectItemCaseSensitive(policy, "dh_exchange_count");
-    const cJSON *layers = cJSON_GetObjectItemCaseSensitive(policy, "session_encryption_layer_count");
-    const cJSON *random = cJSON_GetObjectItemCaseSensitive(policy, "is_random_cipher_layer_enabled");
-    const char *cipher = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(policy, "session_cipher"));
-    const char *nonce = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(policy, "nonce"));
-    ubyte nonce_bytes[16];
+    int64 index = 0;
+    const cJSON *version = NULL_POINTER;
+    const cJSON *exchanges = NULL_POINTER;
+    const cJSON *layers = NULL_POINTER;
+    const cJSON *random = NULL_POINTER;
+    const char *cipher = NULL_POINTER;
+    const char *nonce = NULL_POINTER;
+    ubyte nonce_bytes[16] = { 0 };
     cJSON *request = NULL_POINTER;
     cJSON *mixes = NULL_POINTER;
     cJSON *mix = NULL_POINTER;
 
+    version = cJSON_GetObjectItemCaseSensitive(policy, "version");
+    exchanges = cJSON_GetObjectItemCaseSensitive(policy, "dh_exchange_count");
+    layers = cJSON_GetObjectItemCaseSensitive(policy, "session_encryption_layer_count");
+    random = cJSON_GetObjectItemCaseSensitive(policy, "is_random_cipher_layer_enabled");
+    cipher = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(policy, "session_cipher"));
+    nonce = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(policy, "nonce"));
+
+    DBG_DESKTOP_LOG("Checking the server encryption policy.");
+
     // check the policy
     if (crypto->policy.exchanges || !cJSON_IsNumber(version) || version->valuedouble != 2 || !cJSON_IsNumber(exchanges) || exchanges->valuedouble != exchanges->valueint || exchanges->valueint < 1 || exchanges->valueint > LEMON_MAX_DH_EXCHANGES || !cJSON_IsNumber(layers) || layers->valuedouble != layers->valueint || layers->valueint < 1 || layers->valueint > LEMON_MAX_SESSION_LAYERS || !cJSON_IsBool(random) || !ciphers__type(cipher) || !crypto_media__hex(nonce, nonce_bytes, sizeof(nonce_bytes)))
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // store the policy
@@ -2708,7 +1849,7 @@ cJSON *crypto_session__negotiate(desktop_crypto_t *crypto, const cJSON *policy, 
     // start transcript hash
     if (!keys_session__begin_transcript(crypto->transcript, &crypto->policy, nonce, public_key))
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // build the request
@@ -2720,7 +1861,7 @@ cJSON *crypto_session__negotiate(desktop_crypto_t *crypto, const cJSON *policy, 
     }
 
     // add every public mix
-    for (unsigned int index = 0; index < crypto->policy.exchanges; index++)
+    for (index = 0; index < crypto->policy.exchanges; index++)
     {
         // create public mix
         if (index == 0)
@@ -2750,7 +1891,7 @@ cJSON *crypto_session__negotiate(desktop_crypto_t *crypto, const cJSON *policy, 
 failed:
     // free the request
     crypto_session__free_json(request);
-    return NULL;
+    return NULL_POINTER;
 }
 
 /**
@@ -2763,20 +1904,38 @@ failed:
  */
 boole crypto_session__finish_negotiation(desktop_crypto_t *crypto, const cJSON *message)
 {
-    const cJSON *reply = cJSON_GetObjectItemCaseSensitive(message, "crypto");
-    const char *first = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(message, "dh_public_mix"));
-    const cJSON *mixes = cJSON_GetObjectItemCaseSensitive(reply, "dh_public_mixes");
-    const cJSON *version = cJSON_GetObjectItemCaseSensitive(reply, "version");
+    int64 index = 0;
+    const cJSON *reply = NULL_POINTER;
+    const char *first = NULL_POINTER;
+    const cJSON *mixes = NULL_POINTER;
+    const cJSON *version = NULL_POINTER;
     ubyte secret[32] = { 0 };
-    ubyte transcript[32];
-    ubyte expected[32];
-    ubyte received[32];
-    char decimal[DESKTOP_DH_TEXT_CAPACITY];
-    mbedtls_mpi mix = { 0 }, maximum = { 0 }, shared = { 0 };
-    size_t written;
-    const cJSON *probe = cJSON_GetObjectItemCaseSensitive(reply, "random_probe");
+    ubyte transcript[32] = { 0 };
+    ubyte expected[32] = { 0 };
+    ubyte received[32] = { 0 };
+    char decimal[DESKTOP_DH_TEXT_CAPACITY] = { 0 };
+    mbedtls_mpi mix = { 0 };
+    mbedtls_mpi maximum = { 0 };
+    mbedtls_mpi shared = { 0 };
+    const char *text = NULL_POINTER;
+    const char *digit = NULL_POINTER;
+    ubyte iv[16] = { 0 };
+    ubyte encrypted[32] = { 0 };
+    ubyte plaintext[32] = { 0 };
+    int64 matches = 0;
+    static const int candidates[] = { LEMON_AES256, LEMON_CHACHA20, LEMON_CAMELLIA256, LEMON_TWOFISH256, LEMON_SERPENT256, LEMON_TRIVIUM80 };
+    size_t written = 0;
+    const cJSON *probe = NULL_POINTER;
     int random_type = 0;
     boole success = FALSE;
+
+    reply = cJSON_GetObjectItemCaseSensitive(message, "crypto");
+    first = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(message, "dh_public_mix"));
+    mixes = cJSON_GetObjectItemCaseSensitive(reply, "dh_public_mixes");
+    version = cJSON_GetObjectItemCaseSensitive(reply, "version");
+    probe = cJSON_GetObjectItemCaseSensitive(reply, "random_probe");
+
+    DBG_DESKTOP_LOG("Verifying the session exchange.");
 
     // finish without policy
     if (!crypto->policy.exchanges)
@@ -2794,15 +1953,15 @@ boole crypto_session__finish_negotiation(desktop_crypto_t *crypto, const cJSON *
     }
 
     // read every public mix
-    for (unsigned int index = 0; index < crypto->policy.exchanges; index++)
+    for (index = 0; index < crypto->policy.exchanges; index++)
     {
         // check mix text
-        const char *text = cJSON_GetStringValue(cJSON_GetArrayItem(mixes, index));
+        text = cJSON_GetStringValue(cJSON_GetArrayItem(mixes, index));
         if (!text || !text[0] || clib__strlen(text) >= sizeof(decimal))
         {
             goto done;
         }
-        for (const char *digit = text; *digit; digit++)
+        for (digit = text; *digit; digit++)
         {
             if (*digit < '0' || *digit > '9')
             {
@@ -2811,7 +1970,7 @@ boole crypto_session__finish_negotiation(desktop_crypto_t *crypto, const cJSON *
         }
 
         // calculate and hash secret
-        if (mbedtls_mpi_read_string(&mix, 10, text) != 0 || mbedtls_mpi_cmp_int(&mix, 1) <= 0 || mbedtls_mpi_cmp_mpi(&mix, &maximum) >= 0 || mbedtls_mpi_exp_mod(&shared, &mix, &crypto->exponents[index], &crypto->modulus, NULL) != 0 || mbedtls_mpi_write_string(&shared, 10, decimal, sizeof(decimal), &written) != 0 || !keys_session__mix(secret, (ubyte *)decimal, clib__strlen(decimal)) || !keys_session__mix(transcript, (ubyte *)crypto->mixes[index], clib__strlen(crypto->mixes[index])) || !keys_session__mix(transcript, (ubyte *)text, clib__strlen(text)))
+        if (mbedtls_mpi_read_string(&mix, 10, text) != 0 || mbedtls_mpi_cmp_int(&mix, 1) <= 0 || mbedtls_mpi_cmp_mpi(&mix, &maximum) >= 0 || mbedtls_mpi_exp_mod(&shared, &mix, &crypto->exponents[index], &crypto->modulus, NULL_POINTER) != 0 || mbedtls_mpi_write_string(&shared, 10, decimal, sizeof(decimal), &written) != 0 || !keys_session__mix(secret, (ubyte *)decimal, clib__strlen(decimal)) || !keys_session__mix(transcript, (ubyte *)crypto->mixes[index], clib__strlen(crypto->mixes[index])) || !keys_session__mix(transcript, (ubyte *)text, clib__strlen(text)))
         {
             goto done;
         }
@@ -2820,10 +1979,6 @@ boole crypto_session__finish_negotiation(desktop_crypto_t *crypto, const cJSON *
     // find random cipher
     if (crypto->policy.random_layer)
     {
-        static const int candidates[] = { LEMON_AES256, LEMON_CHACHA20, LEMON_CAMELLIA256, LEMON_TWOFISH256, LEMON_SERPENT256, LEMON_TRIVIUM80 };
-        ubyte iv[16], encrypted[32], plaintext[32];
-        unsigned int matches = 0;
-
         // read probe fields
         if (!crypto_media__hex(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(probe, "iv")), iv, 16) || !crypto_media__hex(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(probe, "data")), encrypted, 32) || !crypto_media__hex(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(probe, "tag")), received, 32))
         {
@@ -2831,7 +1986,7 @@ boole crypto_session__finish_negotiation(desktop_crypto_t *crypto, const cJSON *
         }
 
         // try every cipher
-        for (unsigned int index = 0; index < sizeof(candidates) / sizeof(candidates[0]); index++)
+        for (index = 0; index < sizeof(candidates) / sizeof(candidates[0]); index++)
         {
             clib__memcpy(plaintext, encrypted, 32);
             if (keys_session__random_probe(secret, transcript, candidates[index], iv, plaintext) && keys_session__random_probe_tag(secret, transcript, plaintext, expected) && mbedtls_ct_memcmp(expected, received, 32) == 0)
@@ -2868,7 +2023,7 @@ done:
     mbedtls_mpi_free(&maximum);
     mbedtls_mpi_free(&shared);
     mbedtls_mpi_free(&crypto->exponent);
-    for (unsigned int index = 0; index < LEMON_MAX_DH_EXCHANGES; index++)
+    for (index = 0; index < LEMON_MAX_DH_EXCHANGES; index++)
     {
         mbedtls_mpi_free(&crypto->exponents[index]);
     }
@@ -2884,4 +2039,945 @@ done:
         ciphers__clear(&crypto->negotiated, sizeof(crypto->negotiated));
     }
     return success;
+}
+
+/**
+ * @brief prepares the modulus and private exponent for one exchange
+ *
+ * @param desktop_crypto_t* crypto -> initialized session owned by the worker
+ *
+ * @return boole -> TRUE when both numbers are ready
+ */
+static boole _crypto_session_internal__prepare_exchange(desktop_crypto_t *crypto)
+{
+    ubyte bytes[DH_EXPONENT_BITS / 8] = { 0 };
+    boole complete = FALSE;
+
+    // generate exponent bytes
+    if (mbedtls_ctr_drbg_random(&crypto->random, bytes, sizeof(bytes)) != 0)
+    {
+        goto cleanup;
+    }
+    bytes[0] |= 128;
+
+    // load the modulus
+    if (mbedtls_mpi_read_string(&crypto->modulus, 10, DH_MODULUS_STR) != 0)
+    {
+        goto cleanup;
+    }
+
+    // import the exponent
+    complete = mbedtls_mpi_read_binary(&crypto->exponent, bytes, sizeof(bytes)) == 0;
+
+cleanup:
+    mbedtls_platform_zeroize(bytes, sizeof(bytes));
+    return complete;
+}
+
+/**
+ * @brief encodes bytes into a capacity carrying string buffer
+ *
+ * @param char* output -> writable destination including terminator space
+ * @param uint64 output_capacity -> destination capacity in bytes, including its terminator
+ * @param const ubyte* bytes -> source bytes
+ * @param uint64 length -> source byte count
+ *
+ * @return boole -> TRUE on success
+ */
+static boole _crypto_session_internal__base64(char *output, uint64 output_capacity, const ubyte *bytes, uint64 length)
+{
+    size_t written = 0;
+
+    // check the output
+    if (!output || !output_capacity)
+    {
+        return FALSE;
+    }
+
+    // encode the bytes
+    output[0] = 0;
+    return mbedtls_base64_encode((ubyte *)output, output_capacity, &written, bytes, length) == 0;
+}
+
+/**
+ * @brief applies one existing AES-256 CTR layer, resetting its counter for each message
+ *
+ * @param const ubyte[32] key -> layer key
+ * @param const ubyte[16] iv -> message counter
+ * @param ubyte* bytes -> data transformed in place
+ * @param uint64 length -> byte count
+ *
+ * @return void
+ */
+static void _crypto_session_internal__layer(const ubyte key[32], const ubyte iv[16], ubyte *bytes, uint64 length)
+{
+    struct AES_ctx aes = { 0 };
+
+    // apply the cipher
+    AES_init_ctx_iv(&aes, key, iv);
+    AES_CTR_xcrypt_buffer(&aes, bytes, length);
+
+    // clear cipher state
+    mbedtls_platform_zeroize(&aes, sizeof(aes));
+}
+
+/**
+ * @brief computes the protocol HMAC over the base64 IV followed by base64 ciphertext
+ *
+ * @param desktop_crypto_t* crypto -> established session
+ * @param const char* iv -> encoded IV
+ * @param const char* data -> encoded ciphertext
+ * @param ubyte[32] output -> destination checksum
+ * @param boole receiving -> TRUE to use the server sending key, FALSE for the client sending key
+ *
+ * @return boole -> TRUE on success
+ */
+static boole _crypto_session_internal__mac(desktop_crypto_t *crypto, const char *iv, const char *data, ubyte output[32], boole receiving)
+{
+    mbedtls_md_context_t context = { 0 };
+    boole complete = FALSE;
+
+    // calculate the HMAC
+    mbedtls_md_init(&context);
+    complete = mbedtls_md_setup(&context, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1) == 0 && mbedtls_md_hmac_starts(&context, crypto->negotiated.count ? (receiving ? crypto->negotiated.server_mac : crypto->negotiated.client_mac) : crypto->session_keys + 32, 32) == 0 && mbedtls_md_hmac_update(&context, (const ubyte *)iv, clib__strlen(iv)) == 0 && mbedtls_md_hmac_update(&context, (const ubyte *)data, clib__strlen(data)) == 0 && mbedtls_md_hmac_finish(&context, output) == 0;
+
+    // free hash context
+    mbedtls_md_free(&context);
+    return complete;
+}
+
+/**
+ * @brief bounds a flat envelope before cJSON allocates any nodes or strings
+ *
+ * @param const char* text -> complete, bounded JSON text
+ * @param uint64 length -> text byte count excluding its terminator
+ * @param uint64 maximum_members -> maximum permitted object fields
+ *
+ * @return boole -> TRUE when bounded enough for full JSON validation
+ */
+static boole _crypto_session_internal__flat_envelope(const char *text, uint64 length, uint64 maximum_members)
+{
+    uint64 index = 0;
+    int64 depth = 0;
+    uint64 strings = 0;
+    uint64 members = 0;
+    uint64 separators = 0;
+    boole quoted = FALSE;
+    boole escaped = FALSE;
+
+    // check arguments
+    if (!text || !length || text[0] != '{' || length > 40ULL * 1024 * 1024 || !maximum_members)
+    {
+        return FALSE;
+    }
+
+    // check every character
+    for (index = 0; index < length; index++)
+    {
+        // count JSON parts
+        if (quoted)
+        {
+            // find string end
+            if (escaped)
+            {
+                if (length - index >= 5 && clib__strncmp(text + index, "u0000", 5) == 0)
+                {
+                    return FALSE;
+                }
+                escaped = FALSE;
+            }
+            else if (text[index] == '\\')
+            {
+                escaped = TRUE;
+            }
+            else if (text[index] == '"')
+            {
+                quoted = FALSE;
+            }
+        }
+        else if (text[index] == '"')
+        {
+            // count new string
+            quoted = TRUE;
+            strings++;
+        }
+        else if (text[index] == '{')
+        {
+            depth++;
+        }
+        else if (text[index] == '}')
+        {
+            depth--;
+        }
+        else if (text[index] == '[' || text[index] == ']')
+        {
+            // refuse arrays
+            return FALSE;
+        }
+        else if (text[index] == ':')
+        {
+            members++;
+        }
+        else if (text[index] == ',')
+        {
+            separators++;
+        }
+
+        // check the limits
+        if (depth < 0 || depth > 1 || strings > maximum_members * 2 || members > maximum_members || separators >= maximum_members)
+        {
+            return FALSE;
+        }
+    }
+
+    // check quotes and braces
+    return !quoted && !depth;
+}
+
+/**
+ * @brief validates a flat content envelope before allocating its JSON strings or decoding its IV
+ *
+ * @param const char* text -> complete, bounded JSON text
+ * @param uint64 length -> text byte count excluding its terminator
+ * @param cJSON** root -> owned parsed envelope. Caller clears it on success and failure
+ * @param ubyte[16] iv -> decoded per message IV
+ * @param const char** encoded -> ciphertext borrowed from the parsed envelope on success
+ *
+ * @return boole -> TRUE for one IV and one nonempty ciphertext string
+ */
+static boole _crypto_session_internal__content_envelope(const char *text, uint64 length, cJSON **root, ubyte iv[16], const char **encoded)
+{
+    const cJSON *iv_value = NULL_POINTER;
+    const cJSON *data_value = NULL_POINTER;
+    size_t written = 0;
+
+    // check for flat JSON
+    if (!_crypto_session_internal__flat_envelope(text, length, 2))
+    {
+        return FALSE;
+    }
+
+    // read the JSON
+    *root = desktop_protocol__parse_json(text, length, 40ULL * 1024 * 1024, 1);
+    iv_value = cJSON_GetObjectItemCaseSensitive(*root, "iv");
+    data_value = cJSON_GetObjectItemCaseSensitive(*root, "data");
+
+    // check fields and IV
+    if (!cJSON_IsObject(*root) || cJSON_GetArraySize(*root) != 2 || !cJSON_IsString(iv_value) || !cJSON_IsString(data_value) || !data_value->valuestring[0] || clib__strlen(iv_value->valuestring) != 24 || mbedtls_base64_decode(iv, 16, &written, (const ubyte *)iv_value->valuestring, 24) != 0 || written != 16)
+    {
+        return FALSE;
+    }
+
+    // return the ciphertext
+    *encoded = data_value->valuestring;
+    return TRUE;
+}
+
+/**
+ * @brief implements the existing four layer content envelope, including legacy bare base64 reads
+ *
+ * @param desktop_crypto_t* crypto -> random source for encryption. Unused for decryption
+ * @param const desktop_content_keys_t* keys -> channel keys
+ * @param const char* text -> plaintext or envelope
+ * @param boole encrypt -> nonzero to encrypt
+ *
+ * @return char* -> owned result, or NULL_POINTER
+ */
+static char *_crypto_session_internal__content(desktop_crypto_t *crypto, const desktop_content_keys_t *keys, const char *text, boole encrypt)
+{
+    cJSON *root = NULL_POINTER;
+    const char *encoded_data = NULL_POINTER;
+    ubyte iv[16] = { 0 };
+    ubyte counter[16] = { 0 };
+    char iv_text[25] = { 0 };
+    char *bytes = NULL_POINTER;
+    char *encoded = NULL_POINTER;
+    char *result = NULL_POINTER;
+    uint64 length = 0;
+    uint64 size = 0;
+    size_t written = 0;
+    uint64 capacity = 0;
+    uint64 bytes_capacity = 0;
+    uint64 plaintext_length = 0;
+    int64 index = 0;
+    int64 byte = 0;
+
+    encoded_data = text;
+    length = clib__strlen(text);
+
+    // check text length
+    if (length > DESKTOP_MESSAGE_LIMIT / 2)
+    {
+        return NULL_POINTER;
+    }
+
+    // create byte buffer
+    size = encrypt ? (length < 1024 ? 1024 : length) : length;
+    bytes_capacity = size + 1;
+    bytes = cJSON_malloc(bytes_capacity);
+    if (!bytes)
+    {
+        return NULL_POINTER;
+    }
+    clib__null_memory(bytes, size + 1);
+
+    // fill byte buffer
+    if (encrypt)
+    {
+        // create random IV
+        if (mbedtls_ctr_drbg_random(&crypto->random, iv, sizeof(iv)) != 0)
+        {
+            goto label_finished;
+        }
+
+        // copy the plaintext
+        clib__memcpy(bytes, text, length);
+    }
+    else
+    {
+        // read IV and data
+        if (text[0] == '{')
+        {
+            if (!_crypto_session_internal__content_envelope(text, length, &root, iv, &encoded_data))
+            {
+                goto label_finished;
+            }
+        }
+
+        // decode base64 data
+        if (mbedtls_base64_decode((ubyte *)bytes, size, &written, (const ubyte *)encoded_data, clib__strlen(encoded_data)) != 0 || !written)
+        {
+            goto label_finished;
+        }
+        size = written;
+    }
+
+    // apply four keys
+    for (index = 0; index < 4; index++)
+    {
+        for (byte = 0; byte < sizeof(counter); byte++)
+        {
+            counter[byte] = keys->ivs[index][byte] ^ iv[byte];
+        }
+        _crypto_session_internal__layer(keys->keys[index], counter, (ubyte *)bytes, size);
+    }
+
+    // build plaintext result
+    if (!encrypt)
+    {
+        // wrong keys generally leave nonzero bytes after the first terminator
+        index = clib__strlen(bytes);
+        plaintext_length = index;
+        while (index < size && !bytes[index])
+        {
+            index++;
+        }
+
+        // copy the plaintext
+        if (index == size)
+        {
+            result = cJSON_malloc(plaintext_length + 1);
+            if (result)
+            {
+                clib__null_memory(result, plaintext_length + 1);
+                clib__memcpy(result, bytes, plaintext_length);
+            }
+        }
+        goto label_finished;
+    }
+
+    // build JSON text
+    root = cJSON_CreateObject();
+    capacity = (size + 2) / 3 * 4 + 1;
+    encoded = calloc(1, capacity);
+    if (root && encoded && _crypto_session_internal__base64(iv_text, sizeof(iv_text), iv, sizeof(iv)) && _crypto_session_internal__base64(encoded, capacity, (ubyte *)bytes, size) && cJSON_AddStringToObject(root, "iv", iv_text) && cJSON_AddStringToObject(root, "data", encoded))
+    {
+        result = cJSON_PrintUnformatted(root);
+    }
+label_finished:
+    // free the buffers
+    crypto_session__free_json(root);
+    if (bytes)
+    {
+        mbedtls_platform_zeroize(bytes, bytes_capacity);
+        cJSON_free(bytes);
+    }
+    if (encoded)
+    {
+        mbedtls_platform_zeroize(encoded, capacity);
+    }
+    free(encoded);
+
+    // clear counter and IV
+    mbedtls_platform_zeroize(counter, sizeof(counter));
+    mbedtls_platform_zeroize(iv, sizeof(iv));
+    mbedtls_platform_zeroize(iv_text, sizeof(iv_text));
+    return result;
+}
+
+/**
+ * @brief derives attachment encryption and MAC keys from content keys and an IV
+ *
+ * @param const desktop_content_keys_t* keys -> four content keys and their IVs
+ * @param const ubyte[16] iv -> attachment IV used as HKDF salt
+ * @param ubyte[160] derived -> destination for 160 derived bytes
+ *
+ * @return boole -> TRUE when derivation succeeds
+ */
+static boole _crypto_session_internal__attachment_derive(const desktop_content_keys_t *keys, const ubyte iv[16], ubyte derived[160])
+{
+    ubyte material[192] = { 0 };
+    const char label[] = "lemon-attachment-v2";
+    int64 i = 0;
+    int status = 0;
+
+    // join keys and IVs
+    for (i = 0; i < 4; i++)
+    {
+        clib__memcpy(material + i * 48, keys->keys[i], 32);
+        clib__memcpy(material + i * 48 + 32, keys->ivs[i], 16);
+    }
+
+    // calculate attachment keys
+    status = mbedtls_hkdf(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), iv, 16, material, sizeof(material), (const ubyte *)label, sizeof(label) - 1, derived, 160);
+
+    // clear joined keys
+    mbedtls_platform_zeroize(material, sizeof(material));
+    return status == 0;
+}
+
+/**
+ * @brief authenticates an attachment label, IV and ciphertext
+ *
+ * @param const ubyte[160] derived -> derived keys containing the MAC key in the last 32 bytes
+ * @param const ubyte[16] iv -> attachment IV
+ * @param const ubyte* data -> encrypted attachment bytes
+ * @param size_t size -> ciphertext byte count
+ * @param ubyte[32] tag -> destination for the 32 byte MAC
+ *
+ * @return boole -> TRUE when the MAC was computed
+ */
+static boole _crypto_session_internal__attachment_tag(const ubyte derived[160], const ubyte iv[16], const ubyte *data, size_t size, ubyte tag[32])
+{
+    const char label[] = "lemon-attachment-v2";
+    mbedtls_md_context_t context = { 0 };
+    boole result = FALSE;
+
+    // calculate HMAC tag
+    mbedtls_md_init(&context);
+    result = mbedtls_md_setup(&context, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1) == 0 && mbedtls_md_hmac_starts(&context, derived + 128, 32) == 0 && mbedtls_md_hmac_update(&context, (const ubyte *)label, sizeof(label) - 1) == 0 && mbedtls_md_hmac_update(&context, iv, 16) == 0 && mbedtls_md_hmac_update(&context, data, size) == 0 && mbedtls_md_hmac_finish(&context, tag) == 0;
+
+    // free hash context
+    mbedtls_md_free(&context);
+    return result;
+}
+
+/**
+ * @brief follows the browser's separate picture and file encryption formats within the attachment size limit
+ *
+ * @param desktop_crypto_t* crypto -> random source for file and picture encryption. Unused for decoding
+ * @param const desktop_content_keys_t* keys -> captured channel keys
+ * @param const char* text -> terminated plaintext, current IV envelope or legacy base64 ciphertext
+ * @param boole encrypt -> TRUE to encrypt, FALSE to decrypt
+ * @param boole picture -> TRUE for the existing picture IV envelope. FALSE for authenticated v2 files
+ * @param uint64 padding -> minimum plaintext bytes, at most 4096
+ * @param boole require_authentication -> reject content without the authenticated file format
+ *
+ * @return char* -> owned terminated result. Free with crypto_session__free_text
+ */
+static char *_crypto_session_internal__attachment(desktop_crypto_t *crypto, const desktop_content_keys_t *keys, const char *text, boole encrypt, boole picture, uint64 padding, boole require_authentication)
+{
+    cJSON *root = NULL_POINTER;
+    const cJSON *version = NULL_POINTER;
+    const cJSON *nonce = NULL_POINTER;
+    const cJSON *data = NULL_POINTER;
+    const cJSON *code = NULL_POINTER;
+    const char *encoded_data = NULL_POINTER;
+    ubyte iv[16] = { 0 };
+    ubyte derived[160] = { 0 };
+    ubyte tag[32] = { 0 };
+    ubyte expected_tag[32] = { 0 };
+    char tag_text[45] = { 0 };
+    boole version2 = FALSE;
+    ubyte counter[16] = { 0 };
+    uint64 length = 0;
+    uint64 size = 0;
+    uint64 capacity = 0;
+    uint64 bytes_capacity = 0;
+    uint64 plaintext_length = 0;
+    int64 index = 0;
+    int64 byte = 0;
+    size_t written = 0;
+    ubyte *bytes = NULL_POINTER;
+    char *result = NULL_POINTER;
+    char *encoded = NULL_POINTER;
+    char iv_text[25] = { 0 };
+
+    encoded_data = text;
+    version2 = encrypt && !picture;
+    length = text ? clib__strlen(text) : 0;
+
+    // check arguments
+    if (!keys || !length || length > LOCAL_DEFINE__CONTENT_LIMIT_BYTES || padding > 4096)
+    {
+        return NULL_POINTER;
+    }
+
+    // read JSON form
+    if (!encrypt && text[0] == '{')
+    {
+        // check for flat JSON
+        if (!_crypto_session_internal__flat_envelope(text, length, 4))
+        {
+            goto label_finished;
+        }
+
+        // read the JSON
+        root = desktop_protocol__parse_json(text, length, LOCAL_DEFINE__CONTENT_LIMIT_BYTES, 1);
+        version = cJSON_GetObjectItemCaseSensitive(root, "v");
+        if (version != NULL_POINTER)
+        {
+            // read version 2 fields
+            nonce = cJSON_GetObjectItemCaseSensitive(root, "iv");
+            data = cJSON_GetObjectItemCaseSensitive(root, "data");
+            code = cJSON_GetObjectItemCaseSensitive(root, "tag");
+            if (!cJSON_IsNumber(version) || version->valuedouble != 2 || cJSON_GetArraySize(root) != 4 || !cJSON_IsString(nonce) || clib__strlen(nonce->valuestring) != 24 || !cJSON_IsString(data) || !data->valuestring[0] || !cJSON_IsString(code) || clib__strlen(code->valuestring) != 44 || mbedtls_base64_decode(iv, sizeof(iv), &written, (const ubyte *)nonce->valuestring, 24) != 0 || written != 16 || mbedtls_base64_decode(tag, sizeof(tag), &written, (const ubyte *)code->valuestring, 44) != 0 || written != 32)
+            {
+                goto label_finished;
+            }
+            version2 = TRUE;
+            encoded_data = data->valuestring;
+        }
+        else
+        {
+            // read IV and data
+            crypto_session__free_json(root);
+            root = NULL_POINTER;
+            if (!_crypto_session_internal__content_envelope(text, length, &root, iv, &encoded_data))
+            {
+                goto label_finished;
+            }
+        }
+
+        // store data length
+        length = clib__strlen(encoded_data);
+    }
+
+    // refuse content without tag
+    if (!encrypt && require_authentication && !version2)
+    {
+        goto label_finished;
+    }
+
+    // create byte buffer
+    size = encrypt ? (length < padding ? padding : length) : length / 4 * 3 + 3;
+    bytes_capacity = size + 1;
+    bytes = cJSON_malloc(bytes_capacity);
+    if (!bytes)
+    {
+        goto label_finished;
+    }
+    clib__null_memory(bytes, size + 1);
+
+    // fill byte buffer
+    if (encrypt)
+    {
+        if (!crypto_session__random(crypto, iv, sizeof(iv)))
+        {
+            goto label_finished;
+        }
+        clib__memcpy(bytes, text, length);
+    }
+    else if (mbedtls_base64_decode(bytes, size, &written, (const ubyte *)encoded_data, length) != 0 || !written)
+    {
+        goto label_finished;
+    }
+    else
+    {
+        size = written;
+    }
+
+    // calculate keys, check tag
+    if (version2)
+    {
+        if (!_crypto_session_internal__attachment_derive(keys, iv, derived))
+        {
+            goto label_finished;
+        }
+        if (!encrypt && (!_crypto_session_internal__attachment_tag(derived, iv, bytes, size, expected_tag) || mbedtls_ct_memcmp(tag, expected_tag, sizeof(tag)) != 0))
+        {
+            goto label_finished;
+        }
+    }
+
+    // apply four keys
+    for (index = 0; index < 4; index++)
+    {
+        for (byte = 0; byte < sizeof(counter); byte++)
+        {
+            counter[byte] = keys->ivs[index][byte] ^ iv[byte];
+        }
+        _crypto_session_internal__layer(version2 ? derived + index * 32 : keys->keys[index], counter, bytes, size);
+    }
+
+    // build output text
+    if (encrypt)
+    {
+        // check encoded size
+        capacity = (size + 2) / 3 * 4 + 1;
+        if (capacity > LOCAL_DEFINE__CONTENT_LIMIT_BYTES + 1)
+        {
+            goto label_finished;
+        }
+
+        // build JSON object
+        root = cJSON_CreateObject();
+        encoded = calloc(1, capacity);
+        if (root && encoded && _crypto_session_internal__base64(encoded, capacity, bytes, size) && _crypto_session_internal__base64(iv_text, sizeof(iv_text), iv, sizeof(iv)) && cJSON_AddStringToObject(root, "iv", iv_text) && cJSON_AddStringToObject(root, "data", encoded))
+        {
+            // add version and tag
+            if (version2 && (!_crypto_session_internal__attachment_tag(derived, iv, bytes, size, tag) || !_crypto_session_internal__base64(tag_text, sizeof(tag_text), tag, sizeof(tag)) || !cJSON_AddNumberToObject(root, "v", 2) || !cJSON_AddStringToObject(root, "tag", tag_text)))
+            {
+                goto label_finished;
+            }
+
+            // convert JSON to text
+            result = cJSON_PrintUnformatted(root);
+            if (result && (uint64)clib__strlen(result) > LOCAL_DEFINE__CONTENT_LIMIT_BYTES)
+            {
+                crypto_session__free_text(result);
+                result = NULL_POINTER;
+            }
+        }
+    }
+    else
+    {
+        // check zero padding
+        index = clib__strlen((char *)bytes);
+        plaintext_length = index;
+        while (index < size && !bytes[index])
+        {
+            index++;
+        }
+
+        // copy the plaintext
+        if (index == size)
+        {
+            result = cJSON_malloc(plaintext_length + 1);
+            if (result)
+            {
+                clib__null_memory(result, plaintext_length + 1);
+                clib__memcpy(result, bytes, plaintext_length);
+            }
+        }
+    }
+label_finished:
+    // clear keys and tags
+    mbedtls_platform_zeroize(derived, sizeof(derived));
+    mbedtls_platform_zeroize(tag, sizeof(tag));
+    mbedtls_platform_zeroize(expected_tag, sizeof(expected_tag));
+
+    // free the buffers
+    crypto_session__free_json(root);
+    if (bytes)
+    {
+        mbedtls_platform_zeroize(bytes, bytes_capacity);
+        cJSON_free(bytes);
+    }
+    if (encoded)
+    {
+        mbedtls_platform_zeroize(encoded, capacity);
+        free(encoded);
+    }
+
+    // clear counter and IV
+    mbedtls_platform_zeroize(iv_text, sizeof(iv_text));
+    mbedtls_platform_zeroize(counter, sizeof(counter));
+    mbedtls_platform_zeroize(iv, sizeof(iv));
+    return result;
+}
+
+/**
+ * @brief derives a separate key for hiding a channel message IV
+ *
+ * @param const desktop_content_keys_t* keys -> four channel key and IV pairs
+ * @param ubyte[32] derived -> AES key for the IV block
+ *
+ * @return boole -> TRUE when the key was derived
+ */
+static boole _crypto_session_internal__channel_derive(const desktop_content_keys_t *keys, ubyte derived[32])
+{
+    const ubyte label[] = "lemon-channel-envelope-v3";
+    ubyte salt[32] = { 0 };
+    ubyte material[192] = { 0 };
+    int64 index = 0;
+    boole result = FALSE;
+
+    // join keys and IVs
+    for (index = 0; index < 4; index++)
+    {
+        clib__memcpy(material + index * 48, keys->keys[index], 32);
+        clib__memcpy(material + index * 48 + 32, keys->ivs[index], 16);
+    }
+
+    // calculate derived key
+    result = mbedtls_hkdf(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), salt, sizeof(salt), material, sizeof(material), label, sizeof(label) - 1, derived, 32) == 0;
+
+    // clear joined keys
+    mbedtls_platform_zeroize(material, sizeof(material));
+    return result;
+}
+
+/**
+ * @brief derives direct file encryption and authentication keys from its four fresh key pairs
+ *
+ * @param const desktop_content_keys_t* keys -> four independent key and IV pairs
+ * @param ubyte[160] derived -> four AES keys followed by the file MAC key
+ *
+ * @return boole -> TRUE when derivation succeeded
+ */
+static boole _crypto_session_internal__direct_file_derive(const desktop_content_keys_t *keys, ubyte derived[160])
+{
+    const ubyte label[] = "lemon-direct-attachment";
+    ubyte salt[32] = { 0 };
+    ubyte material[192] = { 0 };
+    int64 index = 0;
+    boole result = FALSE;
+
+    // join keys and IVs
+    for (index = 0; index < 4; index++)
+    {
+        clib__memcpy(material + index * 48, keys->keys[index], 32);
+        clib__memcpy(material + index * 48 + 32, keys->ivs[index], 16);
+    }
+
+    // calculate file keys
+    result = mbedtls_hkdf(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), salt, sizeof(salt), material, sizeof(material), label, sizeof(label) - 1, derived, 160) == 0;
+
+    // clear joined keys
+    mbedtls_platform_zeroize(material, sizeof(material));
+    return result;
+}
+
+/**
+ * @brief computes the file integrity check without an extra direct message IV
+ *
+ * @param const ubyte[160] derived -> derived direct file encryption and MAC keys
+ * @param const ubyte* data -> encrypted file header or body
+ * @param uint64 length -> ciphertext length
+ * @param ubyte[32] tag -> HMAC-SHA256 output
+ *
+ * @return boole -> TRUE when the tag was computed
+ */
+static boole _crypto_session_internal__direct_file_tag(const ubyte derived[160], const ubyte *data, uint64 length, ubyte tag[32])
+{
+    const ubyte label[] = "lemon-direct-attachment";
+    mbedtls_md_context_t context = { 0 };
+    boole result = FALSE;
+
+    // calculate HMAC tag
+    mbedtls_md_init(&context);
+    result = mbedtls_md_setup(&context, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1) == 0 && mbedtls_md_hmac_starts(&context, derived + 128, 32) == 0 && mbedtls_md_hmac_update(&context, label, sizeof(label) - 1) == 0 && mbedtls_md_hmac_update(&context, data, length) == 0 && mbedtls_md_hmac_finish(&context, tag) == 0;
+
+    // free hash context
+    mbedtls_md_free(&context);
+    return result;
+}
+
+/**
+ * @brief uses each fresh direct key's own IV, retaining authentication only for files
+ *
+ * @param const desktop_content_keys_t* keys -> fresh keys for this one direct content item
+ * @param const char* text -> plaintext or strict internal direct envelope
+ * @param uint64 padding -> encryption padding floor, at most 4096 bytes
+ * @param boole authenticated -> TRUE for a file header or body
+ * @param boole encrypt -> TRUE to encrypt, FALSE to decrypt
+ *
+ * @return char* -> owned result, or NULL_POINTER
+ */
+static char *_crypto_session_internal__direct_content(const desktop_content_keys_t *keys, const char *text, uint64 padding, boole authenticated, boole encrypt)
+{
+    cJSON *body = NULL_POINTER;
+    const cJSON *data = NULL_POINTER;
+    const cJSON *code = NULL_POINTER;
+    const char *encoded_data = NULL_POINTER;
+    ubyte derived[160] = { 0 };
+    ubyte tag[32] = { 0 };
+    ubyte expected[32] = { 0 };
+    char tag_text[45] = { 0 };
+    ubyte *bytes = NULL_POINTER;
+    char *encoded = NULL_POINTER;
+    char *result = NULL_POINTER;
+    uint64 length = 0;
+    uint64 size = 0;
+    uint64 bytes_capacity = 0;
+    uint64 encoded_capacity = 0;
+    uint64 plaintext_length = 0;
+    int64 index = 0;
+    size_t written = 0;
+
+    // check arguments
+    if (!keys || !text || padding > 4096)
+    {
+        return NULL_POINTER;
+    }
+
+    // count text length
+    while (length <= LOCAL_DEFINE__CONTENT_LIMIT_BYTES && text[length])
+    {
+        length++;
+    }
+
+    // check text length
+    if (!length || length > LOCAL_DEFINE__CONTENT_LIMIT_BYTES)
+    {
+        return NULL_POINTER;
+    }
+
+    // read the exact direct shape
+    if (!encrypt)
+    {
+        // check for flat JSON
+        if (!_crypto_session_internal__flat_envelope(text, length, authenticated ? 2 : 1))
+        {
+            goto label_finished;
+        }
+
+        // read and check fields
+        body = desktop_protocol__parse_json(text, length, LOCAL_DEFINE__CONTENT_LIMIT_BYTES, 1);
+        data = cJSON_GetObjectItemCaseSensitive(body, "data");
+        code = cJSON_GetObjectItemCaseSensitive(body, "tag");
+        if (!cJSON_IsObject(body) || cJSON_GetArraySize(body) != (authenticated ? 2 : 1) || !cJSON_IsString(data) || !data->valuestring[0])
+        {
+            goto label_finished;
+        }
+
+        // decode the tag
+        if (authenticated && (!cJSON_IsString(code) || clib__strlen(code->valuestring) != 44 || mbedtls_base64_decode(tag, sizeof(tag), &written, (const ubyte *)code->valuestring, 44) != 0 || written != 32))
+        {
+            goto label_finished;
+        }
+
+        // store data and length
+        encoded_data = data->valuestring;
+        length = clib__strlen(encoded_data);
+    }
+
+    // create byte buffer
+    size = encrypt ? (length < padding ? padding : length) : length / 4 * 3 + 3;
+    bytes_capacity = size + 1;
+    bytes = cJSON_malloc(bytes_capacity);
+    if (!bytes)
+    {
+        goto label_finished;
+    }
+    clib__null_memory(bytes, bytes_capacity);
+
+    // fill byte buffer
+    if (encrypt)
+    {
+        clib__memcpy(bytes, text, length);
+    }
+    else if (mbedtls_base64_decode(bytes, size, &written, (const ubyte *)encoded_data, length) != 0 || !written)
+    {
+        goto label_finished;
+    }
+    else
+    {
+        size = written;
+    }
+
+    // check files before decryption
+    if (authenticated)
+    {
+        if (!_crypto_session_internal__direct_file_derive(keys, derived))
+        {
+            goto label_finished;
+        }
+        if (!encrypt && (!_crypto_session_internal__direct_file_tag(derived, bytes, size, expected) || mbedtls_ct_memcmp(tag, expected, sizeof(tag)) != 0))
+        {
+            goto label_finished;
+        }
+    }
+
+    // use the four original IVs
+    for (index = 0; index < 4; index++)
+    {
+        _crypto_session_internal__layer(authenticated ? derived + index * 32 : keys->keys[index], keys->ivs[index], bytes, size);
+    }
+
+    // build output text
+    if (encrypt)
+    {
+        // check encoded size
+        encoded_capacity = (size + 2) / 3 * 4 + 1;
+        if (encoded_capacity > LOCAL_DEFINE__CONTENT_LIMIT_BYTES)
+        {
+            goto label_finished;
+        }
+
+        // build JSON object
+        body = cJSON_CreateObject();
+        encoded = calloc(1, encoded_capacity);
+        if (!body || !encoded || !_crypto_session_internal__base64(encoded, encoded_capacity, bytes, size) || !cJSON_AddStringToObject(body, "data", encoded))
+        {
+            goto label_finished;
+        }
+
+        // add HMAC tag
+        if (authenticated && (!_crypto_session_internal__direct_file_tag(derived, bytes, size, tag) || !_crypto_session_internal__base64(tag_text, sizeof(tag_text), tag, sizeof(tag)) || !cJSON_AddStringToObject(body, "tag", tag_text)))
+        {
+            goto label_finished;
+        }
+
+        // convert JSON to text
+        result = cJSON_PrintUnformatted(body);
+        if (result && (uint64)clib__strlen(result) > LOCAL_DEFINE__CONTENT_LIMIT_BYTES)
+        {
+            crypto_session__free_text(result);
+            result = NULL_POINTER;
+        }
+    }
+    else
+    {
+        // check zero padding
+        plaintext_length = clib__strlen((char *)bytes);
+        index = plaintext_length;
+        while (index < size && !bytes[index])
+        {
+            index++;
+        }
+
+        // copy the plaintext
+        if (index == size)
+        {
+            result = cJSON_malloc(plaintext_length + 1);
+            if (result)
+            {
+                clib__null_memory(result, plaintext_length + 1);
+                clib__memcpy(result, bytes, plaintext_length);
+            }
+        }
+    }
+
+label_finished:
+    // free the buffers
+    crypto_session__free_json(body);
+    if (bytes)
+    {
+        mbedtls_platform_zeroize(bytes, bytes_capacity);
+        cJSON_free(bytes);
+    }
+    if (encoded)
+    {
+        mbedtls_platform_zeroize(encoded, encoded_capacity);
+        free(encoded);
+    }
+
+    // clear keys and tags
+    mbedtls_platform_zeroize(derived, sizeof(derived));
+    mbedtls_platform_zeroize(tag, sizeof(tag));
+    mbedtls_platform_zeroize(expected, sizeof(expected));
+    mbedtls_platform_zeroize(tag_text, sizeof(tag_text));
+    return result;
 }

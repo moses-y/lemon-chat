@@ -1,3 +1,5 @@
+// this file declares server memory allocation and tracking functions
+
 #ifndef MEMORY_MANAGER_H
 #define MEMORY_MANAGER_H
 

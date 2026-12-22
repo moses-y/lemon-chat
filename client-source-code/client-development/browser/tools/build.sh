@@ -85,10 +85,10 @@ fi
 
 # client.html only, or also the Electron app, chosen by --electron, --no-electron, LEMON_CLIENT_BUILD_TARGET=html
 # or electron, or else by the question below
-electron_files='client-electron-amd64.AppImage, client-electron-arm64.AppImage and client-electron-armhf.AppImage'
+electron_files='client-electron-x86_64.AppImage, client-electron-arm64.AppImage and client-electron-armv7hf.AppImage'
 if [ "$platform" = darwin ]
 then
-    electron_files='client-electron-amd64.dmg and client-electron-arm64.dmg'
+    electron_files='client-electron-x86_64.dmg and client-electron-arm64.dmg'
 fi
 electron_choice=${LEMON_CLIENT_BUILD_TARGET:-}
 for argument in "$@"
@@ -100,7 +100,7 @@ do
 done
 if [ -z "$electron_choice" ] && [ -t 0 ]
 then
-    printf '\n1. client.html only\n2. client.html and the Electron app, %s in buildresult\n' "$electron_files"
+    printf '\n1. client.html only\n2. client.html and the Electron app, %s in buildresult/electron\n' "$electron_files"
     while :
     do
         printf 'Choose [1/2]: '

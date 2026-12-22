@@ -12,7 +12,6 @@ var member_list_observer = null;
 
 var member_list_sync_scheduled = false;
 
-
 var settings_delete_delegation_wired = false;
 
 var channel_touch_rows = new WeakSet();
@@ -72,6 +71,16 @@ var UI = {
         let button = document.getElementById("choose-theme-button");
         let menu = document.getElementById("choose-theme-button-list");
         let close_timer = null;
+        const color_switch = document.getElementById("theme-dark-mode");
+        color_switch.onclick = function(event)
+        {
+            event.stopPropagation();
+            const color = color_switch.getAttribute("aria-checked") === "true" ? "light" : "dark";
+            UI.set_theme_color(color);
+            utils__storage_set("lemon_theme_color_" + connection__current_theme_name(), color);
+            UI.position_theme_menu();
+        };
+
         // filtered or transformed toolbars affect fixed positioning
         document.body.append(menu);
         menu.dataset.positioned = "true";
@@ -548,11 +557,6 @@ var UI = {
 
         this.style.backgroundColor = "#36393f";
 
-        for (let i = 0; i < document.getElementsByClassName("chat-context").length; i++)
-        {
-            document.getElementsByClassName("chat-context")[i].style.display = "none";
-        }
-
         const selected_id = this.getAttribute("data-chat-context-selector-id") || "";
         if (selector_type === "user" && selected_id.startsWith("offline-"))
         {
@@ -569,10 +573,7 @@ var UI = {
             {
                 return identity_hash && candidate.identity_hash === identity_hash && (!context.peer_public_key || candidate.public_key === context.peer_public_key);
             });
-            element.style.display = "block";
-            chat_files__cancel_pending_read();
-            g_current_chat_context_id = id_to_find;
-            chat_replies__refresh();
+            chat__show_context(id_to_find);
             g_chat_message_receiver_type = "user";
             g_chat_message_receiver_id = -1;
             g_offline_chat_recipient_identity_hash = contact ? identity_hash : "";
@@ -587,7 +588,7 @@ var UI = {
                 // history remains readable without inventing a live or saved recipient
                 UI.disable_inputs();
             }
-            const peer = {identity_hash: identity_hash, public_key: context.peer_public_key || ""};
+            const peer = { identity_hash: identity_hash, public_key: context.peer_public_key || "" };
             chat__send_read_command(chat__peer_state_key(peer), peer);
         }
         else if (selector_type == "user")
@@ -597,16 +598,11 @@ var UI = {
             client_id = this.getAttribute("data-chat-context-selector-id").split("user-")[1];
             id_to_find += client_id;
 
-            document.getElementById(id_to_find).style.display = "block";
-
             // opening the conversation clears unread state even when its badge is not rendered
             chat__clear_unread_count(client_id);
             chat__render_unread_badge(client_id, false);
 
-            chat_files__cancel_pending_read();
-
-            g_current_chat_context_id = id_to_find;
-            chat_replies__refresh();
+            chat__show_context(id_to_find);
             console.log("current_chat_context_id -> ", g_current_chat_context_id);
 
             g_chat_message_receiver_type = "user"; // from local user perspective
@@ -615,28 +611,12 @@ var UI = {
         }
         else if (selector_type == "channel")
         {
-            id_to_find = "chat-context-channel-";
-            channel_id = this.getAttribute("data-chat-context-selector-id").split("channel-")[1];
-            id_to_find += channel_id;
-
-            console.log("trying to find id - > ", id_to_find);
-            g_chat_message_receiver_type = "channel";
-            g_offline_chat_recipient_identity_hash = ""; /* back on a channel: no offline target */ // from local user perspective
-
-            let is_found = document.getElementById(id_to_find);
-            if (is_found)
-            {
-                document.getElementById(id_to_find).style.display = "block";
-            }
-
-            chat_files__cancel_pending_read();
-            g_current_chat_context_id = id_to_find;
-            chat_replies__refresh();
+            channel_id = selected_id.slice("channel-".length);
+            chat__show_channel(channel_id);
 
             if (g_current_channel_id == channel_id)
             {
                 UI.enable_inputs();
-                console.log("changed current_chat_context_id to -> " + id_to_find);
             }
             else
             {
@@ -647,8 +627,6 @@ var UI = {
         // mark the selected conversation with a ring in the member list
         groups__refresh_channel_controls();
         UI.schedule_member_list_sync();
-
-        chat__scroll_chat_to_end(true);
     },
 
     /**
@@ -687,7 +665,6 @@ var UI = {
         document.getElementById("chat-input-font-size-range").style.display = "none";
         utils__custom_alert(CHANNEL_CONTEXT_SEND_WARNING, "channel-context");
     },
-
 
     /**
      * @brief handles microphone toggling and touch controls using the current voice mode
@@ -729,7 +706,8 @@ var UI = {
             document.getElementById("stop-song").style.display = "none";
 
             let message_object = {
-                message: {
+                message:
+                {
                     type: "microphone_usage",
                     value: 3,
                 }
@@ -751,7 +729,7 @@ var UI = {
             {
                 if (g_local_audio_stream.getTracks() != null)
                 {
-                    g_local_audio_stream.getTracks().forEach(function (track)
+                    g_local_audio_stream.getTracks().forEach(function(track)
                     {
                         track.stop();
                     });
@@ -776,15 +754,13 @@ var UI = {
             {
                 if (g_is_continuous_transmission_active == true)
                 {
-                    g_is_continuous_transmission_active = false;
-                    ptt_button.classList.remove("mic-continuous-active");
-                    voice__process_stop_sending_audio();
+                    voice__stop_channel_microphone();
                 }
                 else
                 {
-                    g_is_continuous_transmission_active = true;
-                    ptt_button.classList.add("mic-continuous-active");
                     voice__process_start_sending_audio();
+                    g_is_continuous_transmission_active = g_is_microphone_active;
+                    ptt_button.classList.toggle("mic-continuous-active", g_is_microphone_active);
                 }
 
                 return;
@@ -793,7 +769,8 @@ var UI = {
             ptt_button.classList.add("ptt-pressed");
             voice__process_start_sending_audio();
         }
-        else if (g_is_microphone_enabled_on_touch_device == true && g_is_client_running_under_touch_device == true && event.type == "touchend")
+        else if (g_is_microphone_enabled_on_touch_device == true && g_is_client_running_under_touch_device == true &&
+            (event.type === "touchend" || event.type === "touchcancel"))
         {
             // in continuous mode the toggle already happened on touchstart
             if (g_is_continuous_mic_mode == true)
@@ -822,12 +799,14 @@ var UI = {
         {
             chat_reactions__forget(message);
         }
+        chat_drafts.delete(context);
+        chat_positions.delete(context);
         chat_replies.pending.delete(context);
         context.remove();
     },
 
     /**
-     * @brief closes a chat tab and returns to the current channel's chat
+     * @brief returns to the joined channel only when closing the active conversation
      *
      * @param object event -> the mouse event
      *
@@ -841,95 +820,41 @@ var UI = {
         }
         event.stopPropagation();
 
-        let selector_type = event.srcElement.getAttribute("data-chat-context-remove-selector-type");
-
-        if (selector_type == "user")
+        const selector_id = this.getAttribute("data-chat-context-remove-selector-id");
+        const is_online = selector_id.startsWith("user-");
+        const context_id = "chat-context-" + (is_online ? "pm-" + selector_id.slice("user-".length) : selector_id);
+        if (selector_id === "channel-" + g_current_channel_id)
         {
-            let selector_id = this.getAttribute("data-chat-context-remove-selector-id");
-            let client_id = selector_id.split("user-")[1];
-            const context_id = selector_id.startsWith("offline-") ? "chat-context-" + selector_id : "chat-context-pm-" + client_id;
-
-            // notify the peer that this conversation was closed
-            if (!selector_id.startsWith("offline-"))
-            {
-                chat__send_direct_chat_closed_notice(parseInt(client_id));
-            }
-            document.querySelector('[data-chat-context-selector-id="' + selector_id + '"]').remove();
-            UI.chat_context_remove(document.getElementById(context_id));
-
-            let chat_context_index_to_remove = chat__get_chat_context_index_by_chat_context_id(context_id);
-
-            if (chat_context_index_to_remove != -1)
-            {
-                g_chat_context_array.splice(chat_context_index_to_remove, 1);
-            }
-
-            document.getElementById("chat-context-channel-" + g_current_channel_id).style.display = "block";
-            chat_files__cancel_pending_read();
-            g_current_chat_context_id = "chat-context-channel-" + g_current_channel_id;
-            chat_replies__refresh();
-            chat__clear_channel_unread_count(g_current_channel_id); // opened it, so it is read
-            g_chat_message_receiver_type = "channel";
-            g_offline_chat_recipient_identity_hash = ""; // back on a channel: no offline target
-            UI.enable_inputs();
-            UI.schedule_member_list_sync(); // active ring moves back to the channel circle
-
-            for (let i = 0; i < document.getElementsByClassName("chat-context-selector").length; i++)
-            {
-                document.getElementsByClassName("chat-context-selector")[i].style.backgroundColor = "";
-            }
-
-            let elements1 = document.getElementsByClassName('connected-client');
-            for (let i = 0; i < elements1.length; i++)
-            {
-                elements1[i].style.backgroundColor = "";
-            }
-
-            document.querySelector('[data-chat-context-selector-id="channel-' + g_current_channel_id + '"]').style.backgroundColor = "#36393f";
-        }
-        else if (selector_type == "channel")
-        {
-            // cannot remove current channel
-
-            let selector_id = this.getAttribute("data-chat-context-remove-selector-id");
-            let channel_id = selector_id.split("channel-")[1];
-
-            console.log("current_channel_id " + g_current_channel_id);
-            console.log("channel_id " + channel_id);
-
-            if (parseInt(g_current_channel_id) == parseInt(channel_id))
-            {
-                utils__custom_alert("current channel, can't remove");
-                return;
-            }
-
-            document.querySelector('[data-chat-context-selector-id="' + selector_id + '"]').remove();
-            UI.chat_context_remove(document.getElementById("chat-context-channel-" + channel_id));
-
-            let chat_context_index_to_remove = chat__get_chat_context_index_by_chat_context_id("chat-context-channel-" + channel_id);
-
-            if (chat_context_index_to_remove != -1)
-            {
-                g_chat_context_array.splice(chat_context_index_to_remove, 1);
-            }
-
-            document.getElementById("chat-context-channel-" + g_current_channel_id).style.display = "block";
-            chat_files__cancel_pending_read();
-            g_current_chat_context_id = "chat-context-channel-" + g_current_channel_id;
-            chat_replies__refresh();
-        chat__clear_channel_unread_count(g_current_channel_id); // opened it, so it is read
-            document.querySelector('[data-chat-context-selector-id="channel-' + g_current_channel_id + '"]').style.backgroundColor = "#36393f";
-
-            g_chat_message_receiver_type = "channel";
-            g_offline_chat_recipient_identity_hash = "";
-            UI.enable_inputs();
-            UI.schedule_member_list_sync(); // active ring moves back to the channel circle
+            utils__custom_alert("current channel, can't remove");
+            return;
         }
 
-        // hide the previous conversation when returning to the joined channel
-        for (let context of document.getElementsByClassName("chat-context"))
+        if (is_online)
         {
-            context.style.display = context.id === g_current_chat_context_id ? "block" : "none";
+            chat__send_direct_chat_closed_notice(Number(selector_id.slice("user-".length)));
+        }
+        this.closest(".chat-context-selector").remove();
+        UI.chat_context_remove(document.getElementById(context_id));
+        const index = chat__get_chat_context_index_by_chat_context_id(context_id);
+        if (index !== -1)
+        {
+            g_chat_context_array.splice(index, 1);
+        }
+
+        if (context_id === g_current_chat_context_id)
+        {
+            const tab = document.querySelector('[data-chat-context-selector-id="channel-' + g_current_channel_id + '"]');
+            if (tab)
+            {
+                UI.chat_context_selector_onclick.call(tab);
+            }
+            else
+            {
+                chat__show_channel(g_current_channel_id);
+                UI.enable_inputs();
+                UI.schedule_member_list_sync();
+            }
+            chat__clear_channel_unread_count(g_current_channel_id);
         }
     },
 
@@ -1027,10 +952,9 @@ var UI = {
             document.getElementsByClassName('connected-client')[i].style.backgroundColor = "";
         }
 
+        const profile_id = currentTarget.getAttribute("data-connected-client-id");
 
-        g_chat_message_receiver_id = currentTarget.getAttribute("data-connected-client-id");
-
-        if (g_chat_message_receiver_id != g_local_client_id && is_this_music_bot_client == false)
+        if (profile_id != g_local_client_id && is_this_music_bot_client == false)
         {
             // select a private conversation only for another person
 
@@ -1039,26 +963,18 @@ var UI = {
                 document.getElementsByClassName("chat-context-selector")[i].style.backgroundColor = "";
             }
 
+            g_chat_message_receiver_id = profile_id;
             g_chat_message_receiver_type = "user";
 
             let data_username = channel_tree__get_display_name_by_client_id(g_chat_message_receiver_id);
             let id_to_find = "chat-context-pm-" + g_chat_message_receiver_id;
-            chat_files__cancel_pending_read();
-            g_current_chat_context_id = id_to_find;
-            chat_replies__refresh();
             g_offline_chat_recipient_identity_hash = ""; // this person is connected: normal direct path
             UI.schedule_member_list_sync(); // ring the opened chat's circle in the strip
             let is_found = document.getElementById(id_to_find);
 
             if (is_found == null)
             {
-                // make all elements invisible
-                for (let i = 0; i < document.getElementsByClassName("chat-context").length; i++)
-                {
-                    document.getElementsByClassName("chat-context")[i].style.display = "none";
-                }
-
-                let html_to_append = "<div class=\"chat-context\" id=\"" + id_to_find + "\">\n\
+                let html_to_append = "<div class=\"chat-context\" id=\"" + id_to_find + "\" style=\"display: none;\">\n\
                                                     <div class=\"single-server-message\">now talking to user: " + data_username + "</div>\n\
                                                     <div class=\"single-server-message server-message-public-key\">your public key: <span class=\"server-message-key\" title=\"click to expand\">" + g_rsa_public_key_string + "</span></div>\n\
                                                     <div class=\"single-server-message server-message-public-key\">his public key: <span class=\"server-message-key\" title=\"click to expand\">" + chat__sanitize_string(channel_tree__get_public_key_by_client_id(g_chat_message_receiver_id)) + "</span></div>\n\
@@ -1069,7 +985,7 @@ var UI = {
 
                 let single_chat_context = {
                     type: "user",
-                    chat_context_id: g_current_chat_context_id,
+                    chat_context_id: id_to_find,
                     last_known_message_sender_username: ""
                 };
 
@@ -1078,17 +994,11 @@ var UI = {
             }
             else
             {
-                for (let i = 0; i < document.getElementsByClassName("chat-context").length; i++)
-                {
-                    document.getElementsByClassName("chat-context")[i].style.display = "none";
-                }
-
-                document.getElementById(id_to_find).style.display = "block";
-
                 // opening the conversation marks it read
                 chat__clear_unread_count(g_chat_message_receiver_id);
                 chat__render_unread_badge(g_chat_message_receiver_id, false);
             }
+            chat__show_context(id_to_find);
             is_found = document.querySelector('[data-chat-context-selector-id="user-' + g_chat_message_receiver_id + '"]');
 
             if (is_found == null)
@@ -1120,12 +1030,13 @@ var UI = {
         }
 
         // remember the profile target for the avatar response
-        g_profile_avatar_client_id = parseInt(g_chat_message_receiver_id);
+        g_profile_avatar_client_id = Number(profile_id);
 
         let message_object = {
-            message: {
+            message:
+            {
                 type: "request_avatar_for_client",
-                client_id: parseInt(g_chat_message_receiver_id)
+                client_id: g_profile_avatar_client_id
             }
         };
 
@@ -1135,7 +1046,7 @@ var UI = {
 
         document.getElementById("current-client-description").style.display = "block";
         document.getElementById("current-channel-description").style.display = "none";
-        let client = channel_tree__get_client_by_client_id(g_chat_message_receiver_id);
+        let client = channel_tree__get_client_by_client_id(profile_id);
         let client_name = document.getElementById("current-client-description-client-name");
         client_name.textContent = client.username;
         if (Number(client.client_id) === Number(g_local_client_id))
@@ -1233,7 +1144,7 @@ var UI = {
                                                 <div class='channel-list-context-menu-items'>\n\
                                                     <p class='context-menu-item' data-action='11'>call</p>\n\
                                                     <p class='context-menu-item' data-action='8'>poke</p>\n\
-                                                    "+ string_to_append +"\n\
+                                                    " + string_to_append + "\n\
                                                 </div>\n\
                                             </div>";
             }
@@ -1244,11 +1155,11 @@ var UI = {
                                                 </div>\n\
                                                 <div class='channel-list-context-menu-items'>\n\
                                                     <p class='context-menu-item' data-action='15'>manage</p>\n\
-                                                    <p class='context-menu-item' data-action='5'>" + ((the_client.is_muted_by_local_client == true ) ? 'un-mute' : 'mute') + "</p>\n\
+                                                    <p class='context-menu-item' data-action='5'>" + ((the_client.is_muted_by_local_client == true) ? 'un-mute' : 'mute') + "</p>\n\
                                                     <p class='context-menu-item' data-action='18'>adjust volume</p>\n\
                                                     <p class='context-menu-item' data-action='16'>delete</p>\n\
                                                     <p class='context-menu-item' data-action='20'>set name</p>\n\
-                                                    "+ string_to_append +"\n\
+                                                    " + string_to_append + "\n\
                                                 </div>\n\
                                             </div>";
             }
@@ -1258,12 +1169,12 @@ var UI = {
                                                 <div class='channel-list-context-menu-background'>\n\
                                                 </div>\n\
                                                 <div class='channel-list-context-menu-items'>\n\
-                                                    <p class='context-menu-item' data-action='4'>" + ((the_client.is_ignored_by_local_client == true ) ? 'un-ignore' : 'ignore') + "</p>\n\
-                                                    <p class='context-menu-item' data-action='5'>" + ((the_client.is_muted_by_local_client == true ) ? 'un-mute' : 'mute') + "</p>\n\
+                                                    <p class='context-menu-item' data-action='4'>" + ((the_client.is_ignored_by_local_client == true) ? 'un-ignore' : 'ignore') + "</p>\n\
+                                                    <p class='context-menu-item' data-action='5'>" + ((the_client.is_muted_by_local_client == true) ? 'un-mute' : 'mute') + "</p>\n\
                                                     <p class='context-menu-item' data-action='18'>adjust volume</p>\n\
                                                     <p class='context-menu-item' data-action='7'>info</p>\n\
                                                     <p class='context-menu-item' data-action='8'>poke</p>\n\
-                                                    "+ string_to_append +"\n\
+                                                    " + string_to_append + "\n\
                                                 </div>\n\
                                             </div>";
             }
@@ -1319,8 +1230,8 @@ var UI = {
         moderation__refresh_menu_access();
         moderation__attach_client_menu(client_menu, menu_client);
         groups__attach_assignment_menu(client_menu, menu_client);
-
-
+        ui__configure_client_menu(client_menu, menu_client);
+        layout__fit_context_menu(client_menu);
 
     },
 
@@ -1402,7 +1313,8 @@ var UI = {
         else if (action == 1)
         {
             let message_object = {
-                message: {
+                message:
+                {
                     type: "delete_channel_request",
                     channel_id: parseInt(g_selected_channel_id)
                 }
@@ -1459,6 +1371,7 @@ var UI = {
 
             g_client_list[client_index].is_ignored_by_local_client = !g_client_list[client_index].is_ignored_by_local_client;
             chat__remember_peer_state();
+            audio__sync_local_mutes();
             if (android_host__is_ui_only_runtime())
             {
                 const client = g_client_list[client_index];
@@ -1473,11 +1386,11 @@ var UI = {
 
             if (g_client_list[client_index].is_ignored_by_local_client == true)
             {
-                let element = document.querySelector('.connected-client[data-connected-client-id="'+g_selected_client_id+'"]').getElementsByClassName('client-ignore-state')[0].style.display = "block";
+                let element = document.querySelector('.connected-client[data-connected-client-id="' + g_selected_client_id + '"]').getElementsByClassName('client-ignore-state')[0].style.display = "block";
             }
             else
             {
-                let element = document.querySelector('.connected-client[data-connected-client-id="'+g_selected_client_id+'"]').getElementsByClassName('client-ignore-state')[0].style.display = "none";
+                let element = document.querySelector('.connected-client[data-connected-client-id="' + g_selected_client_id + '"]').getElementsByClassName('client-ignore-state')[0].style.display = "none";
             }
 
         }
@@ -1492,22 +1405,23 @@ var UI = {
             }
 
             g_client_list[client_index].is_muted_by_local_client = !g_client_list[client_index].is_muted_by_local_client;
+            audio__sync_local_mutes();
+            chat__remember_peer_state();
             console.log("local mute toggled: client_id=" + client_id_of_interest + " muted=" + g_client_list[client_index].is_muted_by_local_client);
 
             if (g_client_list[client_index].is_muted_by_local_client == true)
             {
-                let element = document.querySelector('.connected-client[data-connected-client-id="'+g_selected_client_id+'"]').getElementsByClassName('client-mute-state')[0].style.display = "block";
+                let element = document.querySelector('.connected-client[data-connected-client-id="' + g_selected_client_id + '"]').getElementsByClassName('client-mute-state')[0].style.display = "block";
             }
             else
             {
-                let element = document.querySelector('.connected-client[data-connected-client-id="'+g_selected_client_id+'"]').getElementsByClassName('client-mute-state')[0].style.display = "none";
+                let element = document.querySelector('.connected-client[data-connected-client-id="' + g_selected_client_id + '"]').getElementsByClassName('client-mute-state')[0].style.display = "none";
             }
 
         }
         else if (action == 7) // public client details are already available. other details require server permission
         {
             UI.show_client_info_popup(g_selected_client_id);
-
 
         }
         else if (action == 8)
@@ -1570,8 +1484,10 @@ var UI = {
                 document.getElementById("marquee-song-name-client-id-" + g_selected_client_id).innerHTML = "calling ... ...";
             }
 
-            setTimeout( () => {
-                if (document.getElementById("marquee-song-name-client-id-" + g_selected_client_id) != null) {
+            setTimeout(() =>
+            {
+                if (document.getElementById("marquee-song-name-client-id-" + g_selected_client_id) != null)
+                {
                     document.getElementById("marquee-song-name-client-id-" + g_selected_client_id).innerHTML = "";
                 }
                 document.querySelector('.marquee-music-playing-container[data-marquee-music-playing-container-id="' + g_selected_client_id + '"]').style.display = "none";
@@ -1580,7 +1496,8 @@ var UI = {
             // hide the call notice after 17 seconds if it still exists
 
             let message_object = {
-                message: {
+                message:
+                {
                     type: "call_idle_client_request",
                     client_id: parseInt(g_selected_client_id),
                 }
@@ -1599,7 +1516,8 @@ var UI = {
         else if (action == 14)
         {
             let message_object = {
-                message: {
+                message:
+                {
                     type: "create_music_bot",
                     channel_id: parseInt(g_selected_channel_id),
                     music_bot_username: "radio2198124"
@@ -1616,7 +1534,8 @@ var UI = {
         {
 
             let message_object = {
-                message: {
+                message:
+                {
                     type: "delete_music_bot",
                     channel_id: channel_tree__get_client_by_client_id(g_selected_client_id).channel_id,
                 }
@@ -1646,7 +1565,8 @@ var UI = {
         if (action == 0)
         {
             let message_object = {
-                message: {
+                message:
+                {
                     type: "delete_chat_message_request",
                     message_id: g_selected_server_chat_message_id,
                     receiver_type: g_chat_message_receiver_type,
@@ -1804,7 +1724,7 @@ var UI = {
      */
     choose_image_input: function()
     {
-        if (G_HAS_DOM == false)   // multiple webworkers are used within same file
+        if (G_HAS_DOM == false) // multiple webworkers are used within same file
         {
             return;
         }
@@ -1836,7 +1756,7 @@ var UI = {
         label.className = "connect-window-label";
         label.setAttribute("data-key-id", custom_key_count);
         label.setAttribute("for", generated_id_for_html_input);
-        label.textContent = "key " + custom_key_count;
+        label.textContent = "key " + (grid.querySelectorAll("label[data-key-id]").length + 1);
 
         field.className = "connect-window-field";
         field.setAttribute("data-key-id", custom_key_count);
@@ -1846,25 +1766,37 @@ var UI = {
         key_type.className = "connect-key-type";
         key_type.id = "input-key-type-" + custom_key_count;
         key_type.title = "the type of this key";
-        for (let type of CONNECTION_CIPHERS)
+        key_type.setAttribute("aria-label", "Key type");
+        const names = {
+            aes256: "AES-256",
+            chacha20: "ChaCha20",
+            camellia256: "Camellia-256",
+            twofish256: "Twofish-256",
+            serpent256: "Serpent-256",
+            trivium80: "Trivium-80 (fixed IV compatibility)"
+        };
+        for (const type of CONNECTION_CIPHERS)
         {
             const option = document.createElement("option");
             option.value = type;
-            option.textContent = type === "trivium80" ? "Trivium-80 (fixed IV compatibility)" : type === "chacha20" ? "ChaCha20" : type.replace("256", "-256");
+            option.textContent = names[type] || type;
             key_type.appendChild(option);
         }
         key_type.value = cipher_type;
         field.appendChild(key_type);
 
         key_input.className = "text-input-pretty";
+        key_input.type = "text";
         key_input.id = generated_id_for_html_input;
         key_input.setAttribute("data-id", custom_key_count);
-        key_input.placeholder = "the key";
+        key_input.placeholder = "Enter key";
         key_input.value = (typeof key_string === "string") ? key_string : "";
         field.appendChild(key_input);
 
         // remove this password row. login collects the remaining inputs in DOM order
-        const remove_button = document.createElement("div");
+        const remove_button = document.createElement("button");
+        remove_button.type = "button";
+        remove_button.setAttribute("aria-label", "Remove this key");
         remove_button.className = "remove-key-button";
         remove_button.textContent = "\u2715";
         remove_button.title = "remove this key";
@@ -1881,7 +1813,7 @@ var UI = {
             const remaining_labels = document.querySelectorAll('#connect-keys-grid label[data-key-id]');
             for (let j = 0; j < remaining_labels.length; j++)
             {
-                remaining_labels[j].textContent = "key " + j;
+                remaining_labels[j].textContent = "key " + (j + 1);
             }
         };
         field.appendChild(remove_button);
@@ -1916,19 +1848,17 @@ var UI = {
     },
 
     /**
-     * @brief toggles the debug log textarea between visible and hidden
+     * @brief shows or hides the client log
      *
      * @return void
      */
     show_hide_log_on_click: function()
     {
-        if (g_textarea_log.style.display == "none")
+        let panel = document.getElementById("client-log-window");
+        panel.style.display = panel.style.display === "none" ? "" : "none";
+        if (panel.style.display !== "none")
         {
-            g_textarea_log.style.display = "block";
-        }
-        else if (g_textarea_log.style.display == "block")
-        {
-            g_textarea_log.style.display = "none";
+            layout__fit_dialog_to_viewport(panel, 8);
         }
     },
 
@@ -2210,6 +2140,7 @@ var UI = {
             let channel_menu = document.querySelector("#contextmenus-container .channel-list-context-menu");
             channel_menu.dataset.contextChannel = channel_id;
             moderation__refresh_menu_access();
+            layout__fit_context_menu(channel_menu);
             moderation__send("channel_access_request", { channel_id: channel_id });
             let index = channel_tree__get_channel_index_in_array_by_channel_id(g_channel_list, channel_id);
 
@@ -2232,11 +2163,9 @@ var UI = {
             return;
         }
 
-
         UI.show_client_info_popup_shell();
 
         document.getElementById("client-info-username").innerText = client.username;
-
 
         let group_names = [];
         for (let i = 0; i < client.group_ids.length; i++)
@@ -2304,6 +2233,22 @@ var UI = {
                 live_context.appendChild(offline_context.firstChild);
             }
 
+            // keep the open draft when both histories merge
+            if (promotion.was_open)
+            {
+                chat_drafts.delete(live_context);
+                chat_positions.delete(live_context);
+            }
+            else
+            {
+                for (const entries of [chat_drafts, chat_positions])
+                {
+                    if (!entries.has(live_context) && entries.has(offline_context))
+                    {
+                        entries.set(live_context, entries.get(offline_context));
+                    }
+                }
+            }
             offline_context.remove();
         }
 
@@ -2358,12 +2303,13 @@ var UI = {
             // a saved recipient needs a public key before messages can be encrypted
             let header_note = can_be_delivered ? " (offline - they get this when they return)" : " (offline messages unavailable)";
 
-            let html_to_append = "<div class=\"chat-context\" id=\"" + context_id + "\">\n\
+            let html_to_append = "<div class=\"chat-context\" id=\"" + context_id + "\" style=\"display: none;\">\n\
                                     <div class=\"single-server-message\">now talking to user: " + chat__sanitize_string(offline_contact.username) + header_note + "</div>\n\
                                 </div>";
             document.getElementById('chat-context-container').insertAdjacentHTML("beforeend", html_to_append);
 
-            g_chat_context_array.push({
+            g_chat_context_array.push(
+            {
                 type: "user",
                 chat_context_id: context_id,
                 peer_public_key: offline_contact.public_key || "",
@@ -2373,25 +2319,13 @@ var UI = {
             });
         }
 
-        for (let i = 0; i < document.getElementsByClassName("chat-context").length; i++)
-        {
-            document.getElementsByClassName("chat-context")[i].style.display = "none";
-        }
-
-        document.getElementById(context_id).style.display = "block";
-
-        chat_files__cancel_pending_read();
-
-        g_current_chat_context_id = context_id;
-        chat_replies__refresh();
+        chat__show_context(context_id);
         g_chat_message_receiver_type = "user";
-        g_chat_message_receiver_id = -1;              // no connected recipient
+        g_chat_message_receiver_id = -1; // no connected recipient
         g_offline_chat_recipient_identity_hash = offline_contact.identity_hash;
 
         UI.enable_inputs();
         UI.schedule_member_list_sync();
-
-        chat__scroll_chat_to_end(true);
     },
 
     /**
@@ -2537,6 +2471,45 @@ var UI = {
     },
 
     /**
+     * @brief resolves a previous theme name saved by the client or server
+     *
+     * @param string name -> saved theme name
+     *
+     * @return string -> current name or the supplied value
+     */
+    resolve_theme_name: function(name)
+    {
+        for (const item of document.querySelectorAll(".choose-theme-item[data-previous-names]"))
+        {
+            if (item.dataset.previousNames.split(" ").includes(name))
+            {
+                return item.dataset.name;
+            }
+        }
+        return name;
+    },
+
+    /**
+     * @brief changes colors without resetting the current conversation
+     *
+     * @param string|null color -> light, dark or null for a fixed palette
+     *
+     * @return void
+     */
+    set_theme_color: function(color)
+    {
+        const button = document.getElementById("theme-dark-mode");
+        button.hidden = color == null;
+        button.setAttribute("aria-checked", String(color === "dark"));
+        if (color == null)
+        {
+            delete document.documentElement.dataset.themeColor;
+            return;
+        }
+        document.documentElement.dataset.themeColor = color;
+    },
+
+    /**
      * @brief enables the chosen stylesheet and updates theme dependent controls
      *
      * @param string themename -> the theme
@@ -2546,6 +2519,8 @@ var UI = {
      */
     apply_theme: function(themename, persist)
     {
+        const original = themename;
+        themename = UI.resolve_theme_name(original);
         let sheet_id = "style-theme-" + (themename == "light-theme" ? "light" : themename);
 
         if (document.getElementById(sheet_id) == null)
@@ -2559,7 +2534,23 @@ var UI = {
         {
             sheets[i].setAttribute("media", "(max-width: 1px)");
         }
-        document.getElementById(sheet_id).removeAttribute("media");
+        const sheet = document.getElementById(sheet_id);
+        sheet.removeAttribute("media");
+
+        // restore the saved palette before layout
+        let color = null;
+        if (sheet.hasAttribute("data-dark-variant"))
+        {
+            const key = "lemon_theme_color_" + themename;
+            color = utils__storage_get(key);
+            if (color !== "light" && color !== "dark")
+            {
+                color = original === sheet.dataset.darkVariant ? "dark" : "light";
+            }
+        }
+        UI.set_theme_color(color);
+        head_menu__apply_layout();
+        layout__layout_apply();
         voice__update_microphone_button();
         if (typeof member_conversations__apply_theme === "function")
         {
@@ -2568,6 +2559,9 @@ var UI = {
         groups__apply_theme_access(themename);
         chat__apply_theme_formatting();
         theme_effects__refresh();
+
+        // the new theme can change the viewport width
+        utils__measure_position_scale();
 
         // update the connection form layout for the selected theme
         if (typeof connection__apply_connect_window_mode === "function")
@@ -2767,6 +2761,12 @@ var UI = {
                 channel_icon.classList.add("has-icon");
             }
 
+            const audio_mark = current_channel_row.querySelector(":scope > .single-channel-is-audio-disabled");
+            if (audio_mark != null)
+            {
+                channel_icon.appendChild(audio_mark.cloneNode(true));
+            }
+
             let channel_name = document.createElement("p");
             channel_name.className = "member-list-channel-name";
             channel_name.textContent = (channel_name_element != null) ? channel_name_element.textContent : "";
@@ -2775,7 +2775,7 @@ var UI = {
             let channel_unread = document.createElement("p");
             let channel_unread_count = chat__get_channel_unread_count(g_current_channel_id);
             channel_unread.className = "member-list-channel-unread" + ((channel_unread_count > 0) ? "" : " unread-empty");
-            channel_unread.textContent = channel_unread_count;
+            chat__set_unread_badge_content(channel_unread, chat__get_unread_badge_content(channel_unread_count));
 
             channel_circle.appendChild(channel_icon);
             channel_circle.appendChild(channel_name);
@@ -3086,6 +3086,10 @@ var UI = {
      */
     hide_chat_container: function()
     {
+        if (!g_is_chat_hidden)
+        {
+            chat__remember_position();
+        }
         if (g_is_client_running_under_touch_device)
         {
             if (g_is_chat_hidden == false)
@@ -3125,6 +3129,10 @@ var UI = {
         // refresh the desktop grid. touch layouts ignore this call
         layout__layout_apply();
         main__sync_toolbar_state_classes();
+        if (!g_is_chat_hidden)
+        {
+            chat__restore_position();
+        }
     },
 
     /**
@@ -3145,6 +3153,8 @@ var UI = {
      */
     close_admin_password_context_button: function()
     {
+        server_settings_waiting_for_admin = false;
+        document.getElementById("input-admin-password").value = "";
         document.getElementById("admin-password-enter-container").style.display = "none";
         document.getElementById("background-container").style.display = "none";
     },
@@ -3256,7 +3266,8 @@ var UI = {
         }
 
         let message_object = {
-            message: {
+            message:
+            {
                 type: "edit_channel_request",
                 channel_id: parseInt(g_selected_channel_id),
                 channel_name: channel_name,
@@ -3332,7 +3343,8 @@ var UI = {
         }
 
         let message_object = {
-            message: {
+            message:
+            {
                 type: "create_channel_request",
                 channel_name: channel_name,
                 channel_description: channel_description,
@@ -3741,14 +3753,15 @@ var UI = {
         let admin_password = document.getElementById("input-admin-password").value;
 
         let message_object = {
-            message: {
+            message:
+            {
                 type: "admin_password",
                 value: admin_password,
             }
         };
 
         connection__send_message_object(message_object);
-        console.log("admin password request sent");
+        document.getElementById("input-admin-password").value = "";
 
         document.getElementById("admin-password-enter-container").style.display = "none";
         document.getElementById("background-container").style.display = "none";
@@ -3807,10 +3820,11 @@ var UI = {
 
         if (fileReader && fileInput.files && fileInput.files.length)
         {
-            fileReader.onload = function (event)
+            fileReader.onload = function(event)
             {
                 let message_object = {
-                    message:{
+                    message:
+                    {
                         type: "avatar_upload",
                         base64_avatar: event.target.result
                     }
@@ -4202,7 +4216,7 @@ var UI = {
                 document.getElementById("stop-song").style.display = "block";
             }
 
-            fileReader.onload = function (event)
+            fileReader.onload = function(event)
             {
                 if (!groups__can_send_to_channel("talk", g_current_channel_id))
                 {
@@ -4220,7 +4234,8 @@ var UI = {
 
                 // decode the mp3
                 mark_song_stream_started();
-                g_minimp3_worker.postMessage({
+                g_minimp3_worker.postMessage(
+                {
                     type: "decode",
                     value: arrayBuffer
                 });
@@ -4250,8 +4265,10 @@ var UI = {
      */
     enter_admin_password_button_onclick: function()
     {
+        server_settings_waiting_for_admin = false;
         document.getElementById("admin-password-enter-container").style.display = "block";
         document.getElementById("background-container").style.display = "block";
+        document.getElementById("input-admin-password").focus();
     },
 
     /**
@@ -4301,7 +4318,6 @@ var UI = {
         chat_files__prune_chat_files_without_cards();
     },
 
-
     /**
      * @brief saves the eight settings pages and country block draft together
      *
@@ -4315,12 +4331,19 @@ var UI = {
 
         event.stopPropagation();
 
-        settings = server_settings_tab__collect_server_settings_from_tab("general");
-        if (settings === null)
+        if (channel_tree__is_local_client_admin())
         {
-            return;
+            settings = server_settings_tab__collect_server_settings_from_tab("general", event.currentTarget.id === "server-save-music-bots");
+            if (settings === null)
+            {
+                return;
+            }
+            settings.blocked_countries = g_blocked_countries_draft;
         }
-        settings.blocked_countries = g_blocked_countries_draft;
+        else
+        {
+            settings = { type: "save_server_settings", admin_access_only: true };
+        }
         if (server_settings_tab__begin_save("general", settings))
         {
             connection__send_message_object({ message: settings });
@@ -4339,7 +4362,7 @@ var UI = {
         let settings = null;
         event.stopPropagation();
         settings = server_settings_tab__collect_server_settings_from_tab("log");
-        if (server_settings_tab__begin_save("log", settings))
+        if (settings !== null && server_settings_tab__begin_save("log", settings))
         {
             connection__send_message_object({ message: settings });
         }
@@ -4813,9 +4836,15 @@ var UI = {
 
         console.log("enter_server_settings_onclick");
 
-        // only admins may open server settings
-        if (channel_tree__is_local_client_admin() == false)
+        if (!g_is_authenticated)
         {
+            return;
+        }
+        let access_only = !channel_tree__is_local_client_admin();
+        if (access_only && !server_settings_tab__can_edit_access())
+        {
+            UI.enter_admin_password_button_onclick();
+            server_settings_waiting_for_admin = true;
             return;
         }
 
@@ -4823,13 +4852,18 @@ var UI = {
         {
             // clear the previous drag position and center the window
             let tab = document.getElementById("server-settings-tab");
+            if (tab.classList.contains("admin-access-only") !== access_only)
+            {
+                server_settings_tab__reset_drafts();
+            }
+            tab.classList.toggle("admin-access-only", access_only);
             tab.style.position = "fixed";
             tab.style.margin = "0";
             tab.style.transform = "none";
             tab.style.display = "block";
-            let rect = tab.getBoundingClientRect();
-            tab.style.left = utils__position_px(Math.max(0, Math.round((utils__viewport_width() - rect.width) / 2)));
-            tab.style.top = utils__position_px(Math.max(0, Math.round((utils__viewport_height() - rect.height) / 2)));
+            // ignore the opening animation
+            tab.style.left = Math.max(0, Math.round((utils__viewport_css_width() - tab.offsetWidth) / 2)) + "px";
+            tab.style.top = Math.max(0, Math.round((utils__viewport_css_height() - tab.offsetHeight) / 2)) + "px";
             is_server_settings_tab_visible = true;
 
             document.querySelector('.server-settings-tab-li[data-action="2"]').click();
@@ -4841,6 +4875,7 @@ var UI = {
         else
         {
             document.getElementById("server-settings-tab").style.display = "none";
+            server_settings_tab__clear_admin_password();
             is_server_settings_tab_visible = false;
         }
     },
@@ -4852,6 +4887,7 @@ var UI = {
      */
     close_button_server_settings_onclick: function()
     {
+        server_settings_tab__clear_admin_password();
         document.getElementById("server-settings-tab").style.display = "none";
         is_server_settings_tab_visible = false;
     },
@@ -5018,7 +5054,6 @@ var UI = {
 
         connection__send_message_object(message_object);
     },
-
 
     /**
      * @brief toggles sound effects and synchronizes native settings and toolbar state
@@ -5235,7 +5270,8 @@ var UI = {
         }
 
         let message_object = {
-            message: {
+            message:
+            {
                 type: "remove_ban",
                 ip_address: ip
             }
@@ -5312,6 +5348,7 @@ var UI = {
     {
         event.stopPropagation();
         document.getElementById("musicbot-management-background-container").style.display = "none";
+        document.getElementById("musicbot-management-background-container-file-input").value = "";
     },
 
     /**
@@ -5325,45 +5362,46 @@ var UI = {
     {
         event.stopPropagation();
 
-        let fileInput = document.getElementById('musicbot-management-background-container-file-input');
-        let files = fileInput.files;
+        const file = document.getElementById("musicbot-management-background-container-file-input").files[0];
+        const dialog = document.getElementById("musicbot-management-background-container");
+        const bot_id = Number(dialog.dataset.botId);
+        const connection = g_worker_connection_generation;
 
-        for (let x = 0; x < files.length; x++)
+        if (!file || !Number.isSafeInteger(bot_id))
         {
-            if (x == 0)
-            {
-                let file = files[x];
-                let max_size = 10 * 1024 * 1024;
-
-                if (file.size > max_size)
-                {
-                    utils__custom_alert("mp3 is too large. Max size: 10mb");
-                    return;
-                }
-
-                let reader = new FileReader();
-                reader.onload = function (event)
-                {
-                    // keep song bytes separate from the pending chat picture
-                    let song_base64 = chat__remove_data_url_prefix_from_base64_string(event.target.result);
-                    let total_bytes_length = song_base64.length;
-                    let parts = chat__split_upload_into_chunks(song_base64);
-
-                    if (chat__can_start_file_upload() == true)
-                    {
-                        g_file_send_intent = "musicbot_file";
-
-                        g_file_send_intent_extra_data = {
-                            song_name : files[x].name,
-                            musicbot_id: parseInt(g_selected_client_id)
-                        };
-
-                        chat__send_file_by_parts(parts, total_bytes_length, 5);
-                    }
-                }
-                reader.readAsDataURL(file); // invokes onload
-            }
+            return;
         }
+        if (file.size > 10 * 1024 * 1024)
+        {
+            utils__custom_alert("The MP3 file exceeds 10 MB.");
+            return;
+        }
+
+        // retain the confirmed file and bot during the read
+        const reader = new FileReader();
+        reader.onload = function(event)
+        {
+            if (connection !== g_worker_connection_generation || !g_is_authenticated || !chat__can_start_file_upload())
+            {
+                return;
+            }
+            const song_base64 = chat__remove_data_url_prefix_from_base64_string(event.target.result);
+            const parts = chat__split_upload_into_chunks(song_base64);
+            g_file_send_intent = "musicbot_file";
+            g_file_send_intent_extra_data = {
+                song_name: file.name,
+                musicbot_id: bot_id
+            };
+            chat__send_file_by_parts(parts, song_base64.length, 5);
+        };
+        reader.onerror = function()
+        {
+            if (connection === g_worker_connection_generation)
+            {
+                utils__custom_alert("Could not read the selected MP3 file.");
+            }
+        };
+        reader.readAsDataURL(file);
     }
 };
 
@@ -5384,7 +5422,8 @@ var webrtc = {
             console.log("send_ice_candidate_to_server");
 
             let message_object = {
-                message: {
+                message:
+                {
                     type: "ice_candidate",
                     value: event.candidate
                 }
@@ -5483,9 +5522,7 @@ var webrtc = {
             {
                 event.channel.close();
             }
-            catch (stale_channel_close_error)
-            {
-            }
+            catch (stale_channel_close_error) {}
             return;
         }
 
@@ -5569,5 +5606,178 @@ var webrtc = {
         {
             audio_transport__on_datachannel_message(event.data);
         }
+    }
+}
+
+/**
+ * @brief applies native menu wording while retaining Lemon Chat's permission checks and actions
+ *
+ * @param HTMLElement menu -> client context menu being opened
+ * @param object client -> member selected when the menu opened
+ */
+function ui__configure_client_menu(menu, client)
+{
+    if (getComputedStyle(menu).getPropertyValue("--client-menu-layout").trim() !== "desktop" || client == null)
+    {
+        return;
+    }
+    const labels = { 4: "Ignore Messages", 5: "Local Mute", 7: "Information", 8: "Poke", 9: "Set Nickname...", 10: "Set Avatar...", 17: "Remove Avatar...", 12: "Kick...", 13: "Ban..." };
+    for (const item of menu.querySelectorAll(".context-menu-item[data-action]"))
+    {
+        const label = labels[item.dataset.action];
+        if (label != null)
+        {
+            const text = Array.from(item.childNodes).find(node => node.nodeType === Node.TEXT_NODE);
+            if (text != null)
+            {
+                text.textContent = label;
+            }
+        }
+    }
+    const items = menu.querySelector(".channel-list-context-menu-items");
+    items.setAttribute("role", "menu");
+    items.onkeydown = event => head_menu__move_menu_focus(event, items);
+    const mute = items.querySelector('[data-action="5"]');
+    const ignore = items.querySelector('[data-action="4"]');
+    for (const [item, checked] of [[mute, client.is_muted_by_local_client], [ignore, client.is_ignored_by_local_client]])
+    {
+        if (item != null)
+        {
+            item.setAttribute("role", "menuitemcheckbox");
+            item.setAttribute("aria-checked", String(checked === true));
+        }
+    }
+    if (mute != null && ignore != null)
+    {
+        items.insertBefore(mute, ignore);
+    }
+    const generation = g_worker_connection_generation;
+    // reconnecting or reusing a client ID can change who a menu action would affect
+    const current = () =>
+    {
+        const target = channel_tree__get_client_by_client_id(Number(client.client_id));
+        return g_is_authenticated && generation === g_worker_connection_generation && target && (client.public_key ? target.public_key === client.public_key : target === client) ? target : null;
+    };
+    const separator = before =>
+    {
+        const line = document.createElement("hr");
+        line.className = "desktop-menu-separator";
+        line.setAttribute("role", "separator");
+        items.insertBefore(line, before);
+    };
+    const volume = items.querySelector('[data-action="18"]');
+    if (volume != null)
+    {
+        const heading = document.createElement("div");
+        heading.className = "client-menu-volume-heading";
+        heading.textContent = "Local Volume Adjustment:";
+        const row = document.createElement("div");
+        row.className = "client-menu-volume-row";
+        const slider = document.createElement("input");
+        slider.type = "range";
+        slider.min = "0";
+        slider.max = "200";
+        slider.step = "5";
+        slider.setAttribute("aria-label", "Local volume adjustment");
+        const gain = g_client_volume_by_id[client.client_id];
+        slider.value = String(Number.isFinite(gain) ? Math.max(0, Math.min(200, gain * 100)) : 100);
+        const value = document.createElement("output");
+        const display = () =>
+        {
+            utils__paint_range(slider);
+            const percent = Number(slider.value);
+            const db = percent === 0 ? "−∞" : String(Math.round(20 * Math.log10(percent / 100)));
+            value.textContent = db + "dB";
+            slider.setAttribute("aria-valuetext", percent + "% (" + db + " dB)");
+        };
+        slider.oninput = () =>
+        {
+            const target = current();
+            if (target == null)
+            {
+                return;
+            }
+            const level = Math.max(0, Math.min(200, Number(slider.value))) / 100;
+            g_client_volume_by_id[target.client_id] = level;
+            audio__set_client_playback_volume(Number(target.client_id), level);
+            display();
+        };
+        row.onclick = event => event.stopPropagation();
+        row.onmousedown = event => event.stopPropagation();
+        row.onmouseenter = groups__close_assignment_menu;
+        row.append(slider, value);
+        separator(volume);
+        volume.replaceWith(heading, row);
+        separator(row.nextSibling);
+        display();
+    }
+    const first = items.firstElementChild;
+    for (const action of ["12", "13"])
+    {
+        const item = items.querySelector('[data-action="' + action + '"]');
+        if (item != null)
+        {
+            items.insertBefore(item, first);
+        }
+    }
+    const add = (label, allowed, action, before) =>
+    {
+        const item = document.createElement("p");
+        item.className = "client-menu-shortcut";
+        item.textContent = label;
+        moderation__set_menu_access(item, allowed);
+        item.onclick = event =>
+        {
+            event.stopPropagation();
+            const target = current();
+            if (item.getAttribute("aria-disabled") !== "true" && target != null)
+            {
+                action(target);
+            }
+        };
+        item.onkeydown = event =>
+        {
+            if (event.key === "Enter" || event.key === " ")
+            {
+                event.preventDefault();
+                item.click();
+            }
+        };
+        item.onmouseenter = groups__close_assignment_menu;
+        items.insertBefore(item, before);
+    };
+    if (Number(client.client_id) !== Number(g_local_client_id) && !client.is_idle)
+    {
+        const before = items.firstElementChild;
+        const different = Number(client.channel_id) !== Number(g_current_channel_id);
+        add("Join User's Channel", different && Number(client.channel_id) >= 0, target =>
+        {
+            UI.delete_contextmenus(true);
+            moderation__join_channel(Number(target.channel_id));
+        }, before);
+        if (!client.is_music_bot)
+        {
+            add("Move To Own Channel", different && moderation__can_act(client, "move"), target =>
+            {
+                moderation__act(target, "move", { destination_channel_id: Number(g_current_channel_id) });
+            }, before);
+        }
+        separator(before);
+    }
+    if (Number(client.client_id) !== Number(g_local_client_id) && !client.is_music_bot)
+    {
+        add("Send Message...", groups__is_allowed(channel_tree__get_client_by_client_id(g_local_client_id), "send_direct_messages"), target =>
+        {
+            const row = document.querySelector('#channel-list-container [data-connected-client-id="' + Number(target.client_id) + '"]');
+            if (row != null)
+            {
+                if (g_is_chat_hidden)
+                {
+                    UI.hide_chat_container();
+                }
+                UI.activate_connected_user(row, false);
+                document.getElementById("chat-input-container-text-input").focus();
+            }
+        }, items.querySelector('[data-action="7"]'));
     }
 }

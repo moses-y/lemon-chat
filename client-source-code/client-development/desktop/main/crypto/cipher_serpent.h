@@ -1,3 +1,5 @@
+// this file encrypts and decrypts buffers with Serpent
+
 #ifndef LEMON_CIPHER_SERPENT_H
 #define LEMON_CIPHER_SERPENT_H
 

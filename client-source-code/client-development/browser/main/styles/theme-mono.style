@@ -105,6 +105,7 @@
 
 :root #body-container
 {
+    min-width: 0;
     height: 100%;
     padding: 0;
 }
@@ -576,22 +577,25 @@
     display: none !important;
 }
 
-:root #member-list-body :is(.connected-client-p-received-messages-number, .member-list-channel-unread):not(.unread-empty)
+:root #member-list-body :is(.member-list-client, .member-list-channel) > :is(.connected-client-p-received-messages-number, .member-list-channel-unread):not(.unread-empty)
 {
     position: absolute;
-    inset: 40px 10px auto auto;
+    inset: 39px 12px auto auto;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: auto;
-    min-width: 19px;
-    height: 19px;
-    padding: 0 5px;
+    box-sizing: border-box;
     margin: 0;
-    border-radius: 10px;
+    border-radius: 999px;
+    font: 700 11px/1 var(--set-font);
+    font-variant-numeric: tabular-nums;
+    height: 20px;
+    min-width: 20px;
+    padding-inline: 5px;
+    border: 0;
     background: var(--mono-text);
     color: var(--mono-inverse);
-    font: 600 10px/1 var(--set-font);
+    box-shadow: none;
 }
 
 :root #member-list-body .unread-empty
@@ -904,7 +908,7 @@
     top: auto;
     left: 12px;
     right: 12px;
-    bottom: calc(var(--mono-bottom) + 8px);
+    bottom: calc(var(--mono-bottom) + var(--tabs-voice-gap, 0px) + 8px);
     width: auto;
     min-width: 0;
     max-height: min(calc(65dvh / var(--ui-display-scale, 1)), 480px);
@@ -1225,6 +1229,11 @@
     border-radius: 10px;
     background: var(--mono-surface);
     color: var(--mono-muted);
+}
+
+:root body:not(.android-app):has(#verification-system:not([style*="display: none"])) #show-hide-log-button
+{
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
 }
 
 :root #verification-system
@@ -1599,24 +1608,6 @@
     display: none !important;
 }
 
-:root #local-settings-container #local-settings-close-button
-{
-    position: static;
-    flex: 0 0 auto;
-    align-self: center;
-    width: auto;
-    min-width: 112px;
-    max-width: calc(100% - 40px);
-    height: 44px;
-    margin: 12px auto 16px;
-    padding: 0 24px;
-    border: 0;
-    border-radius: 12px;
-    background: var(--mono-text);
-    color: var(--mono-inverse);
-    font: 600 14px/normal var(--set-font);
-}
-
 :root .chat-context-selector :is(p, .p-container)
 {
     color: var(--mono-text);
@@ -1642,19 +1633,16 @@
     color: var(--mono-text);
 }
 
-:root #member-list-body .member-list-client > .connected-client-p-received-messages-number:not([hidden])
-{
-    inset: 39px 8px auto auto;
-    border: 0;
-    background: var(--mono-text);
-    color: var(--mono-inverse);
-    box-shadow: none;
-}
-
 /* The full-screen settings sheet must cover the bottom voice control too. */
 :root body:has(#local-settings-container:not([style*="display: none"])) #communication-system-head-menu
 {
     z-index: 150;
+}
+
+/* keep the talk control behind device settings */
+:root body:has(#local-settings-container:not([style*="display: none"])) :is(#toggle-microphone-label, #microphone-push-to-talk-button-touch-device)
+{
+    visibility: hidden;
 }
 
 /* The floating chat log belongs to the screen behind settings. */
@@ -1798,7 +1786,7 @@ body.msgr-neighbors-only #member-list-body .member-list-client:not(.in-current-c
 }
 
 /* Apply Mono colors to the channel password dialog. layout.style controls its arrangement. */
-:root body div#channel-password-enter
+:root body div:is(#channel-password-enter, #admin-password-enter)
 {
     border: 1px solid var(--mono-line);
     border-radius: 16px;
@@ -1808,7 +1796,7 @@ body.msgr-neighbors-only #member-list-body .member-list-client:not(.in-current-c
     overflow: hidden;
 }
 
-:root body div#channel-password-enter > #menu-bar-container
+:root body div:is(#channel-password-enter, #admin-password-enter) > #menu-bar-container
 {
     min-height: 44px;
     padding: 0;
@@ -1818,7 +1806,7 @@ body.msgr-neighbors-only #member-list-body .member-list-client:not(.in-current-c
     background: var(--mono-surface);
 }
 
-:root body div#channel-password-enter > #menu-bar-container > .dialog-title
+:root body div:is(#channel-password-enter, #admin-password-enter) > #menu-bar-container > .dialog-title
 {
     padding: 0 48px 0 16px;
     color: var(--mono-text);
@@ -1828,7 +1816,7 @@ body.msgr-neighbors-only #member-list-body .member-list-client:not(.in-current-c
 }
 
 /* the close button: a round field with a cross */
-:root body div#channel-password-enter .close-button
+:root body div:is(#channel-password-enter, #admin-password-enter) .close-button
 {
     top: 50%;
     right: 8px;
@@ -1845,13 +1833,13 @@ body.msgr-neighbors-only #member-list-body .member-list-client:not(.in-current-c
     transform: translateY(-50%);
 }
 
-:root body div#channel-password-enter .close-button::before
+:root body div:is(#channel-password-enter, #admin-password-enter) .close-button::before
 {
     content: "\2715";
     color: inherit;
 }
 
-:root body div#channel-password-enter .close-button:hover
+:root body div:is(#channel-password-enter, #admin-password-enter) .close-button:hover
 {
     border-color: var(--mono-muted);
     color: var(--mono-text);
@@ -1877,7 +1865,7 @@ body.msgr-neighbors-only #member-list-body .member-list-client:not(.in-current-c
 }
 
 /* the field */
-:root body #channel-password-input-container #input-channel-password
+:root body :is(#channel-password-input-container, #admin-password-input-container) :is(#input-channel-password, #input-admin-password)
 {
     height: 40px;
     padding: 0 12px;
@@ -1890,14 +1878,14 @@ body.msgr-neighbors-only #member-list-body .member-list-client:not(.in-current-c
     outline: none;
 }
 
-:root body #channel-password-input-container #input-channel-password:focus
+:root body :is(#channel-password-input-container, #admin-password-input-container) :is(#input-channel-password, #input-admin-password):focus
 {
     border-color: var(--phone-accent);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--phone-accent) 16%, transparent);
 }
 
 /* the join button */
-:root body #join-passworded-channel-button
+:root body :is(#join-passworded-channel-button, #admin-password-send-button)
 {
     box-sizing: border-box;
     width: auto;

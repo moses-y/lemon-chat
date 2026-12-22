@@ -1,3 +1,5 @@
+// this file declares the voice and mute indicators
+
 #ifndef LEMON_DESKTOP_UI_VOICE_H
 #define LEMON_DESKTOP_UI_VOICE_H
 

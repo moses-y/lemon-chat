@@ -1,3 +1,5 @@
+// this file receives messages and tracks edits and delivery confirmations
+
 #include "crypto/crypto_session.h"
 #include "clib.h"
 #include "network/protocol.h"
@@ -7,16 +9,16 @@
 #include "platform/system.h"
 #include "mbedtls/platform_util.h"
 
-// declarations
-static void _server_chat_internal__edit(desktop_session_t *session, int64 channel, int64 peer_slot, int64 author_slot, int64 server_id, const cJSON *edit);
+// static function declarations
+static void _server_msg_chat_internal__edit(desktop_session_t *session, int64 channel, int64 peer_slot, int64 author_slot, int64 server_id, const cJSON *edit);
 
 /**
- * @brief retains bounded plain chat text. Markup is never interpreted as UI layout
+ * @brief stores a bounded chat message as plain text
  *
- * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
+ * @param desktop_session_t* session -> session managed by the worker
  * @param int64 channel -> server assigned channel ID
  * @param const char* sender -> display name copied into the retained message
- * @param const char* text -> borrowed NUL terminated text. Copied before returning when retained
+ * @param const char* text -> borrowed text to copy into the chat history
  * @param uint64 local_id -> nonzero local message ID for pending outgoing text, zero for incoming text
  *
  * @return void
@@ -64,7 +66,7 @@ void server_msg__chat__append(desktop_session_t *session, int64 channel, const c
 /**
  * @brief retains a private message under this connected peer's lifetime, never a reused numeric client ID
  *
- * @param desktop_session_t* session -> worker-owned session
+ * @param desktop_session_t* session -> worker session
  * @param int64 slot -> validated index of the connected peer
  * @param const char* text -> plain message text
  * @param uint64 local_id -> pending outgoing ID, or zero for incoming text
@@ -74,8 +76,11 @@ void server_msg__chat__append(desktop_session_t *session, int64 channel, const c
 void server_msg__chat__append_direct(desktop_session_t *session, int64 slot, const char *text, uint64 local_id)
 {
     desktop_chat_t *chat = NULL_POINTER;
-    int64 local = desktop_session__client(session, session->model.local_id);
-    desktop_client_t *peer = &session->model.clients[slot];
+    int64 local = 0;
+    desktop_client_t *peer = NULL_POINTER;
+
+    local = desktop_session__client(session, session->model.local_id);
+    peer = &session->model.clients[slot];
 
     // count the received message
     if (!local_id && peer->direct_received < 0xffffffffffffffffULL)
@@ -96,11 +101,11 @@ void server_msg__chat__append_direct(desktop_session_t *session, int64 slot, con
 /**
  * @brief extracts the browser's text wrapper while displaying its contents as plain text
  *
- * @param desktop_session_t* session -> worker-owned session
+ * @param desktop_session_t* session -> worker session
  * @param int64 channel -> destination channel, ignored for private text
  * @param int64 slot -> connected private peer index, or -1 for channel text
  * @param const char* sender -> channel sender name provided by the server
- * @param const char* payload -> decrypted text wrapper. Legacy raw text remains readable
+ * @param const char* payload -> decrypted text wrapper or plain text from older clients
  * @param int64 author_slot -> connected sender index, or -1 when unavailable
  * @param int64 server_id -> authenticated server delivery sequence, or -1 when missing
  *
@@ -108,16 +113,22 @@ void server_msg__chat__append_direct(desktop_session_t *session, int64 slot, con
  */
 void server_msg__chat__receive_text(desktop_session_t *session, int64 channel, int64 slot, const char *sender, const char *payload, int64 author_slot, int64 server_id)
 {
-    cJSON *wrapper = payload ? desktop_protocol__parse_json(payload, clib__strlen(payload), DESKTOP_MESSAGE_LIMIT, CJSON_NESTING_LIMIT) : NULL;
-    const cJSON *value = cJSON_GetObjectItemCaseSensitive(wrapper, "value");
-    const char *text = cJSON_IsString(value) ? value->valuestring : payload;
-    const char *id = server_msg__read_string(wrapper, "reaction_id");
+    cJSON *wrapper = NULL_POINTER;
+    const cJSON *value = NULL_POINTER;
+    const char *text = NULL_POINTER;
+    const char *id = NULL_POINTER;
     desktop_chat_t *chat = NULL_POINTER;
+
+    // read the wrapped or plain text
+    wrapper = payload ? desktop_protocol__parse_json(payload, clib__strlen(payload), DESKTOP_MESSAGE_LIMIT, CJSON_NESTING_LIMIT) : NULL_POINTER;
+    value = cJSON_GetObjectItemCaseSensitive(wrapper, "value");
+    text = cJSON_IsString(value) ? value->valuestring : payload;
+    id = server_msg__read_string(wrapper, "reaction_id");
 
     // apply a message edit
     if (clib__strcmp(server_msg__read_string(wrapper, "type"), "chat_message_edit") == 0)
     {
-        _server_chat_internal__edit(session, channel, slot, author_slot, server_id, wrapper);
+        _server_msg_chat_internal__edit(session, channel, slot, author_slot, server_id, wrapper);
         crypto_session__free_json(wrapper);
         return;
     }
@@ -160,26 +171,166 @@ void server_msg__chat__receive_text(desktop_session_t *session, int64 channel, i
 }
 
 /**
+ * @brief confirms original messages or edits using their distinct local delivery identifiers
+ *
+ * @param desktop_session_t* session -> worker session
+ * @param const cJSON* message -> authenticated server acknowledgement
+ *
+ * @return void
+ */
+void server_msg__chat__acknowledge(desktop_session_t *session, const cJSON *message)
+{
+    int64 id = 0;
+    int64 server_id = 0;
+    int64 index = 0;
+    desktop_chat_t *chat = NULL_POINTER;
+
+    id = server_msg__read_number(message, "local_message_id");
+    server_id = server_msg__read_number(message, "server_chat_message_id");
+
+    // check both IDs
+    if (id <= 0 || server_id < 0)
+    {
+        return;
+    }
+
+    // check every chat message
+    for (index = 0; index < session->model.chat_count; index++)
+    {
+        // skip other connections
+        chat = &session->model.chats[index];
+        if (chat->connection_serial != session->model.connection_serial)
+        {
+            continue;
+        }
+
+        // confirm message or edit
+        if (chat->local_id == (uint64)id && chat->pending)
+        {
+            chat->pending = FALSE;
+            chat->server_id = server_id;
+            chat->latest_edit_sequence = server_id;
+        }
+        else if (chat->edit_local_id == (uint64)id && server_id > chat->latest_edit_sequence)
+        {
+            chat->edit_local_id = 0;
+            chat->latest_edit_sequence = server_id;
+        }
+    }
+}
+
+/**
+ * @brief decrypts online private messages and accepts channel keys only from the current maintainer
+ *
+ * @param desktop_session_t* session -> session managed by the worker
+ * @param const cJSON* message -> borrowed authenticated server message
+ *
+ * @return void
+ */
+void server_msg__chat__process_direct(desktop_session_t *session, const cJSON *message)
+{
+    cJSON *envelope = NULL_POINTER;
+    cJSON *body = NULL_POINTER;
+    char *encrypted_body = NULL_POINTER;
+    char *plaintext = NULL_POINTER;
+    desktop_content_keys_t direct_keys = { 0 };
+    desktop_content_keys_t channel_keys = { 0 };
+    boole complete = FALSE;
+    const char *purpose = NULL_POINTER;
+    int64 sender = 0;
+    int64 slot = 0;
+
+    // read the purpose and sender
+    purpose = server_msg__read_string(message, "purpose");
+    sender = server_msg__read_number(message, "sender_id");
+    slot = desktop_session__client(session, sender);
+
+    // check the sender
+    if (slot < 0 || sender == session->model.local_id || session->model.clients[slot].music)
+    {
+        return;
+    }
+
+    // decrypt the direct keys
+    envelope = desktop_protocol__parse_json(server_msg__read_string(message, "value"), clib__strlen(server_msg__read_string(message, "value")), DESKTOP_MESSAGE_LIMIT, CJSON_NESTING_LIMIT);
+    encrypted_body = crypto_session__direct_open(session->crypto, envelope, &direct_keys);
+
+    // decrypt and check body
+    if (encrypted_body)
+    {
+        plaintext = crypto_session__direct_content_decrypt(&direct_keys, encrypted_body, FALSE);
+        body = plaintext ? desktop_protocol__parse_json(plaintext, clib__strlen(plaintext), DESKTOP_MESSAGE_LIMIT, CJSON_NESTING_LIMIT) : NULL_POINTER;
+        complete = clib__strcmp(purpose, "channel_keys") == 0 && sender == session->maintainer && session->maintainer >= 0 && clib__strcmp(server_msg__read_string(body, "type"), "channel_keys_from_maintainer") == 0 && server_msg__read_number(body, "channel_id") == session->model.channel && server_msg__read_number(body, "maintainer_generation") == session->generation && crypto_session__read_keys(server_msg__read_string(body, "value"), &channel_keys);
+    }
+
+    // store the channel keys
+    if (complete)
+    {
+        if (session->model.keys_ready)
+        {
+            session->previous_keys = session->keys;
+            session->have_previous = TRUE;
+        }
+        session->keys = channel_keys;
+        session->model.keys_ready = 1;
+
+        DBG_DESKTOP_LOG("Received channel keys");
+
+        desktop_session__detail(session, "Connected. Channel keys are ready.", 0);
+    }
+
+    // report a closed conversation
+    if (clib__strcmp(purpose, "conversation") == 0 && clib__strcmp(server_msg__read_string(body, "type"), "direct_chat_closed") == 0)
+    {
+        DBG_DESKTOP_LOG("Peer closed the conversation");
+
+        // the other side closed the window of the conversation with this client
+        desktop_session__detail(session, "The other user closed the private conversation.", 0);
+    }
+
+    // add the private message
+    if (clib__strcmp(purpose, "conversation") == 0 && clib__strcmp(server_msg__read_string(body, "type"), "direct_chat_message") == 0)
+    {
+        server_msg__chat__receive_text(session, -1, slot, session->model.clients[slot].name, server_msg__read_string(body, "value"), slot, server_msg__read_number(message, "server_chat_message_id"));
+    }
+
+    // free the buffers
+    crypto_session__free_json(body);
+    crypto_session__free_json(envelope);
+    crypto_session__free_text(encrypted_body);
+    crypto_session__free_text(plaintext);
+
+    // erase the keys
+    mbedtls_platform_zeroize(&direct_keys, sizeof(direct_keys));
+    mbedtls_platform_zeroize(&channel_keys, sizeof(channel_keys));
+}
+
+/**
  * @brief updates one retained message only for its original author, conversation and connection
  *
- * @param desktop_session_t* session -> worker-owned session
+ * @param desktop_session_t* session -> worker session
  * @param int64 channel -> channel route, ignored for private messages
  * @param int64 peer_slot -> private peer index, or -1 for a channel route
  * @param int64 author_slot -> authenticated sender index
  * @param int64 server_id -> server's monotonic delivery sequence
- * @param const cJSON* edit -> decrypted control body. Invalid controls are silently discarded
+ * @param const cJSON* edit -> decrypted edit request
  *
  * @return void
  */
-static void _server_chat_internal__edit(desktop_session_t *session, int64 channel, int64 peer_slot, int64 author_slot, int64 server_id, const cJSON *edit)
+static void _server_msg_chat_internal__edit(desktop_session_t *session, int64 channel, int64 peer_slot, int64 author_slot, int64 server_id, const cJSON *edit)
 {
-    const char *id = server_msg__read_string(edit, "message_id");
-    const char *author = server_msg__read_string(edit, "author_public_key");
-    const char *replacement = server_msg__read_string(edit, "new_message_value");
+    const char *id = NULL_POINTER;
+    const char *author = NULL_POINTER;
+    const char *replacement = NULL_POINTER;
     const desktop_client_t *sender = NULL_POINTER;
     desktop_chat_t *target = NULL_POINTER;
     desktop_chat_t *chat = NULL_POINTER;
     int64 index = 0;
+
+    // read the target and replacement
+    id = server_msg__read_string(edit, "message_id");
+    author = server_msg__read_string(edit, "author_public_key");
+    replacement = server_msg__read_string(edit, "new_message_value");
 
     // check the edit fields
     if (author_slot < 0 || author_slot >= session->model.client_count || server_id < 0 || !desktop_chat__valid_id(id) || !desktop_chat__valid_text(replacement) || !author[0] || clib__strcmp(author, session->client_keys[author_slot]) != 0)
@@ -216,130 +367,9 @@ static void _server_chat_internal__edit(desktop_session_t *session, int64 channe
         clib__null_memory(target->text, sizeof(target->text));
         clib__string_copy(target->text, sizeof(target->text), replacement);
         target->latest_edit_sequence = server_id;
+
+        DBG_DESKTOP_LOG("Applied an incoming chat edit");
+
         target->edited = TRUE;
     }
-}
-
-/**
- * @brief confirms original messages or edits using their distinct local delivery identifiers
- *
- * @param desktop_session_t* session -> worker-owned session
- * @param const cJSON* message -> authenticated server acknowledgement
- *
- * @return void
- */
-void server_msg__chat__acknowledge(desktop_session_t *session, const cJSON *message)
-{
-    int64 id = server_msg__read_number(message, "local_message_id");
-    int64 server_id = server_msg__read_number(message, "server_chat_message_id");
-    int64 index = 0;
-    desktop_chat_t *chat = NULL_POINTER;
-
-    // check both IDs
-    if (id <= 0 || server_id < 0)
-    {
-        return;
-    }
-
-    // check every chat message
-    for (index = 0; index < session->model.chat_count; index++)
-    {
-        // skip other connections
-        chat = &session->model.chats[index];
-        if (chat->connection_serial != session->model.connection_serial)
-        {
-            continue;
-        }
-
-        // confirm message or edit
-        if (chat->local_id == (uint64)id && chat->pending)
-        {
-            chat->pending = FALSE;
-            chat->server_id = server_id;
-            chat->latest_edit_sequence = server_id;
-        }
-        else if (chat->edit_local_id == (uint64)id && server_id > chat->latest_edit_sequence)
-        {
-            chat->edit_local_id = 0;
-            chat->latest_edit_sequence = server_id;
-        }
-    }
-}
-
-/**
- * @brief decrypts online private messages and accepts channel keys only from the current maintainer
- *
- * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
- * @param const cJSON* message -> borrowed authenticated server message
- *
- * @return void
- */
-void server_msg__chat__process_direct(desktop_session_t *session, const cJSON *message)
-{
-    cJSON *envelope = NULL_POINTER;
-    cJSON *body = NULL_POINTER;
-    char *encrypted_body = NULL_POINTER;
-    char *plaintext = NULL_POINTER;
-    desktop_content_keys_t direct_keys = { 0 };
-    desktop_content_keys_t channel_keys = { 0 };
-    boole complete = 0;
-
-    // the purpose named by the sender decides how the content is read: channel keys or conversation
-    const char *purpose = server_msg__read_string(message, "purpose");
-    int64 sender = server_msg__read_number(message, "sender_id");
-    int64 slot = desktop_session__client(session, sender);
-
-    // check the sender
-    if (slot < 0 || sender == session->model.local_id || session->model.clients[slot].music)
-    {
-        return;
-    }
-
-    // decrypt the direct keys
-    envelope = desktop_protocol__parse_json(server_msg__read_string(message, "value"), clib__strlen(server_msg__read_string(message, "value")), DESKTOP_MESSAGE_LIMIT, CJSON_NESTING_LIMIT);
-    encrypted_body = crypto_session__direct_open(session->crypto, envelope, &direct_keys);
-
-    // decrypt and check body
-    if (encrypted_body)
-    {
-        plaintext = crypto_session__direct_content_decrypt(&direct_keys, encrypted_body, FALSE);
-        body = plaintext ? desktop_protocol__parse_json(plaintext, clib__strlen(plaintext), DESKTOP_MESSAGE_LIMIT, CJSON_NESTING_LIMIT) : NULL;
-        complete = clib__strcmp(purpose, "channel_keys") == 0 && sender == session->maintainer && session->maintainer >= 0 && clib__strcmp(server_msg__read_string(body, "type"), "channel_keys_from_maintainer") == 0 && server_msg__read_number(body, "channel_id") == session->model.channel && server_msg__read_number(body, "maintainer_generation") == session->generation && crypto_session__read_keys(server_msg__read_string(body, "value"), &channel_keys);
-    }
-
-    // store the channel keys
-    if (complete)
-    {
-        if (session->model.keys_ready)
-        {
-            session->previous_keys = session->keys;
-            session->have_previous = TRUE;
-        }
-        session->keys = channel_keys;
-        session->model.keys_ready = 1;
-        desktop_session__detail(session, "Connected. Channel keys are ready.", 0);
-    }
-
-    // report a closed conversation
-    if (clib__strcmp(purpose, "conversation") == 0 && clib__strcmp(server_msg__read_string(body, "type"), "direct_chat_closed") == 0)
-    {
-        // the other side closed the window of the conversation with this client
-        desktop_session__detail(session, "The other user closed the private conversation.", 0);
-    }
-
-    // add the private message
-    if (clib__strcmp(purpose, "conversation") == 0 && clib__strcmp(server_msg__read_string(body, "type"), "direct_chat_message") == 0)
-    {
-        server_msg__chat__receive_text(session, -1, slot, session->model.clients[slot].name, server_msg__read_string(body, "value"), slot, server_msg__read_number(message, "server_chat_message_id"));
-    }
-
-    // free the buffers
-    crypto_session__free_json(body);
-    crypto_session__free_json(envelope);
-    crypto_session__free_text(encrypted_body);
-    crypto_session__free_text(plaintext);
-
-    // erase the keys
-    mbedtls_platform_zeroize(&direct_keys, sizeof(direct_keys));
-    mbedtls_platform_zeroize(&channel_keys, sizeof(channel_keys));
 }

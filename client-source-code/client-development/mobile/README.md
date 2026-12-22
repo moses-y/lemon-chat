@@ -23,7 +23,7 @@ The default APK includes ARM64 and ARMv7. For an ARM64-only APK use `-PandroidAb
 Native libraries are stripped and compressed in the APK without removing runtime features. Android extracts the selected architecture, so installed storage includes the APK plus that extracted library set. `-PcompressNativeLibraries=false` keeps them uncompressed for direct loading. Selecting one device architecture also avoids shipping the other architecture's library.
 
 Build only the headless bundle with `python nodejs-client/build-node.py`.
-The browser output remains `client-source-code/client.html`. Downloaded runtime files stay in the Android build directory. Old Node 18 files under `src/main/jniLibs` and `cpp/nodejs-mobile-include` are no longer build inputs.
+Gradle uses `buildresult/browser/client.html` and `buildresult/node/bundle.js`. The APK is `buildresult/android/client/lemon-hybrid-debug.apk`. Downloaded runtime files stay in `buildresult/intermediate/android/hybrid`.
 
 See [communication and ownership](android/COMMUNICATION.md) for the Java, Node and page boundaries,
 identity replacement, call actions, reconnect and acknowledged page delivery. The page still performs

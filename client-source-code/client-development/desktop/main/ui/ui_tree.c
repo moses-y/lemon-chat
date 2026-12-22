@@ -1,3 +1,5 @@
+// this file draws channel and member rows with icons and status indicators
+
 #include "ui/ui_tree.h"
 #include "ui/ui_voice.h"
 #include "ui/session_view.h"
@@ -8,12 +10,24 @@
 #include "widget_registry.h"
 #include "renderer.h"
 
+// local structs
 typedef struct desktop_tree_texture_t
 {
     void *texture;
     boole attempted;
 } desktop_tree_texture_t;
 
+// static function declarations
+static gui_node_t *_ui_tree_internal__node(gui_node_t *parent, gui_node_type_e type, const char *klass, const char *text);
+static void _ui_tree_internal__release(desktop_tree_texture_t *cache, int64 count);
+static void _ui_tree_internal__badge(gui_rect_t rect, gui_color_t color, boole channel);
+static void _ui_tree_internal__draw(gui_node_t *node, float scale);
+static void _ui_tree_internal__layout(gui_node_t *node, float x, float y, float width, float height, float scale);
+static void _ui_tree_internal__icon(gui_node_t *parent, int64 id, const char *name);
+static gui_node_t *_ui_tree_internal__hover(gui_node_t *node);
+static void _ui_tree_internal__unread(gui_event_t *event);
+
+// file globals
 static desktop_session_t *g_tree_session;
 static const desktop_session_view_t *g_tree_view;
 static desktop_tree_texture_t g_tree_icons[DESKTOP_TREE_GROUPS];
@@ -25,248 +39,6 @@ static uint64 g_tree_frame;
 static boole g_tree_songs;
 static boole g_tree_caption;
 
-// declarations
-static gui_node_t *_ui_tree_internal__node(gui_node_t *parent, gui_node_type_e type, const char *klass, const char *text);
-static void _ui_tree_internal__draw(gui_node_t *node, float scale);
-static void _ui_tree_internal__layout(gui_node_t *node, float x, float y, float width, float height, float scale);
-static void _ui_tree_internal__icon(gui_node_t *parent, int64 id, const char *name);
-static void _ui_tree_internal__release(desktop_tree_texture_t *cache, int64 count);
-static void _ui_tree_internal__badge(gui_rect_t rect, gui_color_t color, boole channel);
-static gui_node_t *_ui_tree_internal__hover(gui_node_t *node);
-static void _ui_tree_internal__unread(gui_event_t *event);
-
-/**
- * @brief creates a plain text scene owned tree control
- *
- * @param gui_node_t* parent -> owning row or column
- * @param gui_node_type_e type -> node kind
- * @param const char* klass -> application stylesheet class
- * @param const char* text -> copied literal text
- *
- * @return gui_node_t* -> scene owned control, or NULL
- */
-static gui_node_t *_ui_tree_internal__node(gui_node_t *parent, gui_node_type_e type, const char *klass, const char *text)
-{
-    gui_node_t *node = NULL_POINTER;
-
-    // check the parent
-    if (!parent)
-    {
-        return NULL;
-    }
-
-    // create the node
-    node = scene__node_new(type);
-
-    // fill and add node
-    if (node)
-    {
-        clib__string_copy(node->klass, sizeof(node->klass), klass);
-        scene__set_text(node, text, clib__strlen(text));
-        scene__add_child(parent, node);
-    }
-    return node;
-}
-
-/**
- * @brief releases GUI thread textures before their renderer is destroyed
- *
- * @param desktop_tree_texture_t* cache -> application owned cache
- * @param int64 count -> number of entries
- *
- * @return void
- */
-static void _ui_tree_internal__release(desktop_tree_texture_t *cache, int64 count)
-{
-    int64 index = 0;
-
-    // destroy every texture
-    for (index = 0; index < count; index++)
-    {
-        if (cache[index].texture)
-        {
-            renderer__destroy_texture(cache[index].texture);
-        }
-    }
-
-    // erase the cache
-    desktop_memory__erase(cache, (uint64)count * sizeof(*cache));
-}
-
-/**
- * @brief supplies a small non text channel role badge when a catalog has no custom pixels
- *
- * @param gui_rect_t rect -> physical icon bounds
- * @param gui_color_t color -> theme foreground
- * @param boole channel -> TRUE for the built in channel admin star
- *
- * @return void
- */
-static void _ui_tree_internal__badge(gui_rect_t rect, gui_color_t color, boole channel)
-{
-    gui_vec2_t a = { rect.x + rect.w * 0.15f, rect.y + rect.h * 0.2f };
-    gui_vec2_t b = { rect.x + rect.w * 0.85f, a.y };
-    gui_vec2_t c = { rect.x + rect.w * 0.5f, rect.y + rect.h * 0.92f };
-    gui_color_t light = { 1, 1, 1, 1 };
-
-    // draw the badge body
-    renderer__submit_triangle(a, b, c, color);
-    renderer__submit_rect((gui_rect_t){ a.x, a.y, rect.w * 0.7f, rect.h * 0.35f }, color, rect.w * 0.08f);
-
-    // draw the inner symbol
-    if (channel)
-    {
-        renderer__submit_circle((gui_vec2_t){ c.x, rect.y + rect.h * 0.42f }, rect.w * 0.13f, light);
-    }
-    else
-    {
-        renderer__submit_line((gui_vec2_t){ rect.x + rect.w * 0.32f, rect.y + rect.h * 0.4f }, (gui_vec2_t){ rect.x + rect.w * 0.46f, rect.y + rect.h * 0.55f }, rect.w * 0.08f, light);
-        renderer__submit_line((gui_vec2_t){ rect.x + rect.w * 0.46f, rect.y + rect.h * 0.55f }, (gui_vec2_t){ rect.x + rect.w * 0.72f, rect.y + rect.h * 0.3f }, rect.w * 0.08f, light);
-    }
-}
-
-/**
- * @brief draws only prepared textures and clipped song text. Painting never parses an image
- *
- * @param gui_node_t* node -> scene owned tree decoration
- * @param float scale -> physical pixels per UI unit
- *
- * @return void
- */
-static void _ui_tree_internal__draw(gui_node_t *node, float scale)
-{
-    gui_color_t white = { 1, 1, 1, 1 };
-    gui_font_t *font = NULL_POINTER;
-    gui_rect_t rect = node->bounds;
-    int64 id = (int64)node->value;
-    void *texture = NULL_POINTER;
-    float length = 0;
-    float offset = 0;
-    float travel = 0;
-    float cycle = 0;
-    float phase = 0;
-    boole song = clib__strcmp(node->klass, "tree-song") == 0;
-
-    // draw the unread count
-    if (clib__strcmp(node->klass, "tree-unread") == 0)
-    {
-        white = (gui_color_t){ 0.2f, 0.43f, 0.7f, 1 };
-        renderer__submit_rect(rect, white, 3 * scale);
-        font = font__at(node->resolved.font_family, 11 * scale);
-        if (font)
-        {
-            length = font__measure(font, node->text);
-            font__draw(font, rect.x + (rect.w - length) * 0.5f, rect.y + 14 * scale, (gui_color_t){ 1, 1, 1, 1 }, node->text);
-        }
-        return;
-    }
-
-    // skip the spacer
-    if (clib__strcmp(node->klass, "tree-spacer") == 0)
-    {
-        return;
-    }
-
-    // draw the channel symbol
-    if (clib__strcmp(node->klass, "tree-channel-symbol") == 0)
-    {
-        desktop_ui_voice__draw_channel(node);
-        return;
-    }
-
-    // draw name or song
-    if (song || clib__strcmp(node->klass, "tree-name") == 0)
-    {
-        // find the font
-        font = font__at(node->resolved.font_family, node->resolved.font_size * scale);
-        if (!font || rect.w <= 0)
-        {
-            return;
-        }
-
-        // calculate the scroll offset
-        length = font__measure(font, node->text);
-        if (song && length > rect.w)
-        {
-            // pause at both ends, then slide back. the name, flag and badges never move
-            travel = (length - rect.w) / (24 * scale);
-            cycle = 3 + travel * 2;
-            phase = (float)(desktop_system__milliseconds() % (uint64)(cycle * 1000)) / 1000;
-            offset = phase < 1.5f ? 0 : phase < 1.5f + travel ? (phase - 1.5f) * 24 * scale : phase < 3 + travel ? length - rect.w : (cycle - phase) * 24 * scale;
-        }
-
-        // draw the clipped text
-        renderer__push_scissor(rect);
-        font__draw(font, rect.x - offset, rect.y + (rect.h - font__line_height(font)) * 0.5f + font__ascent(font), node->resolved.font_color, node->text);
-        renderer__pop_scissor();
-        return;
-    }
-
-    // choose the texture
-    if (clib__strcmp(node->klass, "tree-icon") == 0)
-    {
-        texture = id >= 0 && id < DESKTOP_TREE_GROUPS ? g_tree_icons[id].texture : NULL;
-    }
-    else if (clib__strcmp(node->klass, "tree-flag") == 0)
-    {
-        texture = id >= 0 && id < 26 * 26 ? g_tree_flags[id].texture : NULL;
-    }
-    else
-    {
-        g_tree_original.emit_draws(node, scale);
-        return;
-    }
-
-    // draw image or badge
-    if (texture)
-    {
-        renderer__submit_image(rect, texture, white);
-    }
-    else if (clib__strcmp(node->klass, "tree-icon") == 0)
-    {
-        if (id == -2)
-        {
-            _ui_tree_internal__badge(rect, node->resolved.font_color, TRUE);
-        }
-    }
-}
-
-/**
- * @brief gives indentation an explicit width and clips tree text to its assigned flex width
- *
- * @param gui_node_t* node -> scene owned label
- * @param float x -> assigned origin
- * @param float y -> assigned origin
- * @param float width -> available physical width
- * @param float height -> available physical height
- * @param float scale -> physical pixels per UI unit
- *
- * @return void
- */
-static void _ui_tree_internal__layout(gui_node_t *node, float x, float y, float width, float height, float scale)
-{
-    // set the spacer size
-    if (clib__strcmp(node->klass, "tree-spacer") == 0)
-    {
-        node->bounds = (gui_rect_t){ x, y, node->value * scale, 20 * scale };
-        node->content_w = node->bounds.w;
-        node->content_h = node->bounds.h;
-        return;
-    }
-
-    // set the text bounds
-    if (clib__strcmp(node->klass, "tree-name") == 0 || clib__strcmp(node->klass, "tree-song") == 0)
-    {
-        node->bounds = (gui_rect_t){ x, y, width > 0 ? width : 0, (clib__strcmp(node->klass, "tree-song") == 0 ? 16 : 20) * scale };
-        node->content_w = node->bounds.w;
-        node->content_h = node->bounds.h;
-        return;
-    }
-
-    // call the original layout
-    g_tree_original.layout(node, x, y, width, height, scale);
-}
-
 /**
  * @brief extends the existing text hooks without replacing audio or picture drawing
  *
@@ -277,7 +49,9 @@ static void _ui_tree_internal__layout(gui_node_t *node, float x, float y, float 
  */
 void desktop_ui_tree__initialize(desktop_session_t *session, const desktop_session_view_t *view)
 {
-    const widget_vtable_t *original = widget_registry__get(GUI_NODE_TYPE__TEXT);
+    const widget_vtable_t *original = NULL_POINTER;
+
+    original = widget_registry__get(GUI_NODE_TYPE__TEXT);
 
     // store the arguments
     g_tree_session = session;
@@ -294,6 +68,7 @@ void desktop_ui_tree__initialize(desktop_session_t *session, const desktop_sessi
         g_tree_widget.layout = _ui_tree_internal__layout;
         g_tree_widget.emit_draws = _ui_tree_internal__draw;
         widget_registry__register(GUI_NODE_TYPE__TEXT, &g_tree_widget);
+        DBG_DESKTOP_LOG("Channel tree drawing registered.");
     }
 }
 
@@ -340,35 +115,7 @@ void *desktop_ui_tree__prepare_icon(int64 id)
 
     // erase the pixel buffer
     desktop_memory__erase(pixels, sizeof(pixels));
-    return id >= 0 && id < DESKTOP_TREE_GROUPS ? g_tree_icons[id].texture : NULL;
-}
-
-/**
- * @brief adds a scene owned badge after preparing its shared texture on the GUI thread
- *
- * @param gui_node_t* parent -> scene owned row
- * @param int64 id -> icon ID or built in fallback
- * @param const char* name -> bounded group name
- *
- * @return void
- */
-static void _ui_tree_internal__icon(gui_node_t *parent, int64 id, const char *name)
-{
-    gui_node_t *node = NULL_POINTER;
-
-    // no icon to add
-    if (id == -1)
-    {
-        return;
-    }
-
-    // add the icon node
-    desktop_ui_tree__prepare_icon(id);
-    node = _ui_tree_internal__node(parent, GUI_NODE_TYPE__TEXT, "tree-icon", name);
-    if (node)
-    {
-        node->value = (float)id;
-    }
+    return id >= 0 && id < DESKTOP_TREE_GROUPS ? g_tree_icons[id].texture : NULL_POINTER;
 }
 
 /**
@@ -383,7 +130,7 @@ static void _ui_tree_internal__icon(gui_node_t *parent, int64 id, const char *na
  */
 void desktop_ui_tree__member(gui_node_t *row, const desktop_session_view_t *view, int64 member, int64 depth)
 {
-    const desktop_client_t *client = &view->clients[member];
+    const desktop_client_t *client = NULL_POINTER;
     const desktop_tree_group_t *group = NULL_POINTER;
     gui_node_t *node = NULL_POINTER;
     gui_node_t *label = NULL_POINTER;
@@ -395,8 +142,12 @@ void desktop_ui_tree__member(gui_node_t *row, const desktop_session_view_t *view
     int64 count = 0;
     int64 shown = 0;
     int64 flag = -1;
-    uint64 unread = desktop_session_view__unread(client);
-    boole song = client->song[0] && !client->idle && (view->policy_song_titles || client->channel == view->channel);
+    uint64 unread = 0;
+    boole song = FALSE;
+
+    client = &view->clients[member];
+    unread = desktop_session_view__unread(client);
+    song = client->song[0] && !client->idle && (view->policy_song_titles || client->channel == view->channel);
 
     // check the row
     if (!row)
@@ -453,6 +204,7 @@ void desktop_ui_tree__member(gui_node_t *row, const desktop_session_view_t *view
         // keep the other right aligned indicators still when unread messages arrive
         _ui_tree_internal__node(row, GUI_NODE_TYPE__TEXT, "tree-unread-space", "");
     }
+
     // the lowest group ID (normally admin) stays at the same far right coordinate
     for (id = 0; id < DESKTOP_TREE_GROUPS; id++)
     {
@@ -600,11 +352,330 @@ void desktop_ui_tree__channel(gui_node_t *row, const desktop_channel_t *channel,
 }
 
 /**
+ * @brief requests bounded animation ticks and shows badge names in the tree's existing caption
+ *
+ * @param boole visible -> FALSE while the simplified overlay preview replaces the tree
+ *
+ * @return boole -> TRUE when the window needs another paint
+ */
+boole desktop_ui_tree__tick(boole visible)
+{
+    uint64 now = 0;
+    gui_node_t *caption = NULL_POINTER;
+    gui_node_t *hovered = NULL_POINTER;
+    const char *text = NULL_POINTER;
+    boole changed = FALSE;
+
+    now = desktop_system__milliseconds();
+
+    // limit the update rate
+    if (!visible || now - g_tree_frame < 33)
+    {
+        return changed;
+    }
+
+    // find the hovered row
+    g_tree_frame = now;
+    caption = scene__find_by_id("tree-caption");
+    hovered = _ui_tree_internal__hover(scene__find_by_id("member-list"));
+    text = hovered && hovered->text[0] ? hovered->text : "Right-click a channel or client for actions.";
+
+    // update the caption
+    if (caption && g_tree_view->connected && (hovered || g_tree_caption))
+    {
+        changed |= clib__strcmp(caption->text, text) != 0;
+        scene__set_text(caption, text, clib__strlen(text));
+        g_tree_caption = hovered != NULL_POINTER;
+    }
+    return changed || g_tree_songs;
+}
+
+/**
+ * @brief releases every tree texture on the GUI thread before renderer shutdown
+ *
+ * @return void
+ */
+void desktop_ui_tree__shutdown(void)
+{
+    // release all textures
+    _ui_tree_internal__release(g_tree_icons, DESKTOP_TREE_GROUPS);
+    _ui_tree_internal__release(g_tree_flags, 26 * 26);
+
+    // clear the pointers
+    g_tree_session = NULL_POINTER;
+    g_tree_view = NULL_POINTER;
+}
+
+/**
+ * @brief creates a plain text scene owned tree control
+ *
+ * @param gui_node_t* parent -> owning row or column
+ * @param gui_node_type_e type -> node kind
+ * @param const char* klass -> application stylesheet class
+ * @param const char* text -> copied literal text
+ *
+ * @return gui_node_t* -> scene owned control, or NULL_POINTER
+ */
+static gui_node_t *_ui_tree_internal__node(gui_node_t *parent, gui_node_type_e type, const char *klass, const char *text)
+{
+    gui_node_t *node = NULL_POINTER;
+
+    // check the parent
+    if (!parent)
+    {
+        return NULL_POINTER;
+    }
+
+    // create the node
+    node = scene__node_new(type);
+
+    // fill and add node
+    if (node)
+    {
+        clib__string_copy(node->klass, sizeof(node->klass), klass);
+        scene__set_text(node, text, clib__strlen(text));
+        scene__add_child(parent, node);
+    }
+    return node;
+}
+
+/**
+ * @brief releases GUI thread textures before their renderer is destroyed
+ *
+ * @param desktop_tree_texture_t* cache -> application owned cache
+ * @param int64 count -> number of entries
+ *
+ * @return void
+ */
+static void _ui_tree_internal__release(desktop_tree_texture_t *cache, int64 count)
+{
+    int64 index = 0;
+
+    // destroy every texture
+    for (index = 0; index < count; index++)
+    {
+        if (cache[index].texture)
+        {
+            renderer__destroy_texture(cache[index].texture);
+        }
+    }
+
+    // erase the cache
+    desktop_memory__erase(cache, (uint64)count * sizeof(*cache));
+}
+
+/**
+ * @brief supplies a small non text channel role badge when a catalog has no custom pixels
+ *
+ * @param gui_rect_t rect -> physical icon bounds
+ * @param gui_color_t color -> theme foreground
+ * @param boole channel -> TRUE for the built in channel admin star
+ *
+ * @return void
+ */
+static void _ui_tree_internal__badge(gui_rect_t rect, gui_color_t color, boole channel)
+{
+    gui_vec2_t a = { rect.x + rect.w * 0.15f, rect.y + rect.h * 0.2f };
+    gui_vec2_t b = { rect.x + rect.w * 0.85f, a.y };
+    gui_vec2_t c = { rect.x + rect.w * 0.5f, rect.y + rect.h * 0.92f };
+    gui_color_t light = { 1, 1, 1, 1 };
+
+    // draw the badge body
+    renderer__submit_triangle(a, b, c, color);
+    renderer__submit_rect((gui_rect_t){ a.x, a.y, rect.w * 0.7f, rect.h * 0.35f }, color, rect.w * 0.08f);
+
+    // draw the inner symbol
+    if (channel)
+    {
+        renderer__submit_circle((gui_vec2_t){ c.x, rect.y + rect.h * 0.42f }, rect.w * 0.13f, light);
+    }
+    else
+    {
+        renderer__submit_line((gui_vec2_t){ rect.x + rect.w * 0.32f, rect.y + rect.h * 0.4f }, (gui_vec2_t){ rect.x + rect.w * 0.46f, rect.y + rect.h * 0.55f }, rect.w * 0.08f, light);
+        renderer__submit_line((gui_vec2_t){ rect.x + rect.w * 0.46f, rect.y + rect.h * 0.55f }, (gui_vec2_t){ rect.x + rect.w * 0.72f, rect.y + rect.h * 0.3f }, rect.w * 0.08f, light);
+    }
+}
+
+/**
+ * @brief draws only prepared textures and clipped song text. Painting never parses an image
+ *
+ * @param gui_node_t* node -> scene owned tree decoration
+ * @param float scale -> physical pixels per UI unit
+ *
+ * @return void
+ */
+static void _ui_tree_internal__draw(gui_node_t *node, float scale)
+{
+    gui_color_t white = { 1, 1, 1, 1 };
+    gui_font_t *font = NULL_POINTER;
+    gui_rect_t rect = { 0 };
+    int64 id = 0;
+    void *texture = NULL_POINTER;
+    float length = 0;
+    float offset = 0;
+    float travel = 0;
+    float cycle = 0;
+    float phase = 0;
+    boole song = FALSE;
+
+    rect = node->bounds;
+    id = (int64)node->value;
+    song = clib__strcmp(node->klass, "tree-song") == 0;
+
+    // draw the unread count
+    if (clib__strcmp(node->klass, "tree-unread") == 0)
+    {
+        white = (gui_color_t){ 0.2f, 0.43f, 0.7f, 1 };
+        renderer__submit_rect(rect, white, 3 * scale);
+        font = font__at(node->resolved.font_family, 11 * scale);
+        if (font)
+        {
+            length = font__measure(font, node->text);
+            font__draw(font, rect.x + (rect.w - length) * 0.5f, rect.y + 14 * scale, (gui_color_t){ 1, 1, 1, 1 }, node->text);
+        }
+        return;
+    }
+
+    // skip the spacer
+    if (clib__strcmp(node->klass, "tree-spacer") == 0)
+    {
+        return;
+    }
+
+    // draw the channel symbol
+    if (clib__strcmp(node->klass, "tree-channel-symbol") == 0)
+    {
+        desktop_ui_voice__draw_channel(node);
+        return;
+    }
+
+    // draw name or song
+    if (song || clib__strcmp(node->klass, "tree-name") == 0)
+    {
+        // find the font
+        font = font__at(node->resolved.font_family, node->resolved.font_size * scale);
+        if (!font || rect.w <= 0)
+        {
+            return;
+        }
+
+        // calculate the scroll offset
+        length = font__measure(font, node->text);
+        if (song && length > rect.w)
+        {
+            // pause at both ends and slide only the song title
+            travel = (length - rect.w) / (24 * scale);
+            cycle = 3 + travel * 2;
+            phase = (float)(desktop_system__milliseconds() % (uint64)(cycle * 1000)) / 1000;
+            offset = phase < 1.5f ? 0 : phase < 1.5f + travel ? (phase - 1.5f) * 24 * scale : phase < 3 + travel ? length - rect.w : (cycle - phase) * 24 * scale;
+        }
+
+        // draw the clipped text
+        renderer__push_scissor(rect);
+        font__draw(font, rect.x - offset, rect.y + (rect.h - font__line_height(font)) * 0.5f + font__ascent(font), node->resolved.font_color, node->text);
+        renderer__pop_scissor();
+        return;
+    }
+
+    // choose the texture
+    if (clib__strcmp(node->klass, "tree-icon") == 0)
+    {
+        texture = id >= 0 && id < DESKTOP_TREE_GROUPS ? g_tree_icons[id].texture : NULL_POINTER;
+    }
+    else if (clib__strcmp(node->klass, "tree-flag") == 0)
+    {
+        texture = id >= 0 && id < 26 * 26 ? g_tree_flags[id].texture : NULL_POINTER;
+    }
+    else
+    {
+        g_tree_original.emit_draws(node, scale);
+        return;
+    }
+
+    // draw image or badge
+    if (texture)
+    {
+        renderer__submit_image(rect, texture, white);
+    }
+    else if (clib__strcmp(node->klass, "tree-icon") == 0)
+    {
+        if (id == -2)
+        {
+            _ui_tree_internal__badge(rect, node->resolved.font_color, TRUE);
+        }
+    }
+}
+
+/**
+ * @brief gives indentation an explicit width and clips tree text to its assigned flex width
+ *
+ * @param gui_node_t* node -> scene owned label
+ * @param float x -> assigned origin
+ * @param float y -> assigned origin
+ * @param float width -> available physical width
+ * @param float height -> available physical height
+ * @param float scale -> physical pixels per UI unit
+ *
+ * @return void
+ */
+static void _ui_tree_internal__layout(gui_node_t *node, float x, float y, float width, float height, float scale)
+{
+    // set the spacer size
+    if (clib__strcmp(node->klass, "tree-spacer") == 0)
+    {
+        node->bounds = (gui_rect_t){ x, y, node->value * scale, 20 * scale };
+        node->content_w = node->bounds.w;
+        node->content_h = node->bounds.h;
+        return;
+    }
+
+    // set the text bounds
+    if (clib__strcmp(node->klass, "tree-name") == 0 || clib__strcmp(node->klass, "tree-song") == 0)
+    {
+        node->bounds = (gui_rect_t){ x, y, width > 0 ? width : 0, (clib__strcmp(node->klass, "tree-song") == 0 ? 16 : 20) * scale };
+        node->content_w = node->bounds.w;
+        node->content_h = node->bounds.h;
+        return;
+    }
+
+    // call the original layout
+    g_tree_original.layout(node, x, y, width, height, scale);
+}
+
+/**
+ * @brief adds a scene owned badge after preparing its shared texture on the GUI thread
+ *
+ * @param gui_node_t* parent -> scene owned row
+ * @param int64 id -> icon ID or built in fallback
+ * @param const char* name -> bounded group name
+ *
+ * @return void
+ */
+static void _ui_tree_internal__icon(gui_node_t *parent, int64 id, const char *name)
+{
+    gui_node_t *node = NULL_POINTER;
+
+    // no icon to add
+    if (id == -1)
+    {
+        return;
+    }
+
+    // add the icon node
+    desktop_ui_tree__prepare_icon(id);
+    node = _ui_tree_internal__node(parent, GUI_NODE_TYPE__TEXT, "tree-icon", name);
+    if (node)
+    {
+        node->value = (float)id;
+    }
+}
+
+/**
  * @brief finds a hovered member without modifying selection or creating a modal popup
  *
  * @param gui_node_t* node -> tree root
  *
- * @return gui_node_t* -> hovered member row, or NULL
+ * @return gui_node_t* -> hovered member row, or NULL_POINTER
  */
 static gui_node_t *_ui_tree_internal__hover(gui_node_t *node)
 {
@@ -614,7 +685,7 @@ static gui_node_t *_ui_tree_internal__hover(gui_node_t *node)
     // check the node
     if (!node)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // find the member row
@@ -640,60 +711,7 @@ static gui_node_t *_ui_tree_internal__hover(gui_node_t *node)
             return found;
         }
     }
-    return NULL;
-}
-
-/**
- * @brief requests bounded animation ticks and shows badge names in the tree's existing caption
- *
- * @param boole visible -> FALSE while the simplified overlay preview replaces the tree
- *
- * @return boole -> TRUE when the window needs another paint
- */
-boole desktop_ui_tree__tick(boole visible)
-{
-    uint64 now = desktop_system__milliseconds();
-    gui_node_t *caption = NULL_POINTER;
-    gui_node_t *hovered = NULL_POINTER;
-    const char *text = NULL_POINTER;
-    boole changed = FALSE;
-
-    // limit the update rate
-    if (!visible || now - g_tree_frame < 33)
-    {
-        return changed;
-    }
-
-    // find the hovered row
-    g_tree_frame = now;
-    caption = scene__find_by_id("tree-caption");
-    hovered = _ui_tree_internal__hover(scene__find_by_id("member-list"));
-    text = hovered && hovered->text[0] ? hovered->text : "Right-click a channel or client for actions.";
-
-    // update the caption
-    if (caption && g_tree_view->connected && (hovered || g_tree_caption))
-    {
-        changed |= clib__strcmp(caption->text, text) != 0;
-        scene__set_text(caption, text, clib__strlen(text));
-        g_tree_caption = hovered != NULL;
-    }
-    return changed || g_tree_songs;
-}
-
-/**
- * @brief releases every tree texture on the GUI thread before renderer shutdown
- *
- * @return void
- */
-void desktop_ui_tree__shutdown(void)
-{
-    // release all textures
-    _ui_tree_internal__release(g_tree_icons, DESKTOP_TREE_GROUPS);
-    _ui_tree_internal__release(g_tree_flags, 26 * 26);
-
-    // clear the pointers
-    g_tree_session = NULL;
-    g_tree_view = NULL;
+    return NULL_POINTER;
 }
 
 /**

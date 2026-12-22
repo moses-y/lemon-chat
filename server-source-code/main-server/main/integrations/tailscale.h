@@ -1,3 +1,5 @@
+// this file declares Tailscale Funnel configuration and status checks
+
 #ifndef TAILSCALE_H
 #define TAILSCALE_H
 

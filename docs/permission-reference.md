@@ -55,7 +55,7 @@ The complete permission catalog has the following scopes. These are the exact fi
 
 | Permission scope | Complete count | Values |
 | --- | --- | --- |
-| Server action permissions | 58 | `grant`, `deny` or the legacy/default value `default`. The editor writes explicit Enable/Disable choices. |
+| Server action permissions | 60 | `grant`, `deny` or the legacy/default value `default`. The editor writes explicit Enable/Disable choices. |
 | Server powers and protection values | 26 | Whole numbers from 0 through 1000. |
 | Channel action permissions | 11 | A supported subset of the server action names. Stored output uses `grant` or `deny`; omitted or `default` input becomes `deny`. |
 | Channel powers and protection values | 12 | Whole numbers from 0 through 1000, using the channel-specific names listed below. Omitted input becomes 0. |
@@ -130,16 +130,20 @@ Every action supported by a server-group permission object is listed here. Chann
 | `send_pokes` | Poke another user. Poke power must also reach the receiver's protection. | Yes |
 | `view_channel_members` | See who is in channels the user is not in. Channel view power must also reach the channel's requirement. Users always see the members of their own channel. | Yes |
 | `view_channel_descriptions` | Read the description of channels the user is not in. Channel view power must also reach the channel's requirement. | Yes |
+| `change_admin_password` | Change the server admin password while password login is enabled. | No |
+| `manage_admin_password_login` | Enable or disable server admin password login. Disabling requires a saved Admin identity. | No |
 
 Group names and icons remain visible beside users. Connected users' group IDs are also included in client updates. `view_group_members` controls access to the management list, including saved users; it does not hide the groups of online users.
 
 `view_stored_users` allows the contact list for offline conversations. `view_group_members` allows the membership management list. Neither includes the other.
 
+Only full administrators can change the two password permissions or their Grant values. Giving someone one of these permissions lets them use that specific control. It does not give them full server access.
+
 Viewing permissions does not allow editing them. The editor needs both viewing and editing rights. Viewing members does not allow adding or removing them.
 
 ### Legacy permission name
 
-`manage_icons` is an accepted legacy input alias, not a 59th current action. Its value can be `grant`, `deny` or `default`. It supplies `upload_icons` and `delete_icons` only when the respective explicit field is absent. Current output contains the two separate names. Channel groups do not accept `manage_icons`, and it is not a supported key in `grants` or `flags`.
+`manage_icons` is a legacy input alias. It does not count towards the 60 actions. Its value can be `grant`, `deny` or `default`. It supplies `upload_icons` and `delete_icons` only when the respective explicit field is absent. Current output contains the two separate names. Channel groups do not accept `manage_icons`, and it is not a supported key in `grants` or `flags`.
 
 ### Complete Grant and flag scope
 
@@ -147,7 +151,7 @@ For example, `permissions.grants.kick` is the editing threshold for the `kick` a
 
 | Member | Server-group scope | Channel-group scope |
 | --- | --- | --- |
-| `permissions.grants.<name>` | Every one of the 58 server action names and 26 server power names. | Every one of the 11 channel action names and 12 channel power names. |
+| `permissions.grants.<name>` | Every one of the 60 server action names and 26 server power names. | Every one of the 11 channel action names and 12 channel power names. |
 | `permissions.flags.<name>.negate` | Every server action or power. An action must have an explicit `grant` or `deny` value; `default` cannot carry flags. | Every supported channel action or power. |
 | `permissions.flags.<name>.skip` | Only the 23 server fields in the table below. | No channel field supports Skip. |
 

@@ -1,3 +1,5 @@
+// this file declares the text limits and composer input handlers
+
 #ifndef LEMON_DESKTOP_UI_INPUT_H
 #define LEMON_DESKTOP_UI_INPUT_H
 

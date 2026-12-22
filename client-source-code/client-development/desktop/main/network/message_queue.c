@@ -1,13 +1,17 @@
+// this file queues WebSocket messages and discards expired media
+
 #include "platform/memory.h"
 #include <stdlib.h>
 #include "network/message_queue.h"
 #include "clib.h"
 
 /**
- * @brief checks queue capacity while the caller holds the lock
+ * @brief checks the available message slots and byte capacity
  *
  * @param const desktop_message_queue_t* queue -> initialized queue
  * @param uint64 size -> incoming message size
+ *
+ * @attention the caller must hold the queue lock
  *
  * @return boole -> TRUE if both slot and byte limits allow the message
  */
@@ -17,14 +21,16 @@ boole desktop_message_queue__has_space(const desktop_message_queue_t *queue, uin
 }
 
 /**
- * @brief copies a message into bounded storage. The caller holds the queue lock
+ * @brief copies a message into bounded storage
  *
  * @param desktop_message_queue_t* queue -> initialized queue
  * @param const char* data -> complete message bytes
  * @param uint64 size -> byte count
  * @param boole binary -> WebSocket message kind
  *
- * @return boole -> 1 when queued. 0 when full or allocation fails
+ * @attention the caller must hold the queue lock
+ *
+ * @return boole -> TRUE when queued, otherwise FALSE when full or allocation fails
  */
 boole desktop_message_queue__push(desktop_message_queue_t *queue, const char *data, uint64 size, boole binary)
 {
@@ -33,7 +39,7 @@ boole desktop_message_queue__push(desktop_message_queue_t *queue, const char *da
     // check data and space
     if (!data || !desktop_message_queue__has_space(queue, size))
     {
-        return 0;
+        return FALSE;
     }
 
     // allocate the message bytes
@@ -41,7 +47,7 @@ boole desktop_message_queue__push(desktop_message_queue_t *queue, const char *da
     message->data = calloc(1, size + 1);
     if (!message->data)
     {
-        return 0;
+        return FALSE;
     }
 
     // copy the message
@@ -53,17 +59,19 @@ boole desktop_message_queue__push(desktop_message_queue_t *queue, const char *da
     // update the queue counters
     queue->bytes += size;
     queue->count++;
-    return 1;
+    return TRUE;
 }
 
 /**
- * @brief queues a copied live message with a monotonic expiry. The caller holds the queue lock
+ * @brief queues a copied live message with a monotonic expiry
  *
  * @param desktop_message_queue_t* queue -> initialized queue
  * @param const char* data -> complete message bytes
  * @param uint64 size -> byte count
  * @param boole binary -> WebSocket message kind
  * @param uint64 expires -> expiry in milliseconds, zero for reliable delivery
+ *
+ * @attention the caller must hold the queue lock
  *
  * @return boole -> TRUE when the queue owns a copy
  */
@@ -85,6 +93,8 @@ boole desktop_message_queue__push_until(desktop_message_queue_t *queue, const ch
  *
  * @param desktop_message_queue_t* queue -> initialized queue, locked by the caller
  * @param uint64 now -> current monotonic time, or zero to discard every live message
+ *
+ * @attention the caller must hold the queue lock
  *
  * @return void
  */
@@ -113,12 +123,14 @@ void desktop_message_queue__expire(desktop_message_queue_t *queue, uint64 now)
 }
 
 /**
- * @brief transfers ownership of the next message. The caller holds the queue lock
+ * @brief transfers ownership of the next message
  *
  * @param desktop_message_queue_t* queue -> initialized queue
  * @param desktop_message_t* message -> cleared output, owned by caller on success
  *
- * @return boole -> 1 when a message was available
+ * @attention the caller must hold the queue lock
+ *
+ * @return boole -> TRUE when a message was available
  */
 boole desktop_message_queue__pop(desktop_message_queue_t *queue, desktop_message_t *message)
 {
@@ -128,7 +140,7 @@ boole desktop_message_queue__pop(desktop_message_queue_t *queue, desktop_message
     // queue is empty
     if (!queue->count)
     {
-        return 0;
+        return FALSE;
     }
 
     // take the first message
@@ -139,7 +151,7 @@ boole desktop_message_queue__pop(desktop_message_queue_t *queue, desktop_message
     queue->head = (queue->head + 1) % DESKTOP_QUEUE_SLOTS;
     queue->count--;
     queue->bytes -= message->size;
-    return 1;
+    return TRUE;
 }
 
 /**
@@ -154,7 +166,6 @@ void desktop_message__release(desktop_message_t *message)
     // erase and free bytes
     if (message->data)
     {
-        clib__null_memory(message->data, message->size);
         desktop_memory__erase(message->data, message->size + 1);
         free(message->data);
     }
@@ -164,9 +175,11 @@ void desktop_message__release(desktop_message_t *message)
 }
 
 /**
- * @brief releases every queued message. The caller holds the queue lock
+ * @brief releases every queued message
  *
  * @param desktop_message_queue_t* queue -> initialized queue
+ *
+ * @attention the caller must hold the queue lock
  *
  * @return void
  */

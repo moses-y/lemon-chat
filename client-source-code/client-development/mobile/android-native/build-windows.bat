@@ -412,7 +412,7 @@ try
         throw 'This toolchain requires 64-bit Intel/AMD Windows. This is the build computer, not the target phone.'
     }
     $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $project '..\..\..\..'))
-    foreach ($file in @('client-source-code\client-development\desktop\main\crypto\crypto_session.c', 'server-source-code\main-server\third-party\libopus-1.6.1\CMakeLists.txt', 'server-source-code\main-server\third-party\libdatachannel-0.24.2\CMakeLists.txt', 'client-source-code\client-development\browser\main\scripts\app\audio\sounds.js'))
+    foreach ($file in @('client-source-code\client-development\desktop\main\crypto\crypto_session.c', 'server-source-code\main-server\third-party\libopus-1.6.1\CMakeLists.txt', 'server-source-code\main-server\third-party\libdatachannel-0.25.0\CMakeLists.txt', 'client-source-code\client-development\browser\main\scripts\app\audio\sounds.js'))
     {
         if (!(Test-Path -LiteralPath (Join-Path $repositoryRoot $file)))
         {
@@ -502,49 +502,33 @@ try
         $env:GRADLE_USER_HOME = Join-Path $toolHome 'gradle'
     }
     $env:CMAKE_BUILD_PARALLEL_LEVEL = '2'
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try
-    {
-        $projectHash = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($project.ToLowerInvariant())))).Replace('-', '').Substring(0, 12)
-    }
-    finally
-    {
-        $sha.Dispose()
-    }
-    $buildRoot = Join-Path $toolHome "build\$projectHash\$abi"
+    $output = [IO.Path]::GetFullPath((Join-Path $project '..\..\..\..\buildresult\android\client'))
     $abis = $abi
     if ($abi -eq 'all')
     {
         $abis = 'arm64-v8a,armeabi-v7a,x86_64'
     }
     $task = ':app:assembleDebug'
-    $apkName = 'app-debug.apk'
     if ($variant -eq 'release')
     {
         $task = ':app:assembleRelease'
-        $apkName = 'app-release-unsigned.apk'
         Write-Host 'Release output is unsigned. Sign it before installation or distribution.'
     }
     Write-Host "`nBuilding $variant APK for $abi"
-    Write-Host "Build cache: $buildRoot"
     Push-Location -LiteralPath $project
     try
     {
-        Invoke-Tool (Join-Path $project 'gradlew.bat') @($task, "-PnativeAbis=$abis", "-PnativeBuildRoot=$($buildRoot.Replace('\', '/'))", '-Pandroid.builder.sdkDownload=false', '--no-daemon', '--max-workers=2', '--console=plain')
+        Invoke-Tool (Join-Path $project 'gradlew.bat') @($task, "-PnativeAbis=$abis", '-Pandroid.builder.sdkDownload=false', '--no-daemon', '--max-workers=2', '--console=plain')
     }
     finally
     {
         Pop-Location
     }
-    $apk = Join-Path $buildRoot "app\outputs\apk\$variant\$apkName"
-    if (!(Test-Path -LiteralPath $apk -PathType Leaf))
-    {
-        throw "Gradle completed but the expected APK is missing: $apk"
-    }
-    $output = Join-Path $project "build-output\$abi\$variant"
-    $null = New-Item -ItemType Directory -Path $output -Force
     $destination = Join-Path $output "lemon-native-$abi-$variant.apk"
-    Copy-Item -LiteralPath $apk -Destination $destination -Force
+    if (!(Test-Path -LiteralPath $destination -PathType Leaf))
+    {
+        throw "Gradle did not publish $destination"
+    }
     Write-Host "`nAPK ready: $destination" -ForegroundColor Green
     Write-Host ('Size: {0:N1} MiB' -f ((Get-Item -LiteralPath $destination).Length / 1MB))
     if ($variant -eq 'debug')

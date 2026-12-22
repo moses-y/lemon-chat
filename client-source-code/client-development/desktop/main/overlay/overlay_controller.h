@@ -1,3 +1,5 @@
+// this file declares the controls for publishing overlay previews and settings
+
 #ifndef LEMON_DESKTOP_OVERLAY_CONTROLLER_H
 #define LEMON_DESKTOP_OVERLAY_CONTROLLER_H
 

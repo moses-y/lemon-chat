@@ -1,3 +1,5 @@
+// this file encrypts and decrypts buffers with Twofish
+
 #include "cipher_twofish.h"
 #include "../clib/clib.h"
 #include "ciphers.h"
@@ -8,12 +10,12 @@
 /**
  * @brief encrypts or decrypts data in place with Twofish CTR
  *
- * @param const ubyte[32] key -> 256 bit key. Must not be NULL
- * @param const ubyte[16] iv -> initial counter. Must not be NULL
- * @param ubyte* data -> buffer to update. Must not be NULL
+ * @param const ubyte[32] key -> 256 bit key. Must not be NULL_POINTER
+ * @param const ubyte[16] iv -> initial counter. Must not be NULL_POINTER
+ * @param ubyte* data -> buffer to update. Must not be NULL_POINTER
  * @param uint64 size -> number of bytes in data
  *
- * @return boole -> 1 on success. 0 on failure
+ * @return boole -> TRUE on success, otherwise FALSE
  */
 boole cipher_twofish__crypt(const ubyte key[32], const ubyte iv[16], ubyte *data, uint64 size)
 {

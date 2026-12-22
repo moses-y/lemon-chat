@@ -1,3 +1,5 @@
+// this file declares ban, group, icon and admin access checks
+
 #ifndef ADMINISTRATION_H
 #define ADMINISTRATION_H
 
@@ -16,6 +18,6 @@ boole server_admin__is_server_banner_valid(cstring banner);
 boole server_admin__set_icon_base64(icon_t *icon, cstring base64);
 void server_admin__free_icon_base64(icon_t *icon);
 
-boole server_admin__allow_admin_password_attempt(char *ip_address, uint64 now);
+boole server_admin__allow_admin_password_attempt(char *ip_address, uint64 now_ms);
 
 #endif

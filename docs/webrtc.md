@@ -14,7 +14,7 @@ Audio and video must also be enabled on the server and in the user's channel.
 
 ![Voice and video page in Server administration with the audio and video connections selector set to WebSocket only.](images/server-audio-video-settings.jpg)
 
-*In **Server administration → Voice and video**, choose **audio and video connections**. This example uses WebSocket only. Select **Save all settings** in the fixed footer to apply the choice.*
+*In **Server administration → Voice and video**, choose **audio and video connections**. This example uses WebSocket only. Select **Save settings** in the fixed footer to apply the choice.*
 
 When both methods are allowed, the browser tries the user's preferred method first. After about ten seconds without a connection, it also tries the other method. If the preferred connection becomes available later, the client returns to it. Video follows the current audio connection choice.
 
@@ -89,7 +89,7 @@ For WebSocket, `ws://` has no TLS layer and `wss://` adds TLS. Choosing WebSocke
 
 WSS protects the WebSocket on which it is used. If chat uses WSS and voice uses WebRTC, the chat connection's TLS is not another layer around the voice packets. Those packets have WebRTC's DTLS layer outside Lemon Chat's own encryption.
 
-The [encryption guide](encryption.md#audio-and-video-connections) explains which keys protect audio and video, what the server decrypts and how the receiving client reads the packets.
+The [encryption guide](encryption.md#3-audio-and-video-data) explains which keys protect audio and video, what the server decrypts and how the receiving client reads the packets.
 
 ## Relevant source files
 

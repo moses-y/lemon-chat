@@ -1,5 +1,6 @@
+// this file manages capture, playback and mixing on the audio worker
+
 #include "platform/memory.h"
-// device callbacks only move bounded PCM. A worker owns codecs, mixing and device lifetime
 #include <stdlib.h>
 #include "audio/audio.h"
 #include "audio/activity.h"
@@ -10,14 +11,12 @@
 #include "opus.h"
 #include "miniaudio.h"
 
-#define AUDIO_RING_FRAMES 7680
-#define AUDIO_PEERS 16
-#define AUDIO_PEER_FRAMES 5760
-#define AUDIO_MUSIC_FRAMES (DESKTOP_AUDIO_RATE * 9 / 2)
-#define AUDIO_MUSIC_START_FRAMES DESKTOP_AUDIO_RATE
-#define AUDIO_INCOMING 256
-#define AUDIO_OUTGOING 16
+// local defines
+#define LOCAL_DEFINE__AUDIO_RING_FRAMES 7680
+#define LOCAL_DEFINE__AUDIO_MUSIC_START_FRAMES DESKTOP_AUDIO_RATE
+#define LOCAL_DEFINE__AUDIO_OUTGOING 16
 
+// local structs
 typedef struct audio_peer_t
 {
     OpusDecoder *decoder;
@@ -53,44 +52,46 @@ struct desktop_audio_t
     desktop_audio_packet_t incoming[AUDIO_INCOMING];
     uint64 incoming_head;
     uint64 incoming_count;
-    desktop_audio_packet_t outgoing[AUDIO_OUTGOING];
+    desktop_audio_packet_t outgoing[LOCAL_DEFINE__AUDIO_OUTGOING];
     uint64 outgoing_head;
     uint64 outgoing_count;
-    float capture[AUDIO_RING_FRAMES];
+    float capture[LOCAL_DEFINE__AUDIO_RING_FRAMES];
     uint64 capture_head;
     uint64 capture_count;
-    float playback[AUDIO_RING_FRAMES * 2];
+    float playback[LOCAL_DEFINE__AUDIO_RING_FRAMES * 2];
     uint64 playback_head;
     uint64 playback_count;
 };
 
-// declarations
-static void _audio_internal__worker(void *context);
+// static function declarations
 static void _audio_internal__discard_capture(desktop_audio_t *audio);
 static void _audio_internal__callback(ma_device *device, void *output, const void *input, ma_uint32 frames);
 static boole _audio_internal__device(desktop_audio_t *audio, ma_device *device, boole capture, const char *key);
 static void _audio_internal__detail(desktop_audio_t *audio, const char *text);
-static void _audio_internal__append(audio_peer_t *peer, const float *pcm, uint64 frames);
 static void _audio_internal__clear_peer(audio_peer_t *peer);
 static void _audio_internal__clear_music(audio_peer_t *peers);
+static void _audio_internal__append(audio_peer_t *peer, const float *pcm, uint64 frames);
 static void _audio_internal__decode(desktop_audio_t *audio, audio_peer_t *peers, const desktop_audio_packet_t *packet, float *scratch);
 static void _audio_internal__mix(audio_peer_t *peers, float *mixed, int64 volume, float *clip_memory);
+static void _audio_internal__worker(void *context);
 
 /**
- * @brief creates a bounded audio engine. Devices remain closed until enabled
+ * @brief creates a bounded audio engine with its devices initially closed
  *
  * @param boole use_devices -> 1 for native devices, 0 for deterministic injected PCM checks
  *
- * @return desktop_audio_t* -> owned engine, or NULL on allocation/thread failure
+ * @return desktop_audio_t* -> owned engine, or NULL_POINTER on allocation/thread failure
  */
 desktop_audio_t *desktop_audio__create(boole use_devices)
 {
-    desktop_audio_t *audio = calloc(1, sizeof(*audio));
+    desktop_audio_t *audio = NULL_POINTER;
+
+    audio = calloc(1, sizeof(*audio));
 
     // check the allocation
     if (!audio)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // create mutex, devices, sounds
@@ -118,7 +119,7 @@ desktop_audio_t *desktop_audio__create(boole use_devices)
         desktop_devices__destroy(audio->device_list);
         desktop_memory__erase(audio, sizeof(*audio));
         free(audio);
-        return NULL;
+        return NULL_POINTER;
     }
     return audio;
 }
@@ -126,12 +127,14 @@ desktop_audio_t *desktop_audio__create(boole use_devices)
 /**
  * @brief joins the device/codec worker before releasing callback visible storage
  *
- * @param desktop_audio_t* audio -> owned engine, or NULL
+ * @param desktop_audio_t* audio -> owned engine, or NULL_POINTER
  *
  * @return void
  */
 void desktop_audio__destroy(desktop_audio_t *audio)
 {
+    DBG_DESKTOP_LOG("Releasing audio resources.");
+
     // nothing to free
     if (!audio)
     {
@@ -156,7 +159,7 @@ void desktop_audio__destroy(desktop_audio_t *audio)
 }
 
 /**
- * @brief applies validated local audio preferences. Disabling transmission immediately discards captured PCM
+ * @brief applies validated local audio preferences
  *
  * @param desktop_audio_t* audio -> owned engine
  * @param const desktop_audio_options_t* options -> copied preferences, volume 0..100 and gain 0..200
@@ -165,8 +168,10 @@ void desktop_audio__destroy(desktop_audio_t *audio)
  */
 void desktop_audio__configure(desktop_audio_t *audio, const desktop_audio_options_t *options)
 {
-    desktop_audio_options_t checked = *options;
+    desktop_audio_options_t checked = { 0 };
     boole devices_changed = FALSE;
+
+    checked = *options;
 
     // check device names
     if (!clib__memchr(checked.input_device, 0, sizeof(checked.input_device)) || !clib__memchr(checked.output_device, 0, sizeof(checked.output_device)))
@@ -248,7 +253,7 @@ void desktop_audio__configure(desktop_audio_t *audio, const desktop_audio_option
     // request device refresh
     if (devices_changed && (checked.input_device[0] || checked.output_device[0]))
     {
-        desktop_devices__view(audio->device_list, NULL, TRUE);
+        desktop_devices__view(audio->device_list, NULL_POINTER, TRUE);
     }
 }
 
@@ -264,26 +269,6 @@ void desktop_audio__configure(desktop_audio_t *audio, const desktop_audio_option
 boole desktop_audio__devices(desktop_audio_t *audio, desktop_devices_view_t *view, boole refresh)
 {
     return desktop_devices__view(audio->device_list, view, refresh);
-}
-
-/**
- * @brief discards unsent microphone data while the audio mutex is held
- *
- * @param desktop_audio_t* audio -> locked audio engine
- *
- * @return void
- */
-static void _audio_internal__discard_capture(desktop_audio_t *audio)
-{
-    // clear capture buffer
-    clib__null_memory(audio->capture, sizeof(audio->capture));
-    audio->capture_head = 0;
-    audio->capture_count = 0;
-
-    // clear outgoing packets
-    clib__null_memory(audio->outgoing, sizeof(audio->outgoing));
-    audio->outgoing_head = 0;
-    audio->outgoing_count = 0;
 }
 
 /**
@@ -339,21 +324,21 @@ void desktop_audio__reset(desktop_audio_t *audio)
 }
 
 /**
- * @brief queues one already authenticated Opus packet. Network input cannot grow this queue
+ * @brief queues one already authenticated Opus packet
  *
  * @param desktop_audio_t* audio -> owned engine
  * @param const desktop_audio_packet_t* packet -> copied encoded frame
  *
- * @return boole -> 1 when queued
+ * @return boole -> TRUE when queued
  */
 boole desktop_audio__receive(desktop_audio_t *audio, const desktop_audio_packet_t *packet)
 {
-    boole accepted = 0;
+    boole accepted = FALSE;
 
     // check the packet
     if (!packet || !packet->size || packet->size > DESKTOP_AUDIO_PACKET)
     {
-        return 0;
+        return FALSE;
     }
 
     // queue the packet
@@ -362,7 +347,7 @@ boole desktop_audio__receive(desktop_audio_t *audio, const desktop_audio_packet_
     {
         audio->incoming[(audio->incoming_head + audio->incoming_count) % AUDIO_INCOMING] = *packet;
         audio->incoming_count++;
-        accepted = 1;
+        accepted = TRUE;
     }
     else
     {
@@ -423,12 +408,14 @@ void desktop_audio__discard_music(desktop_audio_t *audio)
  * @param desktop_audio_t* audio -> owned engine
  * @param desktop_audio_packet_t* packet -> cleared output
  *
- * @return boole -> 1 when available
+ * @return boole -> TRUE when available
  */
 boole desktop_audio__next_packet(desktop_audio_t *audio, desktop_audio_packet_t *packet)
 {
-    boole available = 0;
-    uint64 now = desktop_system__milliseconds();
+    boole available = FALSE;
+    uint64 now = 0;
+
+    now = desktop_system__milliseconds();
 
     // clear output packet
     clib__null_memory(packet, sizeof(*packet));
@@ -440,7 +427,7 @@ boole desktop_audio__next_packet(desktop_audio_t *audio, desktop_audio_packet_t 
         // remove first packet
         *packet = audio->outgoing[audio->outgoing_head];
         clib__null_memory(&audio->outgoing[audio->outgoing_head], sizeof(*packet));
-        audio->outgoing_head = (audio->outgoing_head + 1) % AUDIO_OUTGOING;
+        audio->outgoing_head = (audio->outgoing_head + 1) % LOCAL_DEFINE__AUDIO_OUTGOING;
         audio->outgoing_count--;
 
         // stop at recent packet
@@ -471,7 +458,7 @@ void desktop_audio__capture(desktop_audio_t *audio, const float *mono, uint64 fr
     uint64 index = 0;
 
     // check arguments, try lock
-    if (!mono || !frames || frames > AUDIO_RING_FRAMES || !desktop_mutex__try_lock(audio->mutex))
+    if (!mono || !frames || frames > LOCAL_DEFINE__AUDIO_RING_FRAMES || !desktop_mutex__try_lock(audio->mutex))
     {
         return;
     }
@@ -480,7 +467,7 @@ void desktop_audio__capture(desktop_audio_t *audio, const float *mono, uint64 fr
     if ((audio->options.transmit || audio->options.voice_activation) && desktop_system__milliseconds() < audio->transmit_until)
     {
         // empty a full buffer
-        if (frames > AUDIO_RING_FRAMES - audio->capture_count)
+        if (frames > LOCAL_DEFINE__AUDIO_RING_FRAMES - audio->capture_count)
         {
             audio->status.dropped_capture_frames += (int64)audio->capture_count;
             audio->capture_head = 0;
@@ -490,7 +477,7 @@ void desktop_audio__capture(desktop_audio_t *audio, const float *mono, uint64 fr
         // copy the samples
         for (index = 0; index < frames; index++)
         {
-            audio->capture[(audio->capture_head + audio->capture_count + index) % AUDIO_RING_FRAMES] = mono[index];
+            audio->capture[(audio->capture_head + audio->capture_count + index) % LOCAL_DEFINE__AUDIO_RING_FRAMES] = mono[index];
         }
         audio->capture_count += frames;
     }
@@ -498,7 +485,7 @@ void desktop_audio__capture(desktop_audio_t *audio, const float *mono, uint64 fr
 }
 
 /**
- * @brief supplies stereo PCM without waiting. Contention and underruns produce silence
+ * @brief supplies stereo PCM without waiting
  *
  * @param desktop_audio_t* audio -> engine retained while the device runs
  * @param float* stereo -> output with frames times two floats
@@ -513,7 +500,7 @@ void desktop_audio__playback(desktop_audio_t *audio, float *stereo, uint64 frame
     uint64 position = 0;
 
     // check arguments
-    if (!stereo || frames > AUDIO_RING_FRAMES)
+    if (!stereo || frames > LOCAL_DEFINE__AUDIO_RING_FRAMES)
     {
         return;
     }
@@ -531,13 +518,13 @@ void desktop_audio__playback(desktop_audio_t *audio, float *stereo, uint64 frame
     available = frames < audio->playback_count ? frames : audio->playback_count;
     for (index = 0; index < available; index++)
     {
-        position = (audio->playback_head + index) % AUDIO_RING_FRAMES;
+        position = (audio->playback_head + index) % LOCAL_DEFINE__AUDIO_RING_FRAMES;
         stereo[index * 2] = audio->playback[position * 2];
         stereo[index * 2 + 1] = audio->playback[position * 2 + 1];
         audio->playback[position * 2] = 0;
         audio->playback[position * 2 + 1] = 0;
     }
-    audio->playback_head = (audio->playback_head + available) % AUDIO_RING_FRAMES;
+    audio->playback_head = (audio->playback_head + available) % LOCAL_DEFINE__AUDIO_RING_FRAMES;
     audio->playback_count -= available;
 
     // add notification sounds
@@ -546,20 +533,146 @@ void desktop_audio__playback(desktop_audio_t *audio, float *stereo, uint64 frame
 }
 
 /**
+ * @brief plays a notification sound when notifications are enabled
+ *
+ * @param desktop_audio_t* audio -> audio owner, or null to do nothing
+ * @param desktop_sound_t id -> notification sound to play
+ *
+ * @return void
+ */
+void desktop_audio__sound(desktop_audio_t *audio, desktop_sound_t id)
+{
+    // check arguments
+    if (!audio)
+    {
+        return;
+    }
+
+    // play if notifications on
+    desktop_mutex__lock(audio->mutex);
+    if (audio->notifications)
+    {
+        desktop_sounds__play(audio->sounds, id);
+    }
+    desktop_mutex__unlock(audio->mutex);
+}
+
+/**
+ * @brief stops every playback of one notification sound
+ *
+ * @param desktop_audio_t* audio -> audio owner, or null to do nothing
+ * @param desktop_sound_t id -> notification sound to stop
+ *
+ * @return void
+ */
+void desktop_audio__stop_sound(desktop_audio_t *audio, desktop_sound_t id)
+{
+    // check arguments
+    if (!audio)
+    {
+        return;
+    }
+
+    // stop the sound
+    desktop_mutex__lock(audio->mutex);
+    desktop_sounds__stop(audio->sounds, id);
+    desktop_mutex__unlock(audio->mutex);
+}
+
+/**
+ * @brief applies notification volume and output settings
+ *
+ * @param desktop_audio_t* audio -> audio owner
+ * @param boole enabled -> whether notification playback is enabled
+ * @param int64 volume -> volume percentage, clamped to 0 through 100
+ * @param const char* output -> output device name
+ *
+ * @return void
+ */
+void desktop_audio__notifications(desktop_audio_t *audio, boole enabled, int64 volume, const char *output)
+{
+    // store notification settings
+    desktop_mutex__lock(audio->mutex);
+    audio->notifications = enabled;
+    audio->notification_volume = volume < 0 ? 0 : (volume > 100 ? 100 : volume);
+
+    // clear sounds when off
+    if (!enabled)
+    {
+        desktop_sounds__clear(audio->sounds);
+    }
+
+    // change output device
+    if (clib__strcmp(audio->options.output_device, output) != 0)
+    {
+        audio->reset++;
+        audio->playback_count = 0;
+        audio->playback_head = 0;
+        clib__string_copy(audio->options.output_device, sizeof(audio->options.output_device), output);
+    }
+    desktop_mutex__unlock(audio->mutex);
+}
+
+/**
+ * @brief disables voice capture and transmission and clears audio queues
+ *
+ * @param desktop_audio_t* audio -> audio owner
+ *
+ * @return void
+ */
+void desktop_audio__stop_voice(desktop_audio_t *audio)
+{
+    // disable voice options
+    desktop_mutex__lock(audio->mutex);
+    audio->options.enabled = FALSE;
+    audio->options.microphone = FALSE;
+    audio->options.transmit = FALSE;
+    audio->options.voice_activation = FALSE;
+    desktop_mutex__unlock(audio->mutex);
+
+    // clear the queues
+    desktop_audio__reset(audio);
+}
+
+/**
+ * @brief discards unsent microphone data while the audio mutex is held
+ *
+ * @param desktop_audio_t* audio -> locked audio engine
+ *
+ * @attention the caller must hold the audio mutex
+ *
+ * @return void
+ */
+static void _audio_internal__discard_capture(desktop_audio_t *audio)
+{
+    // clear capture buffer
+    clib__null_memory(audio->capture, sizeof(audio->capture));
+    audio->capture_head = 0;
+    audio->capture_count = 0;
+
+    // clear outgoing packets
+    clib__null_memory(audio->outgoing, sizeof(audio->outgoing));
+    audio->outgoing_head = 0;
+    audio->outgoing_count = 0;
+}
+
+/**
  * @brief adapts miniaudio callbacks to the bounded PCM queues in chunks
  *
  * @param ma_device* device -> engine owned capture or playback device
- * @param void* output -> stereo float output, or NULL
- * @param const void* input -> mono float input, or NULL
+ * @param void* output -> stereo float output, or NULL_POINTER
+ * @param const void* input -> mono float input, or NULL_POINTER
  * @param ma_uint32 frames -> requested frame count
  *
  * @return void
  */
 static void _audio_internal__callback(ma_device *device, void *output, const void *input, ma_uint32 frames)
 {
-    desktop_audio_t *audio = device->pUserData;
+    desktop_audio_t *audio = NULL_POINTER;
     uint64 offset = 0;
     uint64 count = 0;
+
+    audio = device->pUserData;
 
     // pass frames in parts
     while (offset < frames)
@@ -594,18 +707,20 @@ static void _audio_internal__callback(ma_device *device, void *output, const voi
  * @param boole capture -> TRUE for microphone, FALSE for speakers
  * @param const char* key -> saved device key. Empty follows the system default
  *
- * @return boole -> 1 after successful initialization and start
+ * @return boole -> TRUE after successful initialization and start
  */
 static boole _audio_internal__device(desktop_audio_t *audio, ma_device *device, boole capture, const char *key)
 {
-    ma_device_config configuration = ma_device_config_init(capture ? ma_device_type_capture : ma_device_type_playback);
+    ma_device_config configuration = { 0 };
     desktop_device_selection_t selection = { 0 };
     ma_result result = MA_ERROR;
+
+    configuration = ma_device_config_init(capture ? ma_device_type_capture : ma_device_type_playback);
 
     // find saved device
     if (key[0] && !desktop_devices__resolve(audio->device_list, key, capture, &selection))
     {
-        desktop_devices__view(audio->device_list, NULL, TRUE);
+        desktop_devices__view(audio->device_list, NULL_POINTER, TRUE);
         return FALSE;
     }
 
@@ -622,26 +737,26 @@ static boole _audio_internal__device(desktop_audio_t *audio, ma_device *device, 
     // open the device
     if (key[0])
     {
-        configuration.capture.pDeviceID = capture ? &selection.id : NULL;
-        configuration.playback.pDeviceID = capture ? NULL : &selection.id;
-        result = ma_device_init_ex(&selection.backend, 1, NULL, &configuration, device);
+        configuration.capture.pDeviceID = capture ? &selection.id : NULL_POINTER;
+        configuration.playback.pDeviceID = capture ? NULL_POINTER : &selection.id;
+        result = ma_device_init_ex(&selection.backend, 1, NULL_POINTER, &configuration, device);
     }
     else
     {
-        result = ma_device_init(NULL, &configuration, device);
+        result = ma_device_init(NULL_POINTER, &configuration, device);
     }
     if (result != MA_SUCCESS)
     {
-        return 0;
+        return FALSE;
     }
 
     // start the device
     if (ma_device_start(device) != MA_SUCCESS)
     {
         ma_device_uninit(device);
-        return 0;
+        return FALSE;
     }
-    return 1;
+    return TRUE;
 }
 
 /**
@@ -669,7 +784,9 @@ static void _audio_internal__detail(desktop_audio_t *audio, const char *text)
  */
 static void _audio_internal__clear_peer(audio_peer_t *peer)
 {
-    OpusDecoder *decoder = peer->decoder;
+    OpusDecoder *decoder = NULL_POINTER;
+
+    decoder = peer->decoder;
 
     // free music buffer
     if (peer->music_pcm)
@@ -724,8 +841,11 @@ static void _audio_internal__append(audio_peer_t *peer, const float *pcm, uint64
     uint64 index = 0;
     uint64 position = 0;
     uint64 discard = 0;
-    uint64 capacity = peer->music ? AUDIO_MUSIC_FRAMES : AUDIO_PEER_FRAMES;
-    float *output = peer->music ? peer->music_pcm : peer->pcm;
+    uint64 capacity = 0;
+    float *output = NULL_POINTER;
+
+    capacity = peer->music ? AUDIO_MUSIC_FRAMES : AUDIO_PEER_FRAMES;
+    output = peer->music ? peer->music_pcm : peer->pcm;
 
     // check buffer and size
     if (!output || frames > capacity)
@@ -767,7 +887,9 @@ static void _audio_internal__decode(desktop_audio_t *audio, audio_peer_t *peers,
     audio_peer_t *peer = NULL_POINTER;
     int64 frames = 0;
     ushort delta = 0;
-    uint64 now = desktop_system__milliseconds();
+    uint64 now = 0;
+
+    now = desktop_system__milliseconds();
 
     // find the peer
     for (index = 0; index < AUDIO_PEERS; index++)
@@ -867,9 +989,12 @@ static void _audio_internal__mix(audio_peer_t *peers, float *mixed, int64 volume
     audio_peer_t *peer = NULL_POINTER;
     const float *pcm = NULL_POINTER;
     uint64 capacity = 0;
-    float gain = (float)volume / 100.0f;
+    float gain = 0;
     float concealed[DESKTOP_AUDIO_FRAME * 2] = { 0 };
-    uint64 now = desktop_system__milliseconds();
+    uint64 now = 0;
+
+    gain = (float)volume / 100.0f;
+    now = desktop_system__milliseconds();
 
     // clear the output
     clib__null_memory(mixed, DESKTOP_AUDIO_FRAME * 2 * sizeof(float));
@@ -898,7 +1023,7 @@ static void _audio_internal__mix(audio_peer_t *peers, float *mixed, int64 volume
             if (!peer->playing)
             {
                 // a short final fragment must also drain when no more packets arrive
-                if (!peer->count || (peer->count < AUDIO_MUSIC_START_FRAMES && now - peer->last_received < 1000))
+                if (!peer->count || (peer->count < LOCAL_DEFINE__AUDIO_MUSIC_START_FRAMES && now - peer->last_received < 1000))
                 {
                     continue;
                 }
@@ -909,7 +1034,7 @@ static void _audio_internal__mix(audio_peer_t *peers, float *mixed, int64 volume
         // fill missing frame
         if (!peer->music && !peer->count && peer->concealed < 2 && now - peer->last_received < 120)
         {
-            if (opus_decode_float(peer->decoder, NULL, 0, concealed, DESKTOP_AUDIO_FRAME, 0) == DESKTOP_AUDIO_FRAME)
+            if (opus_decode_float(peer->decoder, NULL_POINTER, 0, concealed, DESKTOP_AUDIO_FRAME, 0) == DESKTOP_AUDIO_FRAME)
             {
                 _audio_internal__append(peer, concealed, DESKTOP_AUDIO_FRAME);
             }
@@ -955,11 +1080,11 @@ static void _audio_internal__mix(audio_peer_t *peers, float *mixed, int64 volume
  */
 static void _audio_internal__worker(void *context)
 {
-    desktop_audio_t *audio = context;
+    desktop_audio_t *audio = NULL_POINTER;
     desktop_audio_options_t options = { 0 };
-    audio_peer_t *peers = calloc(AUDIO_PEERS, sizeof(*peers));
+    audio_peer_t *peers = NULL_POINTER;
     OpusEncoder *encoder = NULL_POINTER;
-    desktop_activity_t *activity = desktop_activity__create();
+    desktop_activity_t *activity = NULL_POINTER;
     ma_device playback = { 0 };
     ma_device capture = { 0 };
     desktop_audio_packet_t packet = { 0 };
@@ -979,13 +1104,13 @@ static void _audio_internal__worker(void *context)
     uint64 position = 0;
     uint64 buffered = 0;
     int error = 0;
-    boole stop = 0;
-    boole have_packet = 0;
-    boole playback_started = 0;
+    boole stop = FALSE;
+    boole have_packet = FALSE;
+    boole playback_started = FALSE;
     boole notifications = FALSE;
-    boole capture_started = 0;
-    boole transmitting = 0;
-    boole wanted = 0;
+    boole capture_started = FALSE;
+    boole transmitting = FALSE;
+    boole wanted = FALSE;
     boole voice_active = FALSE;
     uint64 captured_at = 0;
     int64 encoded = 0;
@@ -994,6 +1119,12 @@ static void _audio_internal__worker(void *context)
     float clip_memory[2] = { 0 };
     char input_device[DESKTOP_DEVICE_KEY] = { 0 };
     char output_device[DESKTOP_DEVICE_KEY] = { 0 };
+
+    audio = context;
+    peers = calloc(AUDIO_PEERS, sizeof(*peers));
+    activity = desktop_activity__create();
+
+    DBG_DESKTOP_LOG("Audio worker started.");
 
     // create the encoder
     encoder = opus_encoder_create(DESKTOP_AUDIO_RATE, 1, OPUS_APPLICATION_VOIP, &error);
@@ -1031,7 +1162,7 @@ static void _audio_internal__worker(void *context)
         // transmit time has ended
         if ((audio->options.transmit || audio->options.voice_activation) && desktop_system__milliseconds() >= audio->transmit_until)
         {
-            // protocol work stalled. do not continue transmitting under an old push to talk decision
+            // stop transmitting when the push to talk decision expires
             audio->options.transmit = FALSE;
             audio->options.voice_activation = FALSE;
             _audio_internal__discard_capture(audio);
@@ -1070,7 +1201,7 @@ static void _audio_internal__worker(void *context)
             }
             opus_encoder_ctl(encoder, OPUS_RESET_STATE);
             clib__null_memory(clip_memory, sizeof(clip_memory));
-            transmitting = 0;
+            transmitting = FALSE;
             voice_active = FALSE;
             desktop_activity__reset(activity);
             epoch = observed;
@@ -1100,7 +1231,7 @@ static void _audio_internal__worker(void *context)
             if (playback_started && ((!options.enabled && !notifications) || !ma_device_is_started(&playback) || clib__strcmp(output_device, options.output_device) != 0))
             {
                 ma_device_uninit(&playback);
-                playback_started = 0;
+                playback_started = FALSE;
                 playback_retry = 0;
             }
 
@@ -1108,7 +1239,7 @@ static void _audio_internal__worker(void *context)
             if (capture_started && (!options.microphone || !ma_device_is_started(&capture) || clib__strcmp(input_device, options.input_device) != 0))
             {
                 ma_device_uninit(&capture);
-                capture_started = 0;
+                capture_started = FALSE;
                 capture_retry = 0;
             }
 
@@ -1201,11 +1332,11 @@ static void _audio_internal__worker(void *context)
             {
                 for (frame = 0; frame < DESKTOP_AUDIO_FRAME; frame++)
                 {
-                    position = (audio->capture_head + frame) % AUDIO_RING_FRAMES;
+                    position = (audio->capture_head + frame) % LOCAL_DEFINE__AUDIO_RING_FRAMES;
                     mono[frame] = audio->capture[position];
                     audio->capture[position] = 0;
                 }
-                audio->capture_head = (audio->capture_head + DESKTOP_AUDIO_FRAME) % AUDIO_RING_FRAMES;
+                audio->capture_head = (audio->capture_head + DESKTOP_AUDIO_FRAME) % LOCAL_DEFINE__AUDIO_RING_FRAMES;
                 audio->capture_count -= DESKTOP_AUDIO_FRAME;
             }
             else
@@ -1253,16 +1384,16 @@ static void _audio_internal__worker(void *context)
                 desktop_mutex__lock(audio->mutex);
                 if ((audio->options.transmit || audio->options.voice_activation) && audio->reset == epoch && desktop_system__milliseconds() < audio->transmit_until)
                 {
-                    // retain 60 ms locally while silent. Sending still requires speech and server permission
-                    while (audio->outgoing_count >= (options.voice_activation && !voice_active ? 3 : AUDIO_OUTGOING))
+                    // retain 60 ms locally until speech detection and server permissions allow sending
+                    while (audio->outgoing_count >= (options.voice_activation && !voice_active ? 3 : LOCAL_DEFINE__AUDIO_OUTGOING))
                     {
                         clib__null_memory(&audio->outgoing[audio->outgoing_head], sizeof(packet));
-                        audio->outgoing_head = (audio->outgoing_head + 1) % AUDIO_OUTGOING;
+                        audio->outgoing_head = (audio->outgoing_head + 1) % LOCAL_DEFINE__AUDIO_OUTGOING;
                         audio->outgoing_count--;
                     }
 
                     // add packet, update status
-                    audio->outgoing[(audio->outgoing_head + audio->outgoing_count) % AUDIO_OUTGOING] = packet;
+                    audio->outgoing[(audio->outgoing_head + audio->outgoing_count) % LOCAL_DEFINE__AUDIO_OUTGOING] = packet;
                     audio->outgoing_count++;
                     audio->status.voice_active = voice_active;
                     audio->status.input_level = desktop_activity__level(activity);
@@ -1291,11 +1422,11 @@ static void _audio_internal__worker(void *context)
 
             // add to playback buffer
             desktop_mutex__lock(audio->mutex);
-            if (audio->options.enabled && audio->reset == epoch && audio->music_reset == music_epoch && audio->playback_count <= AUDIO_RING_FRAMES - DESKTOP_AUDIO_FRAME)
+            if (audio->options.enabled && audio->reset == epoch && audio->music_reset == music_epoch && audio->playback_count <= LOCAL_DEFINE__AUDIO_RING_FRAMES - DESKTOP_AUDIO_FRAME)
             {
                 for (frame = 0; frame < DESKTOP_AUDIO_FRAME; frame++)
                 {
-                    position = (audio->playback_head + audio->playback_count + frame) % AUDIO_RING_FRAMES;
+                    position = (audio->playback_head + audio->playback_count + frame) % LOCAL_DEFINE__AUDIO_RING_FRAMES;
                     audio->playback[position * 2] = mixed[frame * 2];
                     audio->playback[position * 2 + 1] = mixed[frame * 2 + 1];
                 }
@@ -1338,107 +1469,4 @@ label_finished:
     // clear sample buffers
     clib__null_memory(mono, sizeof(mono));
     clib__null_memory(decoded, sizeof(decoded));
-}
-
-/**
- * @brief plays a notification sound when notifications are enabled
- *
- * @param desktop_audio_t* audio -> audio owner, or null to do nothing
- * @param desktop_sound_t id -> notification sound to play
- *
- * @return void
- */
-void desktop_audio__sound(desktop_audio_t *audio, desktop_sound_t id)
-{
-    // check arguments
-    if (!audio)
-    {
-        return;
-    }
-
-    // play if notifications on
-    desktop_mutex__lock(audio->mutex);
-    if (audio->notifications)
-    {
-        desktop_sounds__play(audio->sounds, id);
-    }
-    desktop_mutex__unlock(audio->mutex);
-}
-
-/**
- * @brief stops every playback of one notification sound
- *
- * @param desktop_audio_t* audio -> audio owner, or null to do nothing
- * @param desktop_sound_t id -> notification sound to stop
- *
- * @return void
- */
-void desktop_audio__stop_sound(desktop_audio_t *audio, desktop_sound_t id)
-{
-    // check arguments
-    if (!audio)
-    {
-        return;
-    }
-
-    // stop the sound
-    desktop_mutex__lock(audio->mutex);
-    desktop_sounds__stop(audio->sounds, id);
-    desktop_mutex__unlock(audio->mutex);
-}
-
-/**
- * @brief applies notification volume and output settings
- *
- * @param desktop_audio_t* audio -> audio owner
- * @param boole enabled -> whether notification playback is enabled
- * @param int64 volume -> volume percentage, clamped to 0 through 100
- * @param const char* output -> output device name
- *
- * @return void
- */
-void desktop_audio__notifications(desktop_audio_t *audio, boole enabled, int64 volume, const char *output)
-{
-    // store notification settings
-    desktop_mutex__lock(audio->mutex);
-    audio->notifications = enabled;
-    audio->notification_volume = volume < 0 ? 0 : (volume > 100 ? 100 : volume);
-
-    // clear sounds when off
-    if (!enabled)
-    {
-        desktop_sounds__clear(audio->sounds);
-    }
-
-    // change output device
-    if (clib__strcmp(audio->options.output_device, output) != 0)
-    {
-        audio->reset++;
-        audio->playback_count = 0;
-        audio->playback_head = 0;
-        clib__string_copy(audio->options.output_device, sizeof(audio->options.output_device), output);
-    }
-    desktop_mutex__unlock(audio->mutex);
-}
-
-// closing voice leaves the selected speakers available for notifications
-/**
- * @brief disables voice capture and transmission and clears audio queues
- *
- * @param desktop_audio_t* audio -> audio owner
- *
- * @return void
- */
-void desktop_audio__stop_voice(desktop_audio_t *audio)
-{
-    // disable voice options
-    desktop_mutex__lock(audio->mutex);
-    audio->options.enabled = FALSE;
-    audio->options.microphone = FALSE;
-    audio->options.transmit = FALSE;
-    audio->options.voice_activation = FALSE;
-    desktop_mutex__unlock(audio->mutex);
-
-    // clear the queues
-    desktop_audio__reset(audio);
 }

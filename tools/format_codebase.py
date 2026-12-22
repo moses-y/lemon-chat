@@ -13,9 +13,9 @@
 #   rules files. While the rules in the last commit have no Java section, the Java files are left unchanged before a
 #   commit.
 #
-# Every .c, .h, .cpp, .hpp and .java file (and before a commit every .js, .cjs and .mjs file) of the chosen part is
-# formatted. Folders named third-party are skipped, and so are other folders of bundled libraries, build output
-# folders, folders whose name starts with a dot, links, empty files and the files that Git ignores.
+# Format C, C++, headers and Java. Before a commit, include JavaScript too.
+# Among bundled libraries, only the modified server copy of wsServer follows the project style.
+# Skip build output, hidden folders, links, empty files and files that Git ignores.
 #
 # js-beautify 2.0.3 is downloaded once into tools/js-beautify-2.0.3 when a JavaScript file is to be formatted, after
 # asking. The download is the Python package of PyPI (https://pypi.org/project/jsbeautifier/2.0.3/), checked against
@@ -69,6 +69,8 @@ JS_FOLDER = os.path.join(TOOLS, 'js-beautify-' + JS_VERSION)
 JS_RULES = os.path.join(TOOLS, 'before-commit.jsbeautifyrc')
 JS_RULES_IN_GIT = 'tools/before-commit.jsbeautifyrc'
 TARGETS = {'server': ['server-source-code'], 'client': ['client-source-code'], 'all': ['server-source-code', 'client-source-code']}
+SERVER_LIBRARIES = os.path.join(ROOT, 'server-source-code', 'main-server', 'third-party')
+THELDUS_DIRECTORY = os.path.join(SERVER_LIBRARIES, 'theldus-websocket')
 EXTENSIONS = ('.c', '.h', '.cpp', '.hpp', '.java')
 JS_EXTENSIONS = ('.js', '.cjs', '.mjs')
 # folders without own source code, which are bundled libraries, build output and downloaded tools. nodejs-mobile-include
@@ -279,14 +281,19 @@ def ignored_by_git(paths):
 
 
 def source_files(parts, extensions=EXTENSIONS):
-    """the source files with the given extensions in the repository folders, without third-party code, build output and links"""
+    """collect project sources and the modified server copy of wsServer"""
     files = []
     for part in parts:
         for folder, names, file_names in os.walk(os.path.join(ROOT, part)):
 
-            # skipped folders
-            names[:] = sorted(name for name in names if name not in SKIPPED_FOLDERS and not name.startswith(SKIPPED_PREFIXES)
-                              and not is_link(os.path.join(folder, name)))
+            # only the server fork uses the project style
+            if folder == SERVER_LIBRARIES:
+                names[:] = [name for name in names if os.path.join(folder, name) == THELDUS_DIRECTORY and not is_link(THELDUS_DIRECTORY)]
+                continue
+
+            names[:] = sorted(name for name in names
+                              if (name not in SKIPPED_FOLDERS or os.path.join(folder, name) == SERVER_LIBRARIES)
+                              and not name.startswith(SKIPPED_PREFIXES) and not is_link(os.path.join(folder, name)))
 
             # source files
             for name in sorted(file_names):
@@ -501,6 +508,9 @@ def before_commit(policy, is_check):
 
             # file formatting
             if clang_files:
+                theldus_count = sum(path.startswith(THELDUS_DIRECTORY + os.sep) for path in clang_files)
+                if theldus_count:
+                    print('Theldus WebSocket files included in clang-format: ' + str(theldus_count))
                 program = find_program(policy, True)
                 code = format_files('clang-format ' + str(program_version(program)), clang_files,
                                     lambda path: format_file(program, style_file, path, is_check), is_check, os.cpu_count() or 4)
@@ -559,8 +569,8 @@ def main():
     # part to format
     target = arguments.target
     if target is None:
-        print('Which part should be formatted with the own rules of tools/.clang-format? Folders named third-party are skipped.')
-        print('1. server-source-code')
+        print('Which sources should use the rules in tools/.clang-format?')
+        print('1. server-source-code (includes the modified Theldus WebSocket library)')
         print('2. client-source-code (all client projects)')
         print('3. both')
         while target is None:

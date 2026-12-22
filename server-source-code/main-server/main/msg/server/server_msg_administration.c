@@ -1,7 +1,7 @@
 // this file sends admin replies, client details, server logs, icons and groups
+
 #include "../../core/permissions.h"
 #include "../../core/channel_groups.h"
-
 #include "server_msg.h"
 #include "../../base.h"
 #include "../../core/identity_store.h"
@@ -10,6 +10,20 @@
 #include "../../../third-party/rxi-log/log.h"
 #include "../../../third-party/zhicheng/base64.h"
 #include "../../core/server_logs.h"
+#include "../../memory_manager.h"
+
+// local structs
+typedef struct identity_list_entry_t
+{
+    char hash[MAX_PUBLIC_KEY_LENGTH];
+    char username[USERNAME_MAX_LENGTH];
+    uint16 groups[MAX_GROUPS_FOR_SINGLE_CLIENT];
+    uint64 count;
+    boole online;
+} identity_list_entry_t;
+
+// static function declarations
+static char *_server_msg_administration_internal__format_identities(identity_list_entry_t *entries, uint64 count);
 
 /**
  * @brief replies with the client details that the receiver has permission to view
@@ -26,10 +40,12 @@ void server_msg__administration__send_client_info_to_single_client(client_t *rec
 {
     cJSON *root = NULL_POINTER;
     cJSON *message = NULL_POINTER;
-    cJSON *request_id = cJSON_GetObjectItemCaseSensitive(request, "request_id");
+    cJSON *request_id = NULL_POINTER;
     uint64 now_ms = 0;
     uint64 connected_seconds = 0;
     uint64 last_action_seconds_ago = 0;
+
+    request_id = cJSON_GetObjectItemCaseSensitive(request, "request_id");
 
     // count elapsed seconds
     now_ms = util__get_timestamp_ms();
@@ -66,7 +82,7 @@ void server_msg__administration__send_client_info_to_single_client(client_t *rec
         {
             cJSON_AddStringToObject(message, "ip_address", &subject->ip_address[0]);
         }
-        cJSON_AddStringToObject(message, "country_iso_code", &subject->country_iso_code[0]);
+        cJSON_AddStringToObject(message, "country_iso_code", server_msg__profile__country_code_to_send(subject));
         cJSON_AddStringToObject(message, "identity", &subject->public_key[0]);
     }
 
@@ -76,12 +92,11 @@ void server_msg__administration__send_client_info_to_single_client(client_t *rec
 }
 
 /**
- * @brief this function sends icon list to single client. Called when client sents
- *        challenge_response message to server during authentication process
+ * @brief sends the server icon list to one client
  *
  * @param client_t* receiver -> the client that receives it
  *
- * @attention it doesnt need readlock, already called within writelock in msg/client/
+ * @attention the caller already holds the clients write lock
  *
  * @return void
  */
@@ -137,7 +152,7 @@ void server_msg__administration__send_icon_list_to_single_client(client_t *recei
  *
  * @param client_t* receiver -> the client that receives it
  *
- * @attention it doesnt need readlock, already called within writelock in msg/client/
+ * @attention the caller holds the clients write lock
  *
  * @return void
  */
@@ -202,128 +217,124 @@ void server_msg__administration__send_group_list_to_single_client(client_t *rece
 }
 
 /**
- * @brief sends stored identity hashes, groups and online status
- *        the caller must check admin access and hold the clients lock
+ * @brief copies group membership and formats the reply outside the locks
  *
- * @param client_t* receiver -> the client that receives it
+ * @param uint64 receiver_id -> client requesting the list
  *
- * @note the caller must hold the clients read lock (g_clients_array is read for online status). the identity store is guarded by g_client_stored_data_mutex, taken here
+ * @attention call after releasing the clients lock
  *
  * @return void
  */
-void server_msg__administration__send_identity_list_to_single_client(client_t *receiver)
+void server_msg__administration__send_identity_list_to_single_client(uint64 receiver_id)
 {
-    cJSON *root = NULL_POINTER;
-    cJSON *message = NULL_POINTER;
-    cJSON *json_identities_array = NULL_POINTER;
-    cJSON *single_identity_object = NULL_POINTER;
-    cJSON *identity_group_ids_array = NULL_POINTER;
-    client_t *connected_client = NULL_POINTER;
-    boole is_online = FALSE;
-    boole has_assigned_group = FALSE;
-    uint64 group_id = 0;
-    char client_hash[BASE64_ENCODE_OUT_SIZE(32)] = { 0 };
+    identity_list_entry_t *entries = NULL_POINTER;
+    identity_list_entry_t *entry = NULL_POINTER;
+    client_stored_data_t *stored = NULL_POINTER;
+    client_t *receiver = NULL_POINTER;
+    client_t *client = NULL_POINTER;
+    char hash[BASE64_ENCODE_OUT_SIZE(32)] = { 0 };
+    char *text = NULL_POINTER;
+    uint64 count = 0;
+    uint64 group = 0;
     uint64 i = 0;
-    uint64 t = 0;
-    uint64 c = 0;
+    uint64 j = 0;
 
-    // check the view permission
-    if (permissions__is_allowed(receiver, PERMISSION_VIEW_GROUP_MEMBERS) == FALSE)
+    // check the requesting session
+    clib__read_lock(&g_clients_global_rwlock_guard);
+    if (!base__is_current_client_request(receiver_id))
+    {
+        clib__unlock(&g_clients_global_rwlock_guard);
+        return;
+    }
+    receiver = &g_clients_array[receiver_id];
+    if (!permissions__is_allowed(receiver, PERMISSION_VIEW_GROUP_MEMBERS))
+    {
+        server_msg__administration__send_permission_denied_to_single_client(receiver, permissions__name(PERMISSION_VIEW_GROUP_MEMBERS));
+        clib__unlock(&g_clients_global_rwlock_guard);
+        return;
+    }
+
+    // copy visible memberships
+    entries = (identity_list_entry_t *)memorymanager__allocate(MAX_CLIENT_STORED_DATA * sizeof(*entries), MEMALLOC_CLIENT_STORED_DATA_ARRAY);
+    if (entries == NULL_POINTER)
+    {
+        clib__unlock(&g_clients_global_rwlock_guard);
+        return;
+    }
+    clib__read_lock(&g_groups_global_rwlock_guard);
+    pthread_mutex_lock(&g_client_stored_data_mutex);
+    for (i = 0; i < MAX_CLIENT_STORED_DATA; i++)
+    {
+        stored = &g_client_stored_data[i];
+        if (stored->public_key[0] == 0 || (stored->group_id_count == 0 && stored->raw_public_key[0] == 0 && stored->base64_avatar[0] == 0))
+        {
+            continue;
+        }
+        entry = &entries[count++];
+        entry->count = 0;
+        entry->online = FALSE;
+        clib__string_copy(entry->hash, sizeof(entry->hash), stored->public_key);
+        clib__string_copy(entry->username, sizeof(entry->username), stored->username);
+        if (!g_server_settings.is_permission_system_enabled)
+        {
+            continue;
+        }
+        for (j = 0; j < stored->group_id_count && j < MAX_GROUPS_FOR_SINGLE_CLIENT; j++)
+        {
+            group = stored->group_ids[j];
+            if (group < MAX_GROUPS && group != g_guest_group_id && g_groups_array[group].is_existing)
+            {
+                entry->groups[entry->count++] = (uint16)group;
+            }
+        }
+        if (entry->count == 0 && g_guest_group_id < MAX_GROUPS)
+        {
+            entry->groups[entry->count++] = (uint16)g_guest_group_id;
+        }
+    }
+    pthread_mutex_unlock(&g_client_stored_data_mutex);
+    clib__unlock(&g_groups_global_rwlock_guard);
+
+    // hash each client once
+    for (i = 0; count != 0 && i < g_server_settings.max_client_count; i++)
+    {
+        client = &g_clients_array[i];
+        if (!client->is_existing || !client->is_authenticated || client->is_music_bot || client->public_key[0] == 0)
+        {
+            continue;
+        }
+        util__hash_password_to_base64(client->public_key, hash, sizeof(hash));
+        for (j = 0; j < count; j++)
+        {
+            if (!entries[j].online && clib__is_string_equal(hash, entries[j].hash))
+            {
+                entries[j].online = TRUE;
+            }
+        }
+    }
+    clib__unlock(&g_clients_global_rwlock_guard);
+
+    // format without locks
+    text = _server_msg_administration_internal__format_identities(entries, count);
+    memorymanager__free((nuint)entries);
+    if (text == NULL_POINTER)
     {
         return;
     }
 
-    // write the debug log
-    DBG_SERVER_MESSAGE_HIGH_LVL_PERSPECTIVE log_info("%s", __func__);
-
-    // create identity list message
-    root = server_msg__delivery__new_message("identity_list", &message);
-    json_identities_array = cJSON_CreateArray();
-
-    // lock groups and identities
-    clib__read_lock(&g_groups_global_rwlock_guard);
-    pthread_mutex_lock(&g_client_stored_data_mutex);
-
-    // add every stored identity
-    for (i = 0; i < MAX_CLIENT_STORED_DATA; i++)
+    // recheck access before delivery
+    clib__read_lock(&g_clients_global_rwlock_guard);
+    if (base__is_current_client_request(receiver_id) && permissions__is_allowed(&g_clients_array[receiver_id], PERMISSION_VIEW_GROUP_MEMBERS))
     {
-        // reset both flags
-        is_online = FALSE;
-        has_assigned_group = FALSE;
-
-        // skip empty slots
-        if (g_client_stored_data[i].public_key[0] == 0 || (g_client_stored_data[i].group_id_count == 0 && g_client_stored_data[i].raw_public_key[0] == 0 && g_client_stored_data[i].base64_avatar[0] == 0))
-        {
-            continue;
-        }
-
-        // add hash and username
-        single_identity_object = cJSON_CreateObject();
-        cJSON_AddStringToObject(single_identity_object, "public_key_hash", &g_client_stored_data[i].public_key[0]);
-        cJSON_AddStringToObject(single_identity_object, "username", &g_client_stored_data[i].username[0]);
-
-        // add assigned group ids
-        identity_group_ids_array = cJSON_CreateArray();
-        for (t = 0; g_server_settings.is_permission_system_enabled == TRUE && t < g_client_stored_data[i].group_id_count; t++)
-        {
-            group_id = g_client_stored_data[i].group_ids[t];
-            if (group_id == g_guest_group_id || group_id >= MAX_GROUPS || g_groups_array[group_id].is_existing == FALSE)
-            {
-                continue;
-            }
-            util__json_add_owned_array(identity_group_ids_array, cJSON_CreateNumber((double)group_id));
-            has_assigned_group = TRUE;
-        }
-
-        // use the guest group
-        if (g_server_settings.is_permission_system_enabled == TRUE && has_assigned_group == FALSE && g_guest_group_id < MAX_GROUPS)
-        {
-            util__json_add_owned_array(identity_group_ids_array, cJSON_CreateNumber((double)g_guest_group_id));
-        }
-        util__json_add_owned_object(single_identity_object, "group_ids", identity_group_ids_array);
-
-        // mark online if any connected authenticated non-bot receiver hashes to this identity
-        for (c = 0; c < g_server_settings.max_client_count; c++)
-        {
-            connected_client = &g_clients_array[c];
-
-            if (connected_client->is_existing == FALSE || connected_client->is_authenticated == FALSE || connected_client->is_music_bot == TRUE)
-            {
-                continue;
-            }
-            if (connected_client->public_key[0] == 0)
-            {
-                continue;
-            }
-
-            util__hash_password_to_base64(connected_client->public_key, client_hash, sizeof(client_hash));
-            if (clib__is_string_equal(client_hash, &g_client_stored_data[i].public_key[0]) == TRUE)
-            {
-                is_online = TRUE;
-                break;
-            }
-        }
-        util__json_add_owned_object(single_identity_object, "is_online", cJSON_CreateBool(is_online == TRUE));
-
-        // add identity to array
-        util__json_add_owned_array(json_identities_array, single_identity_object);
+        server_msg__delivery__send_text_to_client(&g_clients_array[receiver_id], text);
     }
-
-    // unlock identities and groups
-    pthread_mutex_unlock(&g_client_stored_data_mutex);
-    clib__unlock(&g_groups_global_rwlock_guard);
-
-    // add the identity array
-    util__json_add_owned_object(message, "identities", json_identities_array);
-
-    // send to the receiver
-    server_msg__delivery__send_json_to_client(receiver, root);
-    cJSON_Delete(root);
+    clib__unlock(&g_clients_global_rwlock_guard);
+    DBG_SERVER_MESSAGE log_info("Identity list processing completed");
+    cJSON_free(text);
 }
 
 /**
- * @brief tells a single client it should change the admin password (sent once after the first admin
- *        login, because the initial password was typed in cleartext at setup)
+ * @brief asks the administrator to change the initial password
  *
  * @param client_t* receiver -> the client to notify
  *
@@ -338,17 +349,18 @@ void server_msg__administration__send_force_admin_password_change_to_single_clie
     root = server_msg__delivery__new_message("force_admin_password_change", &message);
 
     // send to the receiver
+    DBG_SERVER_MESSAGE log_info("Requesting a change of the setup password");
     server_msg__delivery__send_json_to_client(receiver, root);
     cJSON_Delete(root);
 }
 
 /**
- * @brief sends an access-denied message to a single client
+ * @brief sends an access denied message to a single client
  *
  * @param client_t* receiver -> client whose request was refused
- * @param char* reason -> explanation to display or NULL for insufficient permissions
+ * @param const char* reason -> explanation to display or NULL for insufficient permissions
  *
- * @attention this function is used within acquired readlock within msg/client/ , multiple functions
+ * @attention the caller holds at least the clients read lock
  *
  * @return void
  */
@@ -378,8 +390,7 @@ void server_msg__administration__send_access_denied_to_single_client(client_t *r
 }
 
 /**
- * @brief tells a client that a request was refused and names the permission or power that
- *        refused it, so the client can show it in its log
+ * @brief reports the permission or power that blocked a request
  *
  * @param client_t* receiver -> client whose request was refused
  * @param cstring permission -> wire name of the permission or power, such as "send_pokes" or "poke_power"
@@ -418,9 +429,11 @@ void server_msg__administration__send_permission_denied_to_single_client(client_
 }
 
 /**
- * @brief sends log entries after the caller checks permission to view server logs
+ * @brief sends the complete log with the fields the reader may view
  *
- * @param client_t* receiver -> the client to reply to
+ * @param client_t* receiver -> borrowed client requesting the server log
+ *
+ * @attention the caller holds the clients lock and checks log access
  *
  * @return void
  */
@@ -428,28 +441,35 @@ void server_msg__administration__send_admin_log_to_single_client(client_t *recei
 {
     cJSON *root = NULL_POINTER;
     cJSON *message = NULL_POINTER;
-    cJSON *json_lines = NULL_POINTER;
+    char *text = NULL_POINTER;
+    boole show_addresses = FALSE;
+    boole queued = FALSE;
 
-    // read the log lines
-    json_lines = server_logs__build_json_array();
-    if (json_lines == NULL_POINTER)
-    {
-        return;
-    }
-
-    // create admin log message
+    // check address visibility
+    show_addresses = permissions__is_allowed(receiver, PERMISSION_VIEW_IP_ADDRESSES);
     root = server_msg__delivery__new_message("admin_log", &message);
+    if (cJSON_IsString(cJSON_GetObjectItemCaseSensitive(message, "type")) && util__json_add_owned_object(message, "lines", server_logs__build_json_array(show_addresses)))
+    {
+        text = cJSON_PrintUnformatted(root);
+    }
+    util__json_delete_secure(root);
 
-    // add the log lines
-    util__json_add_owned_object(message, "lines", json_lines);
-
-    // send to the receiver
-    server_msg__delivery__send_json_to_client(receiver, root);
-    cJSON_Delete(root);
+    // queue the complete log
+    if (text != NULL_POINTER)
+    {
+        queued = server_msg__delivery__queue_text_to_client(receiver, text);
+        clib__null_memory(text, clib__strlen(text));
+        cJSON_free(text);
+    }
+    if (!queued)
+    {
+        DBG_SERVER_LOGS log_error("Unable to send the complete server log");
+        server_msg__moderation__send_result(receiver, "Could not load the complete server log. Please retry.", FALSE);
+    }
 }
 
 /**
- * @brief broadcasts a group-added-to-client event to all clients
+ * @brief broadcasts a group added to client event to all clients
  *
  * @param client_t* subject -> the client that received the group
  * @param uint64 group_id -> id of the group added
@@ -485,7 +505,7 @@ void server_msg__administration__send_add_group_to_client_event_to_all_clients(c
 }
 
 /**
- * @brief broadcasts a group-removed-from-client event to all clients
+ * @brief broadcasts a group removed from client event to all clients
  *
  * @param client_t* subject -> the client that lost the group
  * @param uint64 group_id -> id of the group removed
@@ -521,10 +541,10 @@ void server_msg__administration__send_remove_group_from_client_event_to_all_clie
 }
 
 /**
- * @brief broadcasts a new-icon-added event to all clients
+ * @brief broadcasts a new icon added event to all clients
  *
  * @param uint64 new_icon_id -> id of the new icon
- * @param char* icon_base64_value -> base64-encoded icon image
+ * @param char* icon_base64_value -> base64 encoded icon image
  *
  * @return void
  */
@@ -551,7 +571,7 @@ void server_msg__administration__send_add_new_icon_event_to_all_clients(uint64 n
 }
 
 /**
- * @brief broadcasts a group-deleted-from-pool event to all clients
+ * @brief broadcasts a group deleted from pool event to all clients
  *
  * @param uint64 group_id -> id of the group that was deleted
  *
@@ -579,7 +599,7 @@ void server_msg__administration__send_remove_group_event_to_all_clients(uint64 g
 }
 
 /**
- * @brief broadcasts an icon-deleted-from-pool event to all clients
+ * @brief broadcasts an icon deleted from pool event to all clients
  *
  * @param uint64 icon_id -> id of the icon that was deleted
  *
@@ -607,7 +627,7 @@ void server_msg__administration__send_remove_icon_event_to_all_clients(uint64 ic
 }
 
 /**
- * @brief broadcasts a group-icon-changed event to all clients
+ * @brief broadcasts a group icon changed event to all clients
  *
  * @param uint64 group_id -> id of the group whose icon changed
  * @param boole has_icon -> whether the group now has an icon
@@ -639,7 +659,7 @@ void server_msg__administration__send_group_icon_changed_event_to_all_clients(ui
 }
 
 /**
- * @brief broadcasts a new-group-created event to all clients
+ * @brief broadcasts a new group created event to all clients
  *
  * @param uint64 group_id -> id of the new group
  * @param char* group_name -> name of the new group
@@ -675,37 +695,81 @@ void server_msg__administration__send_create_new_group_event_to_all_clients(uint
 }
 
 /**
+ * @brief tells the editor whether group changes were saved to disk
+ *
+ * @param client_t* receiver -> borrowed editor connection
+ * @param uint64 request_id -> save ID supplied by the editor
+ * @param boole saved -> TRUE when the settings file was replaced
+ * @param boole sync_failed -> TRUE when the directory sync failed after replacement
+ *
+ * @attention the caller holds the clients lock
+ *
+ * @return void
+ */
+void server_msg__administration__send_groups_saved(client_t *receiver, uint64 request_id, boole saved, boole sync_failed)
+{
+    cJSON *root = NULL_POINTER;
+    cJSON *message = NULL_POINTER;
+
+    // include the request ID
+    root = server_msg__delivery__new_message("groups_saved", &message);
+    if (root != NULL_POINTER && cJSON_AddNumberToObject(message, "request_id", (double)request_id) && cJSON_AddBoolToObject(message, "saved", saved) && cJSON_AddBoolToObject(message, "sync_failed", sync_failed))
+    {
+        DBG_SERVER_MESSAGE_HIGH_LVL_PERSPECTIVE log_info("%s", __func__);
+        server_msg__delivery__send_json_to_client(receiver, root);
+    }
+    cJSON_Delete(root);
+}
+
+/**
  * @brief tells connected clients that a group's permissions changed
  *
- * @param group_id -> changed group, with the clients and groups locks already held
+ * @param uint64 group_id -> changed group
+ *
+ * @attention the caller holds the clients and groups locks
+ *
+ * @return void
  */
 void server_msg__administration__send_group_permissions_changed(uint64 group_id)
 {
     cJSON *message = NULL_POINTER;
-    cJSON *root = server_msg__delivery__new_message("group_permissions_changed", &message);
+    cJSON *root = NULL_POINTER;
+    server_msg_shared_text_t *shared = NULL_POINTER;
     uint64 i = 0;
+
+    root = server_msg__delivery__new_message("group_permissions_changed", &message);
 
     // add id and permissions
     cJSON_AddNumberToObject(message, "group_id", (double)group_id);
     util__json_add_owned_object(message, "permissions", permissions__write(&g_groups_array[group_id].permissions));
+
+    shared = server_msg__delivery__prepare_shared_text(root);
+    if (shared == NULL_POINTER)
+    {
+        cJSON_Delete(root);
+        return;
+    }
 
     // send to allowed clients
     for (i = 0; i < (uint64)g_server_settings.max_client_count; i++)
     {
         if (permissions__is_allowed_in_groups(&g_clients_array[i], PERMISSION_VIEW_GROUP_PERMISSIONS) == TRUE)
         {
-            server_msg__delivery__send_json_to_client(&g_clients_array[i], root);
+            server_msg__delivery__queue_shared_text(&g_clients_array[i], shared, FALSE);
         }
     }
 
     // free the message
+    server_msg__delivery__release_shared_text(shared);
     cJSON_Delete(root);
 }
 
 /**
  * @brief tells a client whether it currently has admin access, even when groups are disabled
  *
- * @param receiver -> authenticated client receiving its own status
+ * @param client_t* receiver -> authenticated client receiving its own status
+ *
+ * @return void
  */
 void server_msg__administration__send_admin_status_to_single_client(client_t *receiver)
 {
@@ -724,7 +788,11 @@ void server_msg__administration__send_admin_status_to_single_client(client_t *re
 /**
  * @brief refreshes group controls and current rights after a membership change
  *
- * @param receiver -> client being updated while the caller holds only the clients lock
+ * @param client_t* receiver -> client being updated
+ *
+ * @attention the caller holds only the clients lock
+ *
+ * @return void
  */
 void server_msg__administration__send_permission_update_to_single_client(client_t *receiver)
 {
@@ -742,16 +810,80 @@ void server_msg__administration__send_permission_update_to_single_client(client_
 }
 
 /**
- * @brief refreshes connected users after group permissions change. The caller holds only the
- *        clients lock
+ * @brief refreshes connected clients after group permissions change
+ *
+ * @attention the caller must hold only the clients lock
+ *
+ * @return void
  */
 void server_msg__administration__send_permission_updates_to_all_clients(void)
 {
     uint64 i = 0;
 
     // update every client
+    DBG_SERVER_MESSAGE log_info("Refreshing permissions for connected clients");
     for (i = 0; i < (uint64)g_server_settings.max_client_count; i++)
     {
         server_msg__administration__send_permission_update_to_single_client(&g_clients_array[i]);
     }
+}
+
+/**
+ * @brief formats a private copy of the group membership list
+ *
+ * @param identity_list_entry_t* entries -> Visible members and their groups
+ * @param uint64 count -> Number of members
+ *
+ * @return char* -> Owned JSON text or NULL_POINTER on failure
+ */
+static char *_server_msg_administration_internal__format_identities(identity_list_entry_t *entries, uint64 count)
+{
+    cJSON *message = NULL_POINTER;
+    cJSON *root = NULL_POINTER;
+    cJSON *rows = NULL_POINTER;
+    cJSON *row = NULL_POINTER;
+    cJSON *groups = NULL_POINTER;
+    char *text = NULL_POINTER;
+    uint64 i = 0;
+    uint64 j = 0;
+
+    // build the reply
+    root = server_msg__delivery__new_message("identity_list", &message);
+    if (root == NULL_POINTER || message == NULL_POINTER)
+    {
+        goto done;
+    }
+    rows = cJSON_AddArrayToObject(message, "identities");
+    if (rows == NULL_POINTER)
+    {
+        goto done;
+    }
+    for (i = 0; i < count; i++)
+    {
+        row = cJSON_CreateObject();
+        if (!util__json_add_owned_array(rows, row))
+        {
+            goto done;
+        }
+        if (!cJSON_AddStringToObject(row, "public_key_hash", entries[i].hash) || !cJSON_AddStringToObject(row, "username", entries[i].username) || !cJSON_AddBoolToObject(row, "is_online", entries[i].online))
+        {
+            goto done;
+        }
+        groups = cJSON_AddArrayToObject(row, "group_ids");
+        if (groups == NULL_POINTER)
+        {
+            goto done;
+        }
+        for (j = 0; j < entries[i].count; j++)
+        {
+            if (!util__json_add_owned_array(groups, cJSON_CreateNumber(entries[i].groups[j])))
+            {
+                goto done;
+            }
+        }
+    }
+    text = cJSON_PrintUnformatted(root);
+done:
+    cJSON_Delete(root);
+    return text;
 }

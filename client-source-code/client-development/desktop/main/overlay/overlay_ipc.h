@@ -1,3 +1,5 @@
+// this file declares how the desktop app shares channel updates with the overlay
+
 #ifndef LEMON_DESKTOP_OVERLAY_IPC_H
 #define LEMON_DESKTOP_OVERLAY_IPC_H
 

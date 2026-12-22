@@ -9,7 +9,13 @@ WG_KEYS_DIR="$WG_HERE/keys"
 WG_SSH_DIR="$WG_HERE/ssh"
 WG_TUNNEL="lemon-wg0"
 WG_CONF="/etc/wireguard/$WG_TUNNEL.conf"
-WG_SERVER_SETTINGS="$WG_REPO/buildresult/server_settings.json"
+case "$(uname -s)" in
+    Darwin) system=macos ;;
+    Linux) system=linux ;;
+    *) echo "Unsupported system" >&2; exit 1 ;;
+esac
+target=$(sh "$WG_REPO/tools/native-target.sh" "$system")
+WG_SERVER_SETTINGS="$WG_REPO/buildresult/server/$target/server_settings.json"
 
 # Console output and interactive questions.
 step() { printf '\033[36m[lemon-wg] %s\033[0m\n' "$*"; }

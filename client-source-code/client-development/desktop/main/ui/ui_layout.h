@@ -1,3 +1,5 @@
+// this file declares the desktop layout and panel controls
+
 #ifndef LEMON_DESKTOP_UI_LAYOUT_H
 #define LEMON_DESKTOP_UI_LAYOUT_H
 

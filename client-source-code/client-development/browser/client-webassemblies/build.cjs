@@ -1,8 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const {spawnSync} = require('node:child_process');
-const projects =
-[
+const { spawnSync } = require('node:child_process');
+const projects = [
     ['libopusjs', 'libopus.wasm', 'test/codec.cjs', 'Opus audio codec and resampler'],
     ['mp3-to-pcm', 'mp3_decoder.wasm', 'test/decode.cjs', 'MP3 audio decoder'],
     ['rsa-keygen', 'rsa_keygen.wasm', null, 'RSA identity keys and operations'],
@@ -11,7 +10,7 @@ const projects =
 
 function run(script, arguments_ = [], env = process.env)
 {
-    const result = spawnSync(process.execPath, [script, ...arguments_], {stdio: 'inherit', env, windowsHide: true});
+    const result = spawnSync(process.execPath, [script, ...arguments_], { stdio: 'inherit', env, windowsHide: true });
     if (result.error || result.status !== 0)
     {
         throw result.error || new Error(path.basename(script) + ' failed (' + result.status + ')');
@@ -62,8 +61,8 @@ function isLockOwnerRunning(lockFile)
 
 function build(compiler, isTested = false)
 {
-    const buildDirectory = path.join(__dirname, 'build');
-    fs.mkdirSync(buildDirectory, {recursive: true});
+    const buildDirectory = path.resolve(__dirname, '../../../../buildresult/intermediate/browser');
+    fs.mkdirSync(buildDirectory, { recursive: true });
     const lockFile = path.join(buildDirectory, 'build.lock');
     let lock;
     try
@@ -85,12 +84,12 @@ function build(compiler, isTested = false)
 
         // remove leftover files
         console.log('An earlier WebAssembly build was stopped before it finished; removing its lock and its unfinished files.');
-        fs.rmSync(lockFile, {force: true});
+        fs.rmSync(lockFile, { force: true });
         for (const name of fs.readdirSync(buildDirectory))
         {
             if (name.startsWith('candidate-'))
             {
-                fs.rmSync(path.join(buildDirectory, name), {recursive: true, force: true});
+                fs.rmSync(path.join(buildDirectory, name), { recursive: true, force: true });
             }
         }
 
@@ -112,7 +111,7 @@ function build(compiler, isTested = false)
         temporary = fs.mkdtempSync(path.join(buildDirectory, 'candidate-'));
         const candidate = path.join(temporary, 'wasm');
         fs.mkdirSync(candidate);
-        const env = {...process.env, ZIG: compiler};
+        const env = { ...process.env, ZIG: compiler };
         for (const [index, [project, binary]] of projects.entries())
         {
             const step = '[WASM build ' + (index + 1) + '/' + projects.length + '] ';
@@ -137,7 +136,7 @@ function build(compiler, isTested = false)
                 }
                 else
                 {
-                    const rsaEnv = {...process.env, LEMON_RSA_WASM: path.join(candidate, binary)};
+                    const rsaEnv = { ...process.env, LEMON_RSA_WASM: path.join(candidate, binary) };
                     for (const [index, bits] of [512, 1024, 2048].entries())
                     {
                         console.log('  [RSA ' + (index + 1) + '/5] Checking ' + bits + '-bit identity vectors');
@@ -153,9 +152,9 @@ function build(compiler, isTested = false)
             }
         }
 
-        // Publish a complete set. A compiler/test failure leaves main/wasm untouched.
+        // Publish the complete set together.
         console.log('\nPublishing the ' + projects.length + (isTested ? ' tested' : '') + ' WebAssembly modules.');
-        const destination = path.resolve(__dirname, '../main/wasm');
+        const destination = path.join(buildDirectory, 'wasm');
         const previous = path.join(temporary, 'previous');
         if (fs.existsSync(destination))
         {
@@ -182,15 +181,15 @@ function build(compiler, isTested = false)
         {
             if (temporary)
             {
-                fs.rmSync(temporary, {recursive: true, force: true});
+                fs.rmSync(temporary, { recursive: true, force: true });
             }
         }
         finally
         {
             fs.closeSync(lock);
-            fs.rmSync(lockFile, {force: true});
+            fs.rmSync(lockFile, { force: true });
         }
     }
 }
 
-module.exports = {build};
+module.exports = { build };

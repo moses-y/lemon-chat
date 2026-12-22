@@ -1,3 +1,5 @@
+// this file declares the desktop pointer setup
+
 #ifndef LEMON_DESKTOP_UI_POINTER_H
 #define LEMON_DESKTOP_UI_POINTER_H
 

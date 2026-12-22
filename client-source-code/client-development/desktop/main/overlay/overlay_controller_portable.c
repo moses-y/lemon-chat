@@ -1,18 +1,20 @@
+// this file keeps the native preview available on platforms without a game overlay
+
 #include "platform/memory.h"
-// the desktop UI remains usable where game injection has not been implemented
 #include <stdlib.h>
 #include "overlay_controller.h"
 #include "clib.h"
 
+// local structs
 struct desktop_overlay_controller_t
 {
     int64 reserved;
 };
 
 /**
- * @brief creates the portable controller without starting any game watcher
+ * @brief creates the portable overlay controller
  *
- * @return desktop_overlay_controller_t* -> owned controller, or NULL on allocation failure
+ * @return desktop_overlay_controller_t* -> owned controller, or NULL_POINTER on allocation failure
  */
 desktop_overlay_controller_t *desktop_overlay_controller__create(void)
 {
@@ -33,7 +35,7 @@ void desktop_overlay_controller__destroy(desktop_overlay_controller_t *controlle
 }
 
 /**
- * @brief accepts saved preferences without attempting unsupported game injection
+ * @brief accepts saved preferences on platforms without a game overlay
  *
  * @param desktop_overlay_controller_t* controller -> portable controller
  * @param const desktop_settings_t* settings -> saved preferences
@@ -61,7 +63,7 @@ void desktop_overlay_controller__publish(desktop_overlay_controller_t *controlle
 }
 
 /**
- * @brief reports the missing game adapter explicitly instead of claiming an attachment
+ * @brief reports that only the native preview is available
  *
  * @param desktop_overlay_controller_t* controller -> portable controller
  * @param char* text -> destination buffer

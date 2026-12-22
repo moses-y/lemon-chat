@@ -1,3 +1,5 @@
+// this file declares the server bookmark editor
+
 #ifndef LEMON_DESKTOP_UI_BOOKMARKS_H
 #define LEMON_DESKTOP_UI_BOOKMARKS_H
 

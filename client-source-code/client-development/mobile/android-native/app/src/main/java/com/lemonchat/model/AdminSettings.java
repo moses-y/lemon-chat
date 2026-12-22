@@ -71,7 +71,8 @@ public final class AdminSettings
         fields.add(number("webrtc_datachannel_cooldown_seconds", "WebRTC reconnect delay (seconds)", "Voice and video", "Minimum delay before creating another data channel", 0, 86400));
         fields.add(toggle("is_file_upload_allowed", "Allow file transfers", "Files and pictures", "Allow chat attachments"));
         fields.add(number("file_upload_max_size_mb", "Maximum file size (MiB)", "Files and pictures", "One MiB is 1,048,576 bytes", 1, 100));
-        fields.add(toggle("is_chat_picture_allowed", "Allow chat pictures", "Files and pictures", "Allow pictures in conversations"));
+        fields.add(toggle("is_chat_picture_allowed", "Allow pictures", "Files and pictures", "Allow pictures in conversations"));
+        fields.add(new Field("chat_picture_scope", "Allow pictures in", "Files and pictures", "Choose which chats accept pictures", CHOICE, 0, 0, "all", "channel", "private"));
         fields.add(number("chat_picture_max_size_mb", "Maximum picture size (MiB)", "Files and pictures", "Limit for each chat picture", 1, 15));
         fields.add(number("avatar_max_size_kb", "Maximum avatar size (KiB)", "Files and pictures", "Limit for each uploaded avatar", 1, 90));
         fields.add(number("icon_max_size_bytes", "Maximum icon size (bytes)", "Files and pictures", "Limit for each server icon", 1000, 30000));

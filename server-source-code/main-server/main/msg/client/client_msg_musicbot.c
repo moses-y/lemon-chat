@@ -1,4 +1,5 @@
 // this file checks requests to create or remove music bots and to manage or play their songs
+
 #include "client_msg.h"
 #include "../../core/permissions.h"
 #include "../../core/client_session.h"
@@ -10,70 +11,13 @@
 #include "../../clib/clib.h"
 #include "../../../third-party/rxi-log/log.h"
 
-// declarations
+// static function declarations
+static boole _client_msg_musicbot_internal__is_index_valid(cJSON *value, uint64 count);
 static boole _client_msg_musicbot_internal__is_json_start_song_stream_message_valid(cJSON *json_root);
 static boole _client_msg_musicbot_internal__is_client_msg__process_create_music_bot_request_valid(cJSON *json_root);
 static boole _client_msg_musicbot_internal__is_client_msg__process_delete_music_bot_request_valid(cJSON *json_root);
 static boole _client_msg_musicbot_internal__is_musicbot_get_song_list_request_valid(cJSON *json_root);
 static boole _client_msg_musicbot_internal__is_remove_song_from_music_bot_request_valid(cJSON *json_root);
-
-/**
- * @brief checks that a slot index is a whole number within the slot count
- *
- * @param cJSON* value -> index to check
- * @param uint64 count -> number of available slots
- *
- * @return boole -> TRUE if the index is valid
- */
-static boole _client_msg_musicbot_internal__is_index_valid(cJSON *value, uint64 count)
-{
-    uint64 index = 0;
-
-    return (boole)(count > 0 && util__json_read_uint64(value, count - 1, &index) == TRUE);
-}
-
-/**
- * @brief validates a start-song-stream message: the song name is present, non-empty and within the
- *        length limit
- *
- * @param cJSON* json_root -> the parsed client request
- *
- * @return boole
- */
-static boole _client_msg_musicbot_internal__is_json_start_song_stream_message_valid(cJSON *json_root)
-{
-    cJSON *json_song_name = NULL_POINTER;
-    cJSON *json_message_object = NULL_POINTER;
-    int64 song_name_length = 0;
-
-    // read the message object
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-
-    // check name is text
-    json_song_name = cJSON_GetObjectItemCaseSensitive(json_message_object, "song_name");
-    if (cJSON_IsString(json_song_name) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_json_start_song_stream_message_valid cJSON_IsString(json_song_name) \n");
-        return FALSE;
-    }
-
-    // refuse missing text
-    if (json_song_name->valuestring == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_json_start_song_stream_message_valid json_song_name->valuestring == NULL_POINTER \n");
-        return FALSE;
-    }
-
-    // check the name length
-    song_name_length = clib__utf8_string_length_check_max_length(json_song_name->valuestring, SONG_NAME_MAX_LENGTH - 1);
-    if (song_name_length == -1 || song_name_length == 0)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_json_start_song_stream_message_valid song_name_length == -1 || song_name_length == 0 \n");
-        return FALSE;
-    }
-
-    return TRUE;
-}
 
 /**
  * @brief processes a client's request to start streaming a song to its channel
@@ -85,14 +29,15 @@ static boole _client_msg_musicbot_internal__is_json_start_song_stream_message_va
  */
 void client_msg__musicbot__process_start_song_stream_message(cJSON *json_root, uint64 sender_client_id)
 {
-    boole status = FALSE;
+    boole is_message_valid = FALSE;
+    boole is_permitted = FALSE;
     client_t *client = NULL_POINTER;
     cJSON *json_song_name = NULL_POINTER;
     cJSON *json_message_object = NULL_POINTER;
 
     // check the song name
-    status = _client_msg_musicbot_internal__is_json_start_song_stream_message_valid(json_root);
-    if (status == FALSE)
+    is_message_valid = _client_msg_musicbot_internal__is_json_start_song_stream_message_valid(json_root);
+    if (is_message_valid == FALSE)
     {
         DBG_CLIENT_MESSAGE log_info("%s", "client_msg__musicbot__process_start_song_stream_message client_msg__is_json_start_song_stream_message_valid == FALSE \n");
         return;
@@ -111,9 +56,9 @@ void client_msg__musicbot__process_start_song_stream_message(cJSON *json_root, u
 
     // check the talk power
     clib__read_lock(&g_channels_global_rwlock_guard);
-    status = client->channel_id < g_server_settings.max_channel_count && permissions__can_use_channel(client, &g_channel_array[client->channel_id], PERMISSION_TALK_POWER);
+    is_permitted = client->channel_id < g_server_settings.max_channel_count && permissions__can_use_channel(client, &g_channel_array[client->channel_id], PERMISSION_TALK_POWER);
     clib__unlock(&g_channels_global_rwlock_guard);
-    if (status == FALSE)
+    if (is_permitted == FALSE)
     {
         server_msg__administration__send_permission_denied_to_single_client(client, permissions__power_name(PERMISSION_TALK_POWER));
         goto label_client_msg__process_start_song_stream_end;
@@ -147,7 +92,6 @@ label_client_msg__process_start_song_stream_end:
  */
 void client_msg__musicbot__process_stop_song_stream_message(cJSON *json_root, uint64 sender_client_id)
 {
-    boole status = FALSE;
     client_t *client = NULL_POINTER;
 
     // lock the clients
@@ -166,88 +110,13 @@ void client_msg__musicbot__process_stop_song_stream_message(cJSON *json_root, ui
     clib__null_memory(client->song_name, sizeof(client->song_name));
 
     // send the stop message
+    DBG_MUSIC_BOT log_info("Song stream stopped");
     server_msg__musicbot__send_stop_song_stream_message_to_clients_in_same_channel(client);
 
 label_client_msg__process_stop_song_stream_end:
 
     // unlock the clients
     clib__unlock(&g_clients_global_rwlock_guard);
-}
-
-/**
- * @brief validates a create-music-bot request: the channel id and bot username are present and
- *        valid
- *
- * @param cJSON* json_root -> the parsed client request
- * @note this is just first glance check
- *
- * @return boole
- */
-static boole _client_msg_musicbot_internal__is_client_msg__process_create_music_bot_request_valid(cJSON *json_root)
-{
-    cJSON *json_message_object = NULL_POINTER;
-    cJSON *json_channel_id = NULL_POINTER;
-    cJSON *json_music_bot_username = NULL_POINTER;
-    uint64 json_music_bot_username_length = 0;
-
-    // read the message object
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-
-    // refuse missing channel id
-    json_channel_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_id");
-
-    if (json_channel_id == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "json_channel_id == NULL_POINTER \n");
-        return FALSE;
-    }
-
-    // check the channel index
-    if (_client_msg_musicbot_internal__is_index_valid(json_channel_id, g_server_settings.max_channel_count) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_client_msg__process_create_music_bot_request_valid cJSON_IsNumber(json_channel_id)");
-        return FALSE;
-    }
-
-    // check channel id range
-    if (json_channel_id->valueint < 0 || json_channel_id->valueint >= g_server_settings.max_channel_count)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "json_channel_id is invalid");
-        return FALSE;
-    }
-
-    // refuse a missing name
-    json_music_bot_username = cJSON_GetObjectItemCaseSensitive(json_message_object, "music_bot_username");
-
-    if (json_music_bot_username == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "json_music_bot_username == NULL_POINTER \n");
-        return FALSE;
-    }
-
-    // refuse missing text
-    if (json_music_bot_username->valuestring == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_client_msg__process_create_music_bot_request_valid json_music_bot_username->valuestring == NULL_POINTER \n");
-        return FALSE;
-    }
-
-    // check name is text
-    if (cJSON_IsString(json_music_bot_username) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_client_msg__process_create_music_bot_request_valid cJSON_IsString(json_music_bot_username)");
-        return FALSE;
-    }
-
-    // check the name length
-    json_music_bot_username_length = clib__utf8_string_length(json_music_bot_username->valuestring);
-
-    if (json_music_bot_username_length == 0 || json_music_bot_username_length >= USERNAME_MAX_LENGTH)
-    {
-        return FALSE;
-    }
-
-    return TRUE;
 }
 
 /**
@@ -282,8 +151,7 @@ void client_msg__musicbot__process_create_request(cJSON *json_root, uint64 sende
     clib__write_lock(&g_clients_global_rwlock_guard);
     clib__write_lock(&g_channels_global_rwlock_guard);
 
-    // check if the client that sent the message is valid: connected and existing
-    // this was checked before but not within write lock like here
+    // recheck the sender under the write lock
     if (base__is_current_client_request(sender_client_id) == FALSE)
     {
         goto label_client_msg__process_create_music_bot_end;
@@ -297,16 +165,14 @@ void client_msg__musicbot__process_create_request(cJSON *json_root, uint64 sende
         goto label_client_msg__process_create_music_bot_end;
     }
 
-    // repeat the capacity check after taking the locks: settings may shrink
-    // the channel allocation while this request waits
+    // recheck the channel limit after acquiring the locks
     if (_client_msg_musicbot_internal__is_index_valid(json_channel_id, g_server_settings.max_channel_count) == FALSE || g_channel_array[json_channel_id->valueint].is_existing == FALSE)
     {
         goto label_client_msg__process_create_music_bot_end;
     }
 
 #ifndef MUSICBOT_DEBUG_ALLOW_MULTIPLE_BOTS_PER_CHANNEL
-    // allow one music bot per channel unless MUSICBOT_DEBUG_ALLOW_MULTIPLE_BOTS_PER_CHANNEL
-    // is enabled for testing simultaneous audio senders
+    // allow one bot per channel unless testing multiple audio senders
     if (g_channel_array[json_channel_id->valueint].is_music_bot_active_in_channel == TRUE)
     {
         goto label_client_msg__process_create_music_bot_end;
@@ -343,48 +209,6 @@ label_client_msg__process_create_music_bot_end:
 }
 
 /**
- * @brief validates a delete-music-bot request: the channel id is present and valid
- *
- * @param cJSON* json_root -> the parsed client request
- * @note this is just first glance check
- *
- * @return boole
- */
-static boole _client_msg_musicbot_internal__is_client_msg__process_delete_music_bot_request_valid(cJSON *json_root)
-{
-    cJSON *json_message_object = NULL_POINTER;
-    cJSON *json_channel_id = NULL_POINTER;
-
-    // read the message object
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-
-    // refuse missing channel id
-    json_channel_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_id");
-
-    if (json_channel_id == NULL_POINTER)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_client_msg__process_delete_music_bot_request_valid json_channel_id == NULL_POINTER \n");
-        return FALSE;
-    }
-
-    // check the channel index
-    if (_client_msg_musicbot_internal__is_index_valid(json_channel_id, g_server_settings.max_channel_count) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_client_msg__process_delete_music_bot_request_valid cJSON_IsNumber(json_channel_id)");
-        return FALSE;
-    }
-
-    // check channel id range
-    if (json_channel_id->valueint < 0 || json_channel_id->valueint >= g_server_settings.max_channel_count)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "json_channel_id is invalid");
-        return FALSE;
-    }
-
-    return TRUE;
-}
-
-/**
  * @brief processes an admin request to delete a music bot from its channel
  *
  * @param cJSON* json_root -> the parsed client request
@@ -415,8 +239,7 @@ void client_msg__musicbot__process_delete_request(cJSON *json_root, uint64 sende
     clib__write_lock(&g_clients_global_rwlock_guard);
     clib__write_lock(&g_channels_global_rwlock_guard);
 
-    // check if the client that sent the message is valid: connected and existing
-    // this was checked before but not within write lock like here
+    // recheck the sender under the write lock
     if (base__is_current_client_request(sender_client_id) == FALSE)
     {
         goto label_client_msg__process_delete_music_bot_end;
@@ -488,7 +311,334 @@ label_client_msg__process_delete_music_bot_end:
 }
 
 /**
- * @brief validates a music-bot song-list request: the music bot id is present and within range
+ * @brief processes a client's request for a music bot's current song list
+ *
+ * @param cJSON* json_root -> the parsed client request
+ * @param uint64 sender_client_id -> id of the client that sent the request
+ *
+ * @return void
+ */
+void client_msg__musicbot__process_get_song_list_request(cJSON *json_root, uint64 sender_client_id)
+{
+    cJSON *json_message_object = NULL_POINTER;
+    cJSON *json_musicbot_id = NULL_POINTER;
+    client_t *client = NULL_POINTER;
+    client_t *music_bot = NULL_POINTER;
+
+    // check the bot id
+    if (_client_msg_musicbot_internal__is_musicbot_get_song_list_request_valid(json_root) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "client_msg__musicbot__process_get_song_list_request is not valid");
+        return;
+    }
+
+    // read the bot id
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    json_musicbot_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "musicbot_id");
+
+    // lock the clients
+    clib__read_lock(&g_clients_global_rwlock_guard);
+
+    // recheck the sender under the read lock
+    client = &g_clients_array[sender_client_id];
+
+    if (base__is_current_client_request(sender_client_id) == FALSE || client->is_authenticated == FALSE || client->is_existing == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "client->is_authenticated == FALSE || client->is_existing == FALSE goto label_client_msg__process_musicbot_get_song_list_request_end end");
+        goto label_client_msg__process_musicbot_get_song_list_request_end;
+    }
+
+    // check the music permissions
+    if (permissions__is_allowed(client, PERMISSION_UPLOAD_MUSIC_TRACKS) == FALSE && permissions__is_allowed(client, PERMISSION_DELETE_MUSIC_TRACKS) == FALSE && permissions__is_allowed(client, PERMISSION_CONTROL_MUSIC_PLAYBACK) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "client->is_admin == FALSE goto label_client_msg__process_musicbot_get_song_list_request_end end");
+        server_msg__administration__send_access_denied_to_single_client(client, NULL_POINTER);
+        goto label_client_msg__process_musicbot_get_song_list_request_end;
+    }
+
+    // check target is bot
+    music_bot = &g_clients_array[json_musicbot_id->valueint];
+    if (music_bot->is_music_bot == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "music_bot->is_music_bot == FALSE goto label_client_msg__process_musicbot_get_song_list_request_end end");
+        goto label_client_msg__process_musicbot_get_song_list_request_end;
+    }
+
+    // send the song list
+    DBG_CLIENT_MESSAGE log_info("%s", "calling server_msg__musicbot__send_song_list_to_single_client");
+
+    server_msg__musicbot__send_song_list_to_single_client(&g_clients_array[sender_client_id], music_bot, NULL_POINTER);
+
+label_client_msg__process_musicbot_get_song_list_request_end:
+    // unlock the clients
+    clib__unlock(&g_clients_global_rwlock_guard);
+}
+
+/**
+ * @brief removes only the song shown in the requested playlist slot
+ *
+ * @param cJSON* json_root -> the parsed client request
+ * @param uint64 sender_client_id -> id of the client that sent the request
+ *
+ * @return void
+ */
+void client_msg__musicbot__process_remove_song_request(cJSON *json_root, uint64 sender_client_id)
+{
+    cJSON *json_message_object = NULL_POINTER;
+    cJSON *json_song_id = NULL_POINTER;
+    cJSON *json_musicbot_id = NULL_POINTER;
+    cJSON *json_generation = NULL_POINTER;
+    client_t *sender_client = NULL_POINTER;
+    client_t *music_bot = NULL_POINTER;
+    music_bot_single_song_data_t *song = NULL_POINTER;
+    char generation[21] = { 0 };
+    cstring notice = NULL_POINTER;
+
+    // check both id fields
+    if (_client_msg_musicbot_internal__is_remove_song_from_music_bot_request_valid(json_root) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "client_msg__musicbot__process_remove_song_request is not valid");
+        return;
+    }
+
+    // lock the clients
+    clib__write_lock(&g_clients_global_rwlock_guard);
+
+    // read both ids
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    json_song_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "song_id");
+    json_musicbot_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "musicbot_id");
+
+    // check the sender connection
+    if (base__is_current_client_request(sender_client_id) == FALSE)
+    {
+        goto label_client_msg__process_remove_song_from_music_bot_request_end;
+    }
+    sender_client = &g_clients_array[sender_client_id];
+
+    // recheck the bot slot
+    if (!base__is_client_valid_musicbot(json_musicbot_id->valueint))
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "not music bot");
+        goto label_client_msg__process_remove_song_from_music_bot_request_end;
+    }
+
+    // check sender is authenticated
+    if (sender_client->is_existing == FALSE || sender_client->is_authenticated == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "not valid client");
+        goto label_client_msg__process_remove_song_from_music_bot_request_end;
+    }
+
+    // check the delete permission
+    if (permissions__is_allowed(sender_client, PERMISSION_DELETE_MUSIC_TRACKS) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "sender is not admin");
+        server_msg__administration__send_permission_denied_to_single_client(sender_client, permissions__name(PERMISSION_DELETE_MUSIC_TRACKS));
+        goto label_client_msg__process_remove_song_from_music_bot_request_end;
+    }
+
+    // compare the displayed generation
+    music_bot = &g_clients_array[json_musicbot_id->valueint];
+    song = &music_bot->music_bot_client_extension.songs[json_song_id->valueint];
+    json_generation = cJSON_GetObjectItemCaseSensitive(json_message_object, "song_generation");
+    snprintf(generation, sizeof(generation), "%llu", song->generation);
+    if (json_generation == NULL_POINTER)
+    {
+        // notify older clients
+        server_msg__administration__send_access_denied_to_single_client(sender_client, "Update Lemon Chat before removing songs. No song was removed.");
+    }
+    else if (!song->is_existing || !cJSON_IsString(json_generation) || clib__strcmp(generation, json_generation->valuestring) != 0)
+    {
+        notice = "The playlist changed. Check the refreshed list and select the song again.";
+    }
+    else
+    {
+        musicbot__remove_song(music_bot, json_song_id->valueint);
+    }
+
+    // refresh the playlist
+    server_msg__musicbot__send_song_list_to_single_client(sender_client, music_bot, notice);
+
+label_client_msg__process_remove_song_from_music_bot_request_end:
+    // unlock the clients
+    clib__unlock(&g_clients_global_rwlock_guard);
+}
+
+/**
+ * @brief checks that a slot index is a whole number within the slot count
+ *
+ * @param cJSON* value -> index to check
+ * @param uint64 count -> number of available slots
+ *
+ * @return boole -> TRUE if the index is valid
+ */
+static boole _client_msg_musicbot_internal__is_index_valid(cJSON *value, uint64 count)
+{
+    uint64 index = 0;
+
+    return (boole)(count > 0 && util__json_read_uint64(value, count - 1, &index) == TRUE);
+}
+
+/**
+ * @brief checks that the song name is present and within the length limit
+ *
+ * @param cJSON* json_root -> the parsed client request
+ *
+ * @return boole -> TRUE when the request fields are valid, otherwise FALSE
+ */
+static boole _client_msg_musicbot_internal__is_json_start_song_stream_message_valid(cJSON *json_root)
+{
+    cJSON *json_song_name = NULL_POINTER;
+    cJSON *json_message_object = NULL_POINTER;
+    int64 song_name_length = 0;
+
+    // read the message object
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+
+    // check name is text
+    json_song_name = cJSON_GetObjectItemCaseSensitive(json_message_object, "song_name");
+    if (cJSON_IsString(json_song_name) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_json_start_song_stream_message_valid cJSON_IsString(json_song_name) \n");
+        return FALSE;
+    }
+
+    // refuse missing text
+    if (json_song_name->valuestring == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_json_start_song_stream_message_valid json_song_name->valuestring == NULL_POINTER \n");
+        return FALSE;
+    }
+
+    // check the name length
+    song_name_length = clib__utf8_string_length_check_max_length(json_song_name->valuestring, SONG_NAME_MAX_LENGTH - 1);
+    if (song_name_length == -1 || song_name_length == 0)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_json_start_song_stream_message_valid song_name_length == -1 || song_name_length == 0 \n");
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/**
+ * @brief checks the channel ID and name for a new music bot
+ *
+ * @param cJSON* json_root -> the parsed client request
+ *
+ * @return boole -> TRUE when the request fields are valid, otherwise FALSE
+ */
+static boole _client_msg_musicbot_internal__is_client_msg__process_create_music_bot_request_valid(cJSON *json_root)
+{
+    cJSON *json_message_object = NULL_POINTER;
+    cJSON *json_channel_id = NULL_POINTER;
+    cJSON *json_music_bot_username = NULL_POINTER;
+    uint64 json_music_bot_username_length = 0;
+
+    // read the message object
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+
+    // refuse missing channel id
+    json_channel_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_id");
+
+    if (json_channel_id == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "json_channel_id == NULL_POINTER \n");
+        return FALSE;
+    }
+
+    // check the channel index
+    if (_client_msg_musicbot_internal__is_index_valid(json_channel_id, g_server_settings.max_channel_count) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_client_msg__process_create_music_bot_request_valid cJSON_IsNumber(json_channel_id)");
+        return FALSE;
+    }
+
+    // check channel id range
+    if (json_channel_id->valueint < 0 || json_channel_id->valueint >= g_server_settings.max_channel_count)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "json_channel_id is invalid");
+        return FALSE;
+    }
+
+    // refuse a missing name
+    json_music_bot_username = cJSON_GetObjectItemCaseSensitive(json_message_object, "music_bot_username");
+
+    if (json_music_bot_username == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "json_music_bot_username == NULL_POINTER \n");
+        return FALSE;
+    }
+
+    // refuse missing text
+    if (json_music_bot_username->valuestring == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_client_msg__process_create_music_bot_request_valid json_music_bot_username->valuestring == NULL_POINTER \n");
+        return FALSE;
+    }
+
+    // check name is text
+    if (cJSON_IsString(json_music_bot_username) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_client_msg__process_create_music_bot_request_valid cJSON_IsString(json_music_bot_username)");
+        return FALSE;
+    }
+
+    // check the name length
+    json_music_bot_username_length = clib__utf8_string_length(json_music_bot_username->valuestring);
+
+    if (json_music_bot_username_length == 0 || json_music_bot_username_length >= USERNAME_MAX_LENGTH)
+    {
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/**
+ * @brief checks the channel ID for a music bot removal
+ *
+ * @param cJSON* json_root -> the parsed client request
+ *
+ * @return boole -> TRUE when the request fields are valid, otherwise FALSE
+ */
+static boole _client_msg_musicbot_internal__is_client_msg__process_delete_music_bot_request_valid(cJSON *json_root)
+{
+    cJSON *json_message_object = NULL_POINTER;
+    cJSON *json_channel_id = NULL_POINTER;
+
+    // read the message object
+    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+
+    // refuse missing channel id
+    json_channel_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "channel_id");
+
+    if (json_channel_id == NULL_POINTER)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_client_msg__process_delete_music_bot_request_valid json_channel_id == NULL_POINTER \n");
+        return FALSE;
+    }
+
+    // check the channel index
+    if (_client_msg_musicbot_internal__is_index_valid(json_channel_id, g_server_settings.max_channel_count) == FALSE)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "_client_msg_musicbot_internal__is_client_msg__process_delete_music_bot_request_valid cJSON_IsNumber(json_channel_id)");
+        return FALSE;
+    }
+
+    // check channel id range
+    if (json_channel_id->valueint < 0 || json_channel_id->valueint >= g_server_settings.max_channel_count)
+    {
+        DBG_CLIENT_MESSAGE log_info("%s", "json_channel_id is invalid");
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/**
+ * @brief validates a music bot song list request: the music bot id is present and within range
  *
  * @param cJSON* json_root -> the parsed client request
  *
@@ -529,73 +679,7 @@ static boole _client_msg_musicbot_internal__is_musicbot_get_song_list_request_va
 }
 
 /**
- * @brief processes a client's request for a music bot's current song list
- *
- * @param cJSON* json_root -> the parsed client request
- * @param uint64 sender_client_id -> id of the client that sent the request
- *
- * @return void
- */
-void client_msg__musicbot__process_get_song_list_request(cJSON *json_root, uint64 sender_client_id)
-{
-    cJSON *json_message_object = NULL_POINTER;
-    cJSON *json_musicbot_id = NULL_POINTER;
-    client_t *client = NULL_POINTER;
-    client_t *music_bot = NULL_POINTER;
-
-    // check the bot id
-    if (_client_msg_musicbot_internal__is_musicbot_get_song_list_request_valid(json_root) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "client_msg__musicbot__process_get_song_list_request is not valid");
-        return;
-    }
-
-    // read the bot id
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    json_musicbot_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "musicbot_id");
-
-    // lock the clients
-    clib__read_lock(&g_clients_global_rwlock_guard);
-
-    // check if the client that sent the message is valid: connected and existing
-    // this was checked before but not within read lock like here
-    client = &g_clients_array[sender_client_id];
-
-    if (base__is_current_client_request(sender_client_id) == FALSE || client->is_authenticated == FALSE || client->is_existing == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "client->is_authenticated == FALSE || client->is_existing == FALSE goto label_client_msg__process_musicbot_get_song_list_request_end end");
-        goto label_client_msg__process_musicbot_get_song_list_request_end;
-    }
-
-    // check the music permissions
-    if (permissions__is_allowed(client, PERMISSION_UPLOAD_MUSIC_TRACKS) == FALSE && permissions__is_allowed(client, PERMISSION_DELETE_MUSIC_TRACKS) == FALSE && permissions__is_allowed(client, PERMISSION_CONTROL_MUSIC_PLAYBACK) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "client->is_admin == FALSE goto label_client_msg__process_musicbot_get_song_list_request_end end");
-        server_msg__administration__send_access_denied_to_single_client(client, NULL_POINTER);
-        goto label_client_msg__process_musicbot_get_song_list_request_end;
-    }
-
-    // check target is bot
-    music_bot = &g_clients_array[json_musicbot_id->valueint];
-    if (music_bot->is_music_bot == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "music_bot->is_music_bot == FALSE goto label_client_msg__process_musicbot_get_song_list_request_end end");
-        goto label_client_msg__process_musicbot_get_song_list_request_end;
-    }
-
-    // send the song list
-    DBG_CLIENT_MESSAGE log_info("%s", "calling server_msg__musicbot__send_song_list_to_single_client");
-
-    server_msg__musicbot__send_song_list_to_single_client(&g_clients_array[sender_client_id], music_bot);
-
-label_client_msg__process_musicbot_get_song_list_request_end:
-    // unlock the clients
-    clib__unlock(&g_clients_global_rwlock_guard);
-}
-
-/**
- * @brief validates a remove-song-from-music-bot request: the song id and music bot id are present
- *        and within range
+ * @brief checks the song ID and music bot ID before removing a song
  *
  * @param cJSON* json_root -> the parsed client request
  *
@@ -655,82 +739,4 @@ static boole _client_msg_musicbot_internal__is_remove_song_from_music_bot_reques
     }
 
     return TRUE;
-}
-
-/**
- * @brief processes an admin request to remove a song from a music bot and refreshes the song list
- *
- * @param cJSON* json_root -> the parsed client request
- * @param uint64 sender_client_id -> id of the client that sent the request
- *
- * @return void
- */
-void client_msg__musicbot__process_remove_song_request(cJSON *json_root, uint64 sender_client_id)
-{
-    cJSON *json_message_object = NULL_POINTER;
-    cJSON *json_song_id = NULL_POINTER;
-    cJSON *json_musicbot_id = NULL_POINTER;
-    client_t *sender_client = NULL_POINTER;
-    client_t *music_bot = NULL_POINTER;
-
-    // check both id fields
-    if (_client_msg_musicbot_internal__is_remove_song_from_music_bot_request_valid(json_root) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "client_msg__musicbot__process_remove_song_request is not valid");
-        return;
-    }
-
-    // lock the clients
-    clib__write_lock(&g_clients_global_rwlock_guard);
-
-    // read both ids
-    json_message_object = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    json_song_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "song_id");
-    json_musicbot_id = cJSON_GetObjectItemCaseSensitive(json_message_object, "musicbot_id");
-
-    // check the sender connection
-    if (base__is_current_client_request(sender_client_id) == FALSE)
-    {
-        goto label_client_msg__process_remove_song_from_music_bot_request_end;
-    }
-    sender_client = &g_clients_array[sender_client_id];
-    music_bot = &g_clients_array[json_musicbot_id->valueint];
-
-    // check target is bot
-    if (music_bot->is_music_bot == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "not music bot");
-        goto label_client_msg__process_remove_song_from_music_bot_request_end;
-    }
-
-    // check sender is authenticated
-    if (sender_client->is_existing == FALSE || sender_client->is_authenticated == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "not valid client");
-        goto label_client_msg__process_remove_song_from_music_bot_request_end;
-    }
-
-    // check the delete permission
-    if (permissions__is_allowed(sender_client, PERMISSION_DELETE_MUSIC_TRACKS) == FALSE)
-    {
-        DBG_CLIENT_MESSAGE log_info("%s", "sender is not admin");
-        server_msg__administration__send_permission_denied_to_single_client(sender_client, permissions__name(PERMISSION_DELETE_MUSIC_TRACKS));
-        goto label_client_msg__process_remove_song_from_music_bot_request_end;
-    }
-
-    // questionable thread safety
-    musicbot__remove_song(music_bot, json_song_id->valueint);
-
-    // send the song list
-    server_msg__musicbot__send_song_list_to_single_client(&g_clients_array[sender_client_id], music_bot);
-
-    // send stop when empty
-    if (music_bot->music_bot_client_extension.music_bot_songs_count == 0)
-    {
-        server_msg__musicbot__send_stop_song_stream_message_to_clients_in_same_channel(music_bot);
-    }
-
-label_client_msg__process_remove_song_from_music_bot_request_end:
-    // unlock the clients
-    clib__unlock(&g_clients_global_rwlock_guard);
 }

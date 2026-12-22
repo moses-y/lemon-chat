@@ -1,4 +1,7 @@
-// TLS = thread local storage; FIFO = first in, first out
+// this file declares the read and write lock and its operations
+
+// TLS means thread local storage
+// FIFO means first in, first out
 
 #ifndef CUSTOM_RWLOCK_H
 #define CUSTOM_RWLOCK_H 1
@@ -6,6 +9,7 @@
 // each waiting thread owns its queue node on its stack
 typedef struct fifo_rwlock_node_t
 {
+    pthread_cond_t ready;
     boole is_writer;
     uint64 ticket;
     struct fifo_rwlock_node_t *next;
@@ -14,14 +18,13 @@ typedef struct fifo_rwlock_node_t
 typedef struct custom_rwlock_t
 {
     pthread_mutex_t mutex; // protects the fields below
-    pthread_cond_t wait_cv;
     uint64 read_count_slot;
 
-    // unsigned tickets wrap after 2^64 values; the queue compares them for equality
+    // compare unsigned tickets for equality after wraparound
     uint64 next_ticket;
     uint64 serving_ticket;
 
-    // A nonzero recursion count identifies the thread that holds write access
+    // the writer owns the lock while the recursion count is positive
     pthread_t writer_thread;
     uint64 write_recursion;
 

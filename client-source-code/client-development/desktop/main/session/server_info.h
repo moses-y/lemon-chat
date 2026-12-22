@@ -1,3 +1,5 @@
+// this file maps server feature names to their display labels
+
 #ifndef LEMON_DESKTOP_SERVER_INFO_H
 #define LEMON_DESKTOP_SERVER_INFO_H
 

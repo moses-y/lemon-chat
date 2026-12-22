@@ -23,7 +23,7 @@ function start_page__is_wanted()
  *
  * @return void
  */
-function start_page__init()
+function start_page__init(invite = false)
 {
     let config = (typeof window.__SERVER_CONFIG__ !== "undefined" && window.__SERVER_CONFIG__ != null) ? window.__SERVER_CONFIG__ : {};
     let page = document.getElementById("start-page");
@@ -32,7 +32,7 @@ function start_page__init()
     let import_dialog = document.getElementById("identity-string-use-container");
 
     // start page not wanted
-    if (page == null || connect_button == null || import_button == null || start_page__is_wanted() == false)
+    if (page == null || connect_button == null || import_button == null || (!invite && !start_page__is_wanted()))
     {
         return;
     }
@@ -65,6 +65,33 @@ function start_page__init()
     connect_button.focus();
 }
 
+function start_page__welcome()
+{
+    if (!start_page_is_active)
+    {
+        start_page__init(true);
+    }
+    const name = document.getElementById("start-page-name");
+    const button = document.getElementById("start-page-connect-button");
+    document.getElementById("start-page-welcome").hidden = false;
+    document.getElementById("start-page-server").textContent = g_autoconnect_details.host;
+    document.getElementById("start-page-import-identity-button").value = "I already have an identity";
+    button.value = "Continue";
+    name.required = true;
+    name.oninput = function()
+    {
+        name.setCustomValidity("");
+    };
+    name.onkeydown = function(event)
+    {
+        if (event.key === "Enter" && !event.isComposing)
+        {
+            event.preventDefault();
+            button.click();
+        }
+    };
+}
+
 /**
  * @brief enables sound, then connects or opens the connection form
  *
@@ -81,6 +108,18 @@ function start_page__connect_button_onclick()
     }
 
     // allow sound
+    if (!document.getElementById("start-page-welcome").hidden)
+    {
+        const name = document.getElementById("start-page-name");
+        const username = name.value.trim();
+        if (!username || new TextEncoder().encode(username).length > 50)
+        {
+            name.setCustomValidity(username ? "Please use a shorter name." : "Enter your name.");
+            name.reportValidity();
+            return;
+        }
+        g_chosen_username = username;
+    }
     start_page_is_active = false;
     start_page__unlock_sound();
 

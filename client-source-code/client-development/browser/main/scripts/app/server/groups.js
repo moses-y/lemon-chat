@@ -1,7 +1,6 @@
 // this file displays server groups and the controls each user has permission to use
 
-var groups_window =
-{
+var groups_window = {
     selected: null,
     access: null,
     timer: null,
@@ -15,6 +14,7 @@ var groups_window =
     permissions_source: "",
     edit_status: "",
     save_pending: null,
+    save_request_id: 0,
     save_timer: null,
     permission: null,
     member: null,
@@ -378,13 +378,10 @@ function groups__setup()
         };
     }
     document.getElementById("groups-save").onclick = groups__save_changes;
-    for (let id of ["groups-close", "groups-done"])
+    document.getElementById("groups-close").onclick = function()
     {
-        document.getElementById(id).onclick = function()
-        {
-            dialog.close();
-        };
-    }
+        dialog.close();
+    };
     document.getElementById("groups-member-cancel").onclick = function()
     {
         groups_window.adding_member = false;
@@ -472,9 +469,9 @@ function groups__setup()
             return;
         }
         if (g_groups.some(function(group)
-        {
-            return group.group_name === name;
-        }))
+            {
+                return group.group_name === name;
+            }))
         {
             input.setCustomValidity("A group with this name already exists.");
             input.reportValidity();
@@ -485,9 +482,9 @@ function groups__setup()
             return;
         }
         if (!groups__has_permission("create_groups") || g_groups.some(function(group)
-        {
-            return group.group_name === name;
-        }))
+            {
+                return group.group_name === name;
+            }))
         {
             return;
         }
@@ -640,8 +637,7 @@ function groups__setup()
     };
 }
 
-var groups_permission_fields =
-[
+var groups_permission_fields = [
     ["create_channel", "Create permanent channels", "Enables permanent channel creation."],
     ["create_temp_channel", "Create temporary channels", "Enables one temporary channel per user. Users with Create permanent channels make permanent channels instead."],
     ["kick", "Kick users", "Kick power must reach the target's protection."],
@@ -662,12 +658,14 @@ var groups_permission_fields =
     ["upload_icons", "Upload server icons", "Adds shared server icons. Selecting an icon for a group requires permission to edit that group."],
     ["view_client_details", "View client details", "Shows identity, country and last activity. IP addresses and connection duration have separate permissions."],
     ["view_client_connection_time", "View connection duration", "Shows how long a client has been connected to this server. Enabled for guests by default."],
+    ["change_admin_password", "Change administrator password", "Changes the administrator password. This does not enable password login."],
+    ["manage_admin_password_login", "Manage administrator password login", "Enables or disables password login. This does not change the password."],
     ["view_server_logs", "View server logs", "Reads the server log. Clearing it and changing what is recorded still require admin access."],
     ["view_server_info", "View server information", "Shows information the server publishes, including its banner, uptime and used slots. Enabled by default."],
     ["delete_icons", "Delete server icons", "Deletes shared server icons. Does not grant upload rights."],
     ["upload_emojis", "Upload server emojis", "Adds server reaction images, including supported GIF and WebP images."],
     ["delete_emojis", "Delete server emojis", "Removes emojis from the server picker."],
-    ["view_ip_addresses", "View IP addresses", "Shows addresses in client details and the ban list. Viewing those lists needs its own permission."],
+    ["view_ip_addresses", "View IP addresses", "Shows addresses in Client Info, bans and server logs when you can view them."],
     ["view_bans", "View bans", "Reads the ban list without allowing new bans."],
     ["remove_bans", "Remove bans", "Removes existing bans. Does not grant the right to ban users."],
     ["move_clients", "Move users between channels", "Requires move power to reach the target protection. Channel rights must cover both channels."],
@@ -701,8 +699,7 @@ var groups_permission_fields =
     ["edit_channel_groups", "Edit channel groups", "Changes channel group names, icons and permissions within your management power."],
     ["delete_channel_groups", "Delete channel groups", "Deletes custom channel groups within your management power and removes their assignments."]
 ];
-var groups_power_fields =
-[
+var groups_power_fields = [
     ["talk_power", "Talk power"],
     ["stream_power", "Video streaming power"],
     ["channel_message_power", "Channel message power"],
@@ -831,6 +828,10 @@ function groups__required_edit_power(permissions, name)
  */
 function groups__can_edit_setting(permissions, name)
 {
+    if (name === "change_admin_password" || name === "manage_admin_password_login")
+    {
+        return g_is_local_client_admin;
+    }
     return g_is_local_client_admin || groups__editing_power() >= groups__required_edit_power(permissions, name);
 }
 
@@ -845,6 +846,10 @@ function groups__can_edit_setting(permissions, name)
  */
 function groups__setting_hint(permissions, name, editable)
 {
+    if (!g_is_local_client_admin && (name === "change_admin_password" || name === "manage_admin_password_login"))
+    {
+        return "Only a full server administrator can grant this permission.";
+    }
     if (!editable && !groups__can_edit_setting(permissions, name))
     {
         return "Requires editing power " + groups__required_edit_power(permissions, name) + "; yours is " + groups__editing_power() + ".";
@@ -1226,8 +1231,7 @@ function groups__render_permissions(group, admin, values)
         }
         return;
     }
-    let categories =
-    [
+    let categories = [
         ["Channels", ["bypass_channel_password", "create_channel", "create_temp_channel", "edit_channel_name", "edit_channel_description", "edit_channel_password", "edit_channel_powers", "edit_channel_options", "delete_channel", "assign_channel_groups", "talk_power", "stream_power", "channel_message_power", "channel_picture_power", "channel_file_power", "view_channel_members", "view_channel_descriptions", "channel_view_power", "channel_create_power"]],
         ["Moderation", ["kick", "kick_power", "kick_protection", "ban", "ban_power", "ban_protection", "view_bans", "remove_bans", "move_clients", "kick_from_channel", "move_power", "move_protection", "mute_clients", "stop_client_streams", "moderation_power", "moderation_protection"]],
         ["Groups", ["view_group_permissions", "view_group_members", "create_groups", "edit_groups", "delete_groups", "assign_groups", "remove_groups", "edit_group_permissions", "group_management_power", "group_protection", "permission_edit_power"]],
@@ -1235,6 +1239,7 @@ function groups__render_permissions(group, admin, values)
         ["Music bots", ["create_music_bots", "delete_music_bots", "upload_music_tracks", "delete_music_tracks", "control_music_playback"]],
         ["Icons and emojis", ["upload_icons", "delete_icons", "upload_emojis", "delete_emojis"]],
         ["Channel group management", ["create_channel_groups", "edit_channel_groups", "delete_channel_groups"]],
+        ["Administrator password", ["change_admin_password", "manage_admin_password_login"]],
         ["Information and access", ["view_stored_users", "view_client_connection_time", "view_client_details", "view_ip_addresses", "view_server_logs", "view_server_info", "use_reserved_slots"]]
     ];
     let fields = groups_permission_fields.concat(groups_power_fields);
@@ -1335,8 +1340,7 @@ function groups__render_permissions(group, admin, values)
             control.disabled = !row_editable;
             control.setAttribute("aria-labelledby", label.id);
             // channel requirements and the actions each power controls
-            let channel_power_uses =
-            {
+            let channel_power_uses = {
                 talk_power: "send audio",
                 stream_power: "share a screen or video file",
                 channel_message_power: "send channel messages",
@@ -1522,6 +1526,24 @@ function groups__permissions_equal(expected, actual)
 }
 
 /**
+ * @brief marks the group tab that has unsaved edits
+ *
+ * @param string page -> server or channel
+ * @param boolean dirty -> whether the editor holds a draft
+ *
+ * @return void
+ */
+function groups__mark_tab(page, dirty)
+{
+    const tab = document.getElementById("groups-tab-" + page);
+    if (tab && tab.hasAttribute("data-unsaved") !== dirty)
+    {
+        tab.toggleAttribute("data-unsaved", dirty);
+        tab.setAttribute("aria-label", tab.textContent + (dirty ? ", unsaved changes" : ""));
+    }
+}
+
+/**
  * @brief keeps status text across ordinary membership and permission refreshes
  *
  * @param text -> status to retain and display
@@ -1532,6 +1554,7 @@ function groups__set_edit_status(text)
 {
     groups_window.edit_status = text;
     document.getElementById("groups-edit-status").textContent = text;
+    groups__mark_tab("server", !!groups_window.dirty);
 }
 
 /**
@@ -1612,9 +1635,7 @@ function groups__save_changes()
     let changed = !!group && group.group_id !== 0 && groups_window.dirty && !groups__permissions_equal(values, group.permissions);
     if (!changed)
     {
-        connection__send_message_object({ message: { type: "save_groups" } });
-        groups_window.dirty = false;
-        groups__set_edit_status("Save requested.");
+        groups__request_disk_save();
         return;
     }
     if (!groups__can_change_group("edit_group_permissions", group) || !groups__has_permission("view_group_permissions"))
@@ -1623,9 +1644,9 @@ function groups__save_changes()
         return;
     }
     if (!g_is_local_client_admin && Object.values(values.flags || {}).some(function(flags)
-    {
-        return flags.negate || flags.skip;
-    }))
+        {
+            return flags.negate || flags.skip;
+        }))
     {
         groups__set_edit_status("Only a full server administrator can save permissions containing Negate or Skip.");
         return;
@@ -1636,8 +1657,7 @@ function groups__save_changes()
         {
             continue;
         }
-        let setting =
-        {
+        let setting = {
             [name]: values[name],
             grants:
             {
@@ -1654,14 +1674,13 @@ function groups__save_changes()
             return;
         }
     }
-    groups_window.save_pending =
-    {
+    groups_window.save_pending = {
         group_id: group.group_id,
         permissions: values
     };
     groups_window.save_timer = setTimeout(function()
     {
-        groups__finish_save("Save was not confirmed. Your draft is kept; try Save changes again.");
+        groups__finish_save("Save unconfirmed. Choose Save changes to retry.");
     }, 10000);
     groups__set_edit_status("Saving changes…");
     groups__update_save_controls();
@@ -1687,7 +1706,7 @@ function groups__save_changes()
 function groups__permissions_saved(group_id, permissions)
 {
     let pending = groups_window.save_pending;
-    if (!pending || pending.group_id !== group_id || !groups__permissions_equal(pending.permissions, permissions))
+    if (!pending || pending.request_id || pending.group_id !== group_id || !groups__permissions_equal(pending.permissions, permissions))
     {
         return;
     }
@@ -1696,9 +1715,54 @@ function groups__permissions_saved(group_id, permissions)
         groups__finish_save("Changes were accepted, but you no longer have permission to request saving them.");
         return;
     }
-    connection__send_message_object({ message: { type: "save_groups" } });
+    groups__request_disk_save();
+}
+
+/**
+ * @brief waits for the disk result after the server applies the changes
+ *
+ * @return void
+ */
+function groups__request_disk_save()
+{
+    clearTimeout(groups_window.save_timer);
+    let request_id = ++groups_window.save_request_id;
+    groups_window.save_pending = { request_id };
+    groups_window.save_timer = setTimeout(function()
+    {
+        groups__finish_save("Save unconfirmed. Choose Save changes to retry.");
+    }, 10000);
+    groups__set_edit_status("Saving to disk...");
+    groups__update_save_controls();
+    connection__send_message_object({ message: { type: "save_groups", request_id } });
+}
+
+/**
+ * @brief ends the matching save and keeps the draft available on failure
+ *
+ * @param object message -> server result for this save request
+ *
+ * @return void
+ */
+function groups__receive_save_result(message)
+{
+    let pending = groups_window.save_pending;
+    if (!pending || !pending.request_id || pending.request_id !== message.request_id)
+    {
+        return;
+    }
+    if (message.saved !== true)
+    {
+        groups__finish_save("Changes are active but unsaved. Choose Save changes to retry.");
+        return;
+    }
+    if (message.sync_failed)
+    {
+        groups__finish_save("Saved, but a power loss could undo it. Choose Save changes to retry.");
+        return;
+    }
     groups_window.dirty = false;
-    groups__finish_save("Changes accepted. Save requested.");
+    groups__finish_save("Changes saved.");
 }
 
 /**
@@ -2075,6 +2139,24 @@ function groups__member_id(client)
 }
 
 /**
+ * @brief asks before removing a membership from the local identity
+ *
+ * @param object client -> member selected for removal
+ * @param string group_name -> group named in the confirmation
+ * @return boolean -> false if the local user cancels
+ */
+function groups__confirm_self_removal(client, group_name)
+{
+    let local = channel_tree__get_client_by_client_id(g_local_client_id);
+    let same_id = client.client_id != null && Number(client.client_id) === Number(g_local_client_id);
+    if (!same_id && (!local || groups__member_id(client) !== groups__member_id(local)))
+    {
+        return true;
+    }
+    return window.confirm("Remove yourself from " + group_name + "? You may lose permissions from this group.");
+}
+
+/**
  * @brief adds or removes the selected user from the selected group
  *
  * @param add -> true to assign the group, false to remove it
@@ -2092,10 +2174,12 @@ function groups__change_membership(add)
     {
         return entry && !entry.is_music_bot && groups__member_id(entry) === groups_window.member;
     });
-    if (!client || !groups__can_change_member(client, g_groups.find(function(group)
+    let group = g_groups.find(function(entry)
     {
-        return group.group_id === groups_window.selected;
-    }), add) || client.group_ids.includes(groups_window.selected) === add)
+        return entry.group_id === groups_window.selected;
+    });
+    if (!client || !groups__can_change_member(client, group, add) || client.group_ids.includes(groups_window.selected) === add
+        || (!add && !groups__confirm_self_removal(client, group.group_name)))
     {
         return;
     }
@@ -2187,8 +2271,17 @@ function groups__apply_admin_status(is_admin)
         return;
     }
     let button = document.getElementById("enter-server-settings");
-    button.style.display = g_is_local_client_admin ? "block" : "none";
+    server_settings_tab__refresh_access(groups_window.access);
     button.onclick = UI.enter_server_settings_onclick;
+    if (server_settings_waiting_for_admin && g_is_local_client_admin)
+    {
+        server_settings_waiting_for_admin = false;
+        UI.close_admin_password_context_button();
+        if (!is_server_settings_tab_visible)
+        {
+            button.click();
+        }
+    }
     if (!g_is_local_client_admin)
     {
         if (document.body.classList.contains("server-groups-admin-only"))
@@ -2197,7 +2290,10 @@ function groups__apply_admin_status(is_admin)
             document.getElementById("groups-icon-picker").close();
             document.getElementById("groups-dialog").close();
         }
-        document.getElementById("server-settings-tab").style.display = "none";
+        if (!server_settings_tab__can_edit_access())
+        {
+            UI.close_button_server_settings_onclick();
+        }
         groups_window.identities = [];
         g_icon_upload_queue.length = 0;
         g_icon_upload_in_flight_base64 = null;
@@ -2273,6 +2369,8 @@ function groups__can_change_member(client, group, add)
 function groups__apply_access(access)
 {
     let previously_allowed = groups__has_permission("view_group_members");
+    let could_view_addresses = groups__has_permission("view_ip_addresses");
+    let previous_access = groups_window.access;
     groups_window.access = access;
     moderation.channels.clear();
     moderation.clients.clear();
@@ -2282,6 +2380,7 @@ function groups__apply_access(access)
     {
         return;
     }
+    server_settings_tab__refresh_access(previous_access);
     groups__refresh_channel_controls();
     client_status__permissions_changed();
     if (!groups__has_permission("view_group_members"))
@@ -2302,6 +2401,16 @@ function groups__apply_access(access)
         document.getElementById("groups-log-text").value = "";
         document.getElementById("server-settings-log-textarea").value = "";
         document.getElementById("groups-log-dialog").close();
+    }
+    else if (could_view_addresses && !groups__has_permission("view_ip_addresses"))
+    {
+        // discard the previous log
+        document.getElementById("groups-log-text").value = "";
+        document.getElementById("server-settings-log-textarea").value = "";
+        if (document.getElementById("groups-log-dialog").open)
+        {
+            connection__send_message_object({ message: { type: "admin_log_request" } });
+        }
     }
     if (!groups__has_permission("view_server_info"))
     {
@@ -2408,8 +2517,7 @@ function groups__ask(question, action, name = null)
                 sibling.inert = true;
             }
         }
-        groups_window.question =
-        {
+        groups_window.question = {
             form: form,
             dialog: dialog,
             resolve: resolve,
@@ -2830,6 +2938,10 @@ function groups__open_assignment_menu(item)
                     groups__refresh_assignment_menu();
                     return;
                 }
+                if (!channel_groups__confirm_role_change(current, next_role))
+                {
+                    return;
+                }
                 moderation__send("moderate_client",
                 {
                     client_id: current.client_id,
@@ -2845,6 +2957,10 @@ function groups__open_assignment_menu(item)
                 if (!groups__can_change_member(current, group, add))
                 {
                     groups__refresh_assignment_menu();
+                    return;
+                }
+                if (!add && !groups__confirm_self_removal(current, group.group_name))
+                {
                     return;
                 }
                 moderation__send(add ? "add_group_to_client" : "remove_group_from_client",

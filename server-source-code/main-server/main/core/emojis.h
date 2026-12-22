@@ -1,3 +1,5 @@
+// this file declares server emoji storage and reaction image access
+
 #ifndef EMOJIS_H
 #define EMOJIS_H
 
@@ -13,6 +15,7 @@ boole emojis__remove(cstring id);
 boole emojis__is_id_valid(cstring id);
 cJSON *emojis__catalogue(void);
 cJSON *emojis__image(cstring id);
+boole emojis__is_restore_complete(void);
 cJSON *emojis__write(void);
 void emojis__load(cJSON *array);
 

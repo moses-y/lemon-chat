@@ -1,4 +1,5 @@
-// draws bounded channel display data inside the selected D3D11 game
+// this file draws the channel overlay with Direct3D 11
+
 #define COBJMACROS
 #include <windows.h>
 #include <d3d11.h>
@@ -17,6 +18,7 @@
 typedef HRESULT(STDMETHODCALLTYPE *desktop_present_fn)(IDXGISwapChain *, UINT, UINT);
 typedef HRESULT(STDMETHODCALLTYPE *desktop_resize_fn)(IDXGISwapChain *, UINT, UINT, UINT, DXGI_FORMAT, UINT);
 
+// file globals
 static HMODULE g_module;
 static LONG g_started;
 static LONG g_drawn_frames;

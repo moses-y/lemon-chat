@@ -1,0 +1,9 @@
+Fumble uses unmodified Mumble Default theme SVG icons.
+Source: https://github.com/mumble-voip/mumble/tree/v1.5.939/themes/Default
+Version: 1.5.939
+License: Unlicense. See LICENSE in this directory.
+
+Fumble control colours and states are adapted from Mumble Lite.
+Source: https://github.com/mumble-voip/mumble/blob/v1.5.939/themes/Default/Lite.qss
+Mumble Lite is based on MetroMumble by xPoke and Flat Mumble by xPaw.
+The stylesheet identifies its license as WTFPL.

@@ -1,3 +1,5 @@
+// this file encrypts and decrypts buffers with Trivium
+
 #ifndef LEMON_CIPHER_TRIVIUM_H
 #define LEMON_CIPHER_TRIVIUM_H
 

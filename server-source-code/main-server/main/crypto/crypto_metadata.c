@@ -1,3 +1,5 @@
+// this file encodes and decodes message metadata
+
 #include "../clib/clib.h"
 #include "keys_session.h"
 #include "ciphers.h"
@@ -6,21 +8,25 @@
 // private message contents remain encrypted by the clients
 #include "crypto_metadata.h"
 #include "../util.h"
-
 #include "../../third-party/dave-g-json/cJSON.h"
-#include "../../third-party/mbedtls-3.6.6/include/mbedtls/base64.h"
+#include <mbedtls/base64.h>
 #include "../../third-party/kokke-tiny-aes-c/aes.h"
-#include "../../third-party/mbedtls-3.6.6/include/mbedtls/hkdf.h"
-#include "../../third-party/mbedtls-3.6.6/include/mbedtls/md.h"
-#include "../../third-party/mbedtls-3.6.6/include/mbedtls/platform_util.h"
+#include <mbedtls/hkdf.h>
+#include <mbedtls/md.h>
+#include <mbedtls/platform_util.h>
 #include "../base.h"
 #include "../memory_manager.h"
-
 #include <stdio.h>
 #include <string.h>
 
-#define METADATA_IV_SIZE 16
-#define METADATA_PADDED_SIZE 1026
+// local defines
+#define LOCAL_DEFINE__METADATA_IV_SIZE 16
+#define LOCAL_DEFINE__METADATA_PADDED_SIZE 1026
+
+// static function declarations
+static boole _crypto_metadata_internal__tag(const crypto_session_keys_t *session, const char *iv, const char *data, uint8 *out, boole sending);
+static char *_crypto_metadata_internal__encrypt(const char *plaintext, int64 *out_size, const crypto_session_keys_t *session, const crypto_key_t *passwords, uint64 password_count);
+static boole _crypto_metadata_internal__is_flat_envelope(const char *text);
 
 #if AES_KEYLEN != 32 || CTR != 1
 #error "Application crypto requires tiny-AES configured for AES-256-CTR"
@@ -31,10 +37,10 @@
 /**
  * @brief copies password keys into a reference-counted snapshot
  *
- * @param const crypto_key_t * keys -> source key array, required when count is nonzero
+ * @param const crypto_key_t* keys -> source key array, required when count is nonzero
  * @param uint64 count -> key count from zero to 100
  *
- * @return crypto_password_set_t * -> owned snapshot with one reference, or NULL_POINTER on invalid input or allocation failure
+ * @return crypto_password_set_t* -> owned snapshot with one reference, or NULL_POINTER on invalid input or allocation failure
  */
 crypto_password_set_t *crypto_metadata__snapshot_passwords(const crypto_key_t *keys, uint64 count)
 {
@@ -65,9 +71,9 @@ crypto_password_set_t *crypto_metadata__snapshot_passwords(const crypto_key_t *k
 /**
  * @brief adds a reference to an existing password snapshot
  *
- * @param crypto_password_set_t * passwords -> live snapshot already held by the caller, or NULL_POINTER
+ * @param crypto_password_set_t* passwords -> live snapshot already held by the caller, or NULL_POINTER
  *
- * @return crypto_password_set_t * -> the same snapshot pointer
+ * @return crypto_password_set_t* -> the same snapshot pointer
  */
 crypto_password_set_t *crypto_metadata__retain_passwords(crypto_password_set_t *passwords)
 {
@@ -82,33 +88,54 @@ crypto_password_set_t *crypto_metadata__retain_passwords(crypto_password_set_t *
 /**
  * @brief releases a password snapshot and wipes it after its last reference
  *
- * @param crypto_password_set_t * passwords -> owned snapshot reference, or NULL_POINTER
+ * @param crypto_password_set_t* passwords -> owned snapshot reference, or NULL_POINTER
  *
  * @return void
  */
 void crypto_metadata__release_passwords(crypto_password_set_t *passwords)
 {
-    // free after last reference
+    // erase on final release
     if (passwords != NULL_POINTER && atomic_fetch_sub_explicit(&passwords->references, 1, memory_order_acq_rel) == 1)
     {
-        ciphers__clear(passwords, sizeof(*passwords) + passwords->count * sizeof(crypto_key_t));
         memorymanager__free((nuint)passwords);
     }
 }
 
-static char *_crypto_metadata_internal__encrypt(const char *plaintext, int64 *out_size, const crypto_session_keys_t *session, const crypto_key_t *passwords, uint64 password_count);
+/**
+ * @brief calculates the allocation needed for a padded metadata envelope
+ *
+ * @param uint64 length -> plaintext byte count without the terminator
+ *
+ * @return uint64 -> capacity including the terminator or zero on overflow
+ */
+uint64 crypto_metadata__envelope_capacity(uint64 length)
+{
+    uint64 padded = 0;
+    uint64 groups = 0;
+    uint64 overhead = 0;
+
+    // include IV, tag and JSON
+    overhead = sizeof("{\"iv\":\"\",\"data\":\"\",\"tag\":\"\"}") + 24 + 44;
+    padded = length < LOCAL_DEFINE__METADATA_PADDED_SIZE ? LOCAL_DEFINE__METADATA_PADDED_SIZE : length;
+    groups = padded / 3 + (padded % 3 != 0);
+    if (groups > (SIZE_MAX - overhead) / 4)
+    {
+        return 0;
+    }
+    return groups * 4 + overhead;
+}
 
 /**
- * @brief encrypts a metadata message using a connection password snapshot
- * release the result with memorymanager__free
- * session keys and relevant server settings must remain stable
+ * @brief encrypts metadata using the connection snapshot
  *
- * @param const char * plaintext -> terminated message text
- * @param int64 * out_size -> receives envelope bytes including the final zero, or zero on failure
- * @param const crypto_session_keys_t * session -> ready session keys, or NULL_POINTER before agreement
- * @param const crypto_password_set_t * passwords -> stable password snapshot, or NULL_POINTER for no password layers
+ * @param const char* plaintext -> terminated message text
+ * @param int64* out_size -> receives envelope bytes including the final zero, or zero on failure
+ * @param const crypto_session_keys_t* session -> ready session keys, or NULL_POINTER before agreement
+ * @param const crypto_password_set_t* passwords -> stable password snapshot, or NULL_POINTER for no password layers
  *
- * @return char * -> allocated envelope or NULL_POINTER on failure
+ * @attention keep the session keys and settings stable and release the result with memorymanager__free
+ *
+ * @return char* -> allocated envelope or NULL_POINTER on failure
  */
 char *crypto_metadata__encrypt_for_connection(const char *plaintext, int64 *out_size, const crypto_session_keys_t *session, const crypto_password_set_t *passwords)
 {
@@ -117,35 +144,32 @@ char *crypto_metadata__encrypt_for_connection(const char *plaintext, int64 *out_
 
 // legacy helper for callers holding the settings lock. Socket queues always use snapshots
 /**
- * @brief encrypts a metadata message using the current server password keys
- * release the result with memorymanager__free
- * session keys and server settings must remain stable
+ * @brief encrypts metadata using the current server keys
  *
- * @param const char * plaintext -> terminated message text
- * @param int64 * out_size -> receives envelope bytes including the final zero, or zero on failure
- * @param const crypto_session_keys_t * session -> ready session keys, or NULL_POINTER before agreement
+ * @param const char* plaintext -> terminated message text
+ * @param int64* out_size -> receives envelope bytes including the final zero, or zero on failure
+ * @param const crypto_session_keys_t* session -> ready session keys, or NULL_POINTER before agreement
  *
- * @return char * -> allocated envelope or NULL_POINTER on failure
+ * @attention keep the session keys and settings stable and release the result with memorymanager__free
+ *
+ * @return char* -> allocated envelope or NULL_POINTER on failure
  */
 char *crypto_metadata__encrypt(const char *plaintext, int64 *out_size, const crypto_session_keys_t *session)
 {
     return _crypto_metadata_internal__encrypt(plaintext, out_size, session, g_server_settings.keys, g_server_settings.keys_count);
 }
 
-// declarations
-static boole _crypto_metadata_internal__tag(const crypto_session_keys_t *session, const char *iv, const char *data, ubyte *out, boole sending);
-
 /**
  * @brief copies key bytes and records the selected cipher or authentication method
  *
  * @param crypto_key_t* key -> structure to fill. It is cleared if the type or byte count is unsupported
  * @param crypto_key_type_t type -> method the key will be used with
- * @param const ubyte* bytes -> key bytes to copy. The caller keeps this buffer
+ * @param const uint8* bytes -> key bytes to copy. The caller keeps this buffer
  * @param uint64 size -> number of bytes in the supplied key
  *
  * @return boole -> 1 when the key is ready, or 0 when an argument, key type, or key size is invalid
  */
-boole crypto_metadata__key_init(crypto_key_t *key, crypto_key_type_t type, const ubyte *bytes, uint64 size)
+boole crypto_metadata__key_init(crypto_key_t *key, crypto_key_type_t type, const uint8 *bytes, uint64 size)
 {
     crypto_key_t initialized = { 0 };
 
@@ -207,9 +231,11 @@ boole crypto_metadata__key_init(crypto_key_t *key, crypto_key_type_t type, const
  */
 boole crypto_metadata__key_from_password(crypto_key_t *key, crypto_key_type_t type, const char *password)
 {
-    ubyte digest[32] = { 0 };
-    const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    uint8 digest[32] = { 0 };
+    const mbedtls_md_info_t *md = NULL_POINTER;
     int64 result = 0;
+
+    md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
 
     // check the argument
     if (key == NULL)
@@ -221,9 +247,9 @@ boole crypto_metadata__key_from_password(crypto_key_t *key, crypto_key_type_t ty
     clib__memset(key, 0, sizeof(*key));
 
     // hash the password into 32 key bytes, matching the client
-    if (ciphers__name(type) != NULL && password != NULL && md != NULL)
+    if (ciphers__name(type) != NULL_POINTER && password != NULL_POINTER && password[0] != 0 && md != NULL_POINTER)
     {
-        if (mbedtls_md(md, (const ubyte *)password, clib__strlen(password), digest) == 0)
+        if (mbedtls_md(md, (const uint8 *)password, clib__strlen(password), digest) == 0)
         {
             result = crypto_metadata__key_init(key, type, digest, sizeof(digest));
         }
@@ -236,8 +262,6 @@ boole crypto_metadata__key_from_password(crypto_key_t *key, crypto_key_type_t ty
 
 /**
  * @brief overwrites the session's AES and HMAC keys with zeroes
- *
- * the wipe remains even when compiler optimization is enabled
  *
  * @param crypto_session_keys_t* keys -> structure containing the key bytes to clear. NULL is allowed
  *
@@ -254,8 +278,6 @@ void crypto_metadata__clear_session_keys(crypto_session_keys_t *keys)
 /**
  * @brief derives the connection encryption and authentication keys from the shared secret
  *
- * the client uses the same salt, labels, and text representation to produce the same two keys
- *
  * @param const char* shared_secret -> nonempty, terminated decimal text of the Diffie Hellman shared secret
  * @param crypto_session_keys_t* keys -> structure to fill. It is cleared on failure
  *
@@ -263,12 +285,14 @@ void crypto_metadata__clear_session_keys(crypto_session_keys_t *keys)
  */
 boole crypto_metadata__derive_session_keys(const char *shared_secret, crypto_session_keys_t *keys)
 {
-    static const ubyte salt[] = "lemonchat-hkdf-salt-v1";
-    static const ubyte info[] = "lemonchat-dh-keys-v1";
-    ubyte material[64] = { 0 };
-    const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    static const uint8 salt[] = "lemonchat-hkdf-salt-v1";
+    static const uint8 info[] = "lemonchat-dh-keys-v1";
+    uint8 material[64] = { 0 };
+    const mbedtls_md_info_t *md = NULL_POINTER;
     boole result = FALSE;
-    boole status = FALSE;
+    boole succeeded = FALSE;
+
+    md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
 
     // check the argument
     if (keys == NULL)
@@ -280,34 +304,34 @@ boole crypto_metadata__derive_session_keys(const char *shared_secret, crypto_ses
     crypto_metadata__clear_session_keys(keys);
 
     // match the client's decimal secret, salt and derivation labels
-    status = shared_secret != NULL;
-    if (status == TRUE)
+    succeeded = shared_secret != NULL;
+    if (succeeded == TRUE)
     {
-        status = shared_secret[0] != '\0';
+        succeeded = shared_secret[0] != '\0';
     }
-    if (status == TRUE)
+    if (succeeded == TRUE)
     {
-        status = md != NULL;
+        succeeded = md != NULL;
     }
 
     // create the key material
-    if (status == TRUE)
+    if (succeeded == TRUE)
     {
-        status = mbedtls_hkdf(md, salt, sizeof(salt) - 1, (const ubyte *)shared_secret, clib__strlen(shared_secret), info, sizeof(info) - 1, material, sizeof(material)) == 0;
+        succeeded = mbedtls_hkdf(md, salt, sizeof(salt) - 1, (const uint8 *)shared_secret, clib__strlen(shared_secret), info, sizeof(info) - 1, material, sizeof(material)) == 0;
     }
 
     // store the two keys
-    if (status == TRUE)
+    if (succeeded == TRUE)
     {
-        status = crypto_metadata__key_init(&keys->encryption, CRYPTO_KEY_AES_256_CTR, material, 32) != 0;
+        succeeded = crypto_metadata__key_init(&keys->encryption, CRYPTO_KEY_AES_256_CTR, material, 32) != 0;
     }
-    if (status == TRUE)
+    if (succeeded == TRUE)
     {
-        status = crypto_metadata__key_init(&keys->authentication, CRYPTO_KEY_HMAC_SHA256, material + 32, 32) != 0;
+        succeeded = crypto_metadata__key_init(&keys->authentication, CRYPTO_KEY_HMAC_SHA256, material + 32, 32) != 0;
     }
 
     // mark ready or clear
-    if (status == TRUE)
+    if (succeeded == TRUE)
     {
         keys->is_ready = 1;
         result = TRUE;
@@ -326,15 +350,15 @@ boole crypto_metadata__derive_session_keys(const char *shared_secret, crypto_ses
  * @brief encrypts or decrypts the supplied bytes using the method recorded in the key
  *
  * @param const crypto_key_t* key -> key and encryption method to use
- * @param const ubyte* nonce -> starting value for this operation. AES-256-CTR requires 16 bytes
+ * @param const uint8* nonce -> starting value for this operation. AES-256-CTR requires 16 bytes
  * @param uint64 nonce_size -> number of bytes in the starting value
- * @param ubyte* data -> buffer whose contents are replaced with the result
+ * @param uint8* data -> buffer whose contents are replaced with the result
  * @param uint64 size -> number of bytes to encrypt or decrypt
  * @param crypto_direction_t direction -> CRYPTO_ENCRYPT to encrypt or CRYPTO_DECRYPT to decrypt
  *
  * @return boole -> 1 when the bytes were processed, or 0 when the arguments, key type, or starting value are invalid
  */
-boole crypto_metadata__crypt(const crypto_key_t *key, const ubyte *nonce, uint64 nonce_size, ubyte *data, uint64 size, crypto_direction_t direction)
+boole crypto_metadata__crypt(const crypto_key_t *key, const uint8 *nonce, uint64 nonce_size, uint8 *data, uint64 size, crypto_direction_t direction)
 {
     struct AES_ctx aes = { 0 };
 
@@ -379,9 +403,9 @@ boole crypto_metadata__crypt(const crypto_key_t *key, const ubyte *nonce, uint64
  *
  * @param const crypto_key_t* keys -> array of keys in encryption order. May be NULL when count is zero
  * @param uint64 count -> number of keys to apply
- * @param const ubyte* nonce -> starting value supplied to each encryption method
+ * @param const uint8* nonce -> starting value supplied to each encryption method
  * @param uint64 nonce_size -> number of bytes in the starting value
- * @param ubyte* data -> buffer changed by each encryption or decryption step
+ * @param uint8* data -> buffer changed by each encryption or decryption step
  * @param uint64 size -> number of bytes to process in the buffer
  * @param crypto_direction_t direction -> CRYPTO_ENCRYPT for stored order or CRYPTO_DECRYPT for reverse order
  *
@@ -389,7 +413,7 @@ boole crypto_metadata__crypt(const crypto_key_t *key, const ubyte *nonce, uint64
  *
  * @return boole -> 1 when all keys were applied, including an empty key array; 0 when an argument or a step fails
  */
-boole crypto_metadata__crypt_layers(const crypto_key_t *keys, uint64 count, const ubyte *nonce, uint64 nonce_size, ubyte *data, uint64 size, crypto_direction_t direction)
+boole crypto_metadata__crypt_layers(const crypto_key_t *keys, uint64 count, const uint8 *nonce, uint64 nonce_size, uint8 *data, uint64 size, crypto_direction_t direction)
 {
     uint64 i = 0;
     uint64 index = 0;
@@ -416,19 +440,21 @@ boole crypto_metadata__crypt_layers(const crypto_key_t *keys, uint64 count, cons
  * @brief calculates the authentication value for two consecutive pieces of data
  *
  * @param const crypto_key_t* key -> HMAC-SHA256 key used to check the data
- * @param const ubyte* first -> first piece of data. May be NULL when first_size is zero
+ * @param const uint8* first -> first piece of data. May be NULL when first_size is zero
  * @param uint64 first_size -> number of bytes in the first piece
- * @param const ubyte* second -> second piece of data. May be NULL when second_size is zero
+ * @param const uint8* second -> second piece of data. May be NULL when second_size is zero
  * @param uint64 second_size -> number of bytes in the second piece
- * @param ubyte* out_tag -> caller owned buffer with room for the 32 byte result
+ * @param uint8* out_tag -> caller owned buffer with room for the 32 byte result
  *
  * @return boole -> 1 when the check value was written, or 0 when the arguments are invalid or calculation fails
  */
-boole crypto_metadata__hmac_sha256(const crypto_key_t *key, const ubyte *first, uint64 first_size, const ubyte *second, uint64 second_size, ubyte *out_tag)
+boole crypto_metadata__hmac_sha256(const crypto_key_t *key, const uint8 *first, uint64 first_size, const uint8 *second, uint64 second_size, uint8 *out_tag)
 {
-    const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    const mbedtls_md_info_t *md = NULL_POINTER;
     mbedtls_md_context_t context;
     int64 result = 0;
+
+    md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
 
     // check the key
     if (key == NULL)
@@ -474,15 +500,15 @@ boole crypto_metadata__hmac_sha256(const crypto_key_t *key, const ubyte *first, 
 /**
  * @brief compares every byte of two buffers without stopping at the first difference
  *
- * @param const ubyte* left -> first buffer, readable for size bytes
- * @param const ubyte* right -> second buffer, readable for size bytes
+ * @param const uint8* left -> first buffer, readable for size bytes
+ * @param const uint8* right -> second buffer, readable for size bytes
  * @param uint64 size -> number of bytes to compare
  *
  * @return boole -> 1 when all compared bytes match, including when size is zero. Otherwise 0
  */
-boole crypto_metadata__equal(const ubyte *left, const ubyte *right, uint64 size)
+boole crypto_metadata__equal(const uint8 *left, const uint8 *right, uint64 size)
 {
-    ubyte difference = 0;
+    uint8 difference = 0;
     uint64 i = 0;
 
     // compare every byte
@@ -494,217 +520,7 @@ boole crypto_metadata__equal(const ubyte *left, const ubyte *right, uint64 size)
 }
 
 /**
- * @brief authenticates the encoded IV followed by the encoded ciphertext
- *
- * @param const crypto_session_keys_t* session -> connection keys containing the authentication key
- * @param const char* iv -> terminated base64 text of the message IV
- * @param const char* data -> terminated base64 text of the encrypted message
- * @param ubyte* out -> buffer receiving the 32 byte tag
- * @param boole sending -> TRUE for an outgoing message, FALSE for an incoming message
- *
- * @return boole -> TRUE if the tag was calculated successfully
- */
-static boole _crypto_metadata_internal__tag(const crypto_session_keys_t *session, const char *iv, const char *data, ubyte *out, boole sending)
-{
-    crypto_key_t incoming;
-    const crypto_key_t *key = &session->authentication;
-    boole result = FALSE;
-
-    // choose the HMAC key
-    if (session->negotiated.count != 0 && sending == FALSE)
-    {
-        crypto_metadata__key_init(&incoming, CRYPTO_KEY_HMAC_SHA256, session->negotiated.client_mac, 32);
-        key = &incoming;
-    }
-
-    // calculate the tag
-    result = crypto_metadata__hmac_sha256(key, (const ubyte *)iv, clib__strlen(iv), (const ubyte *)data, clib__strlen(data), out);
-    ciphers__clear(&incoming, sizeof(incoming));
-    return result;
-}
-
-/**
- * @brief encrypts metadata and builds its JSON envelope
- *
- * @param const char* plaintext -> terminated message text. The caller keeps the buffer
- * @param int64* out_size -> receives the JSON byte count including its final zero byte, or zero on failure
- * @param const crypto_session_keys_t* session -> ready connection keys, or NULL before key agreement
- * @param const crypto_key_t* passwords -> server password keys to apply first
- * @param uint64 password_count -> number of server password keys
- *
- * @attention the supplied keys and server settings must remain stable during encryption
- *
- * @return char* -> allocated JSON text, or NULL_POINTER on failure. Release with memorymanager__free
- */
-static char *_crypto_metadata_internal__encrypt(const char *plaintext, int64 *out_size, const crypto_session_keys_t *session, const crypto_key_t *passwords, uint64 password_count)
-{
-    uint64 text_size = 0;
-    uint64 buffer_size = 0;
-    uint64 encoded_capacity = 0;
-    size_t written = 0; // mbedTLS writes through size_t*
-    uint64 envelope_capacity = 0;
-    int64 envelope_size = 0;
-    ubyte iv[METADATA_IV_SIZE] = { 0 };
-    ubyte tag[32] = { 0 };
-    ubyte iv_base64[25] = { 0 };
-    ubyte tag_base64[45] = { 0 };
-    ubyte *buffer = NULL_POINTER;
-    ubyte *encoded = NULL_POINTER;
-    char *envelope = NULL_POINTER;
-    boole status0 = FALSE;
-    boole status1 = FALSE;
-    boole status2 = FALSE;
-
-    // check the output pointer
-    if (out_size == NULL_POINTER)
-    {
-        return NULL_POINTER;
-    }
-    *out_size = 0;
-
-    // check the text
-    status0 = plaintext == NULL_POINTER;
-    if (status0 == TRUE)
-    {
-        return NULL_POINTER;
-    }
-
-    // check session and limit
-    if (session != NULL_POINTER)
-    {
-        status0 = session->is_ready == FALSE;
-    }
-    status1 = g_server_settings.websocket_message_max_length <= 0;
-    if (status0 == TRUE || status1 == TRUE)
-    {
-        return NULL_POINTER;
-    }
-
-    // check the padded size before calculating the Base64 buffer size
-    text_size = clib__strlen(plaintext);
-    buffer_size = text_size < METADATA_PADDED_SIZE ? METADATA_PADDED_SIZE : text_size;
-    status0 = buffer_size > (uint64)g_server_settings.websocket_message_max_length;
-    status1 = buffer_size > (SIZE_MAX - 2) / 4;
-    if (status0 == TRUE || status1 == TRUE)
-    {
-        return NULL_POINTER;
-    }
-
-    // check the base64 size
-    encoded_capacity = 4 * ((buffer_size + 2) / 3) + 1;
-    status0 = encoded_capacity > (uint64)g_server_settings.websocket_message_max_length;
-    if (status0 == TRUE)
-    {
-        return NULL_POINTER;
-    }
-
-    // generate a fresh IV for this encrypted request
-    status0 = util__fill_secure_random_bytes(iv, sizeof(iv)) == FALSE;
-    if (status0 == TRUE)
-    {
-        return NULL_POINTER;
-    }
-
-    // zeroed allocation supplies the message padding
-    buffer = (ubyte *)memorymanager__allocate(buffer_size, MEMALLOC_TYPE_ENCRYPT);
-    encoded = (ubyte *)memorymanager__allocate(encoded_capacity, MEMALLOC_TYPE_ENCRYPT);
-    status0 = buffer == NULL_POINTER;
-    status1 = encoded == NULL_POINTER;
-    if (status0 == TRUE || status1 == TRUE)
-    {
-        goto done;
-    }
-    clib__memcpy(buffer, plaintext, text_size);
-
-    // apply server password keys before connection keys
-    if (!crypto_metadata__crypt_layers(passwords, password_count, iv, sizeof(iv), buffer, buffer_size, CRYPTO_ENCRYPT))
-    {
-        goto done;
-    }
-    if (session != NULL_POINTER)
-    {
-        status0 = crypto_metadata__crypt_session(session, iv, sizeof(iv), buffer, buffer_size, CRYPTO_ENCRYPT) != 0;
-        if (status0 == FALSE)
-        {
-            goto done;
-        }
-    }
-
-    // encode the encrypted bytes as text for the JSON envelope
-    status0 = mbedtls_base64_encode(encoded, encoded_capacity, &written, buffer, buffer_size) == 0;
-    if (status0 == FALSE)
-    {
-        goto done;
-    }
-    status0 = mbedtls_base64_encode(iv_base64, sizeof(iv_base64), &written, iv, sizeof(iv)) == 0;
-    if (status0 == FALSE)
-    {
-        goto done;
-    }
-
-    // authenticate the base64 fields with the connection's HMAC key
-    if (session != NULL_POINTER)
-    {
-        status0 = _crypto_metadata_internal__tag(session, (char *)iv_base64, (char *)encoded, tag, TRUE) != 0;
-        if (status0 == FALSE)
-        {
-            goto done;
-        }
-        status0 = mbedtls_base64_encode(tag_base64, sizeof(tag_base64), &written, tag, sizeof(tag)) == 0;
-        if (status0 == FALSE)
-        {
-            goto done;
-        }
-    }
-
-    // allocate the envelope
-    envelope_capacity = encoded_capacity + sizeof(iv_base64) + sizeof(tag_base64) + 40;
-    envelope = (char *)memorymanager__allocate(envelope_capacity, MEMALLOC_TYPE_ENCRYPT);
-    if (envelope == NULL_POINTER)
-    {
-        goto done;
-    }
-
-    // base64 fields need no JSON escaping
-    if (session != NULL_POINTER)
-    {
-        envelope_size = clib__string_format(envelope, envelope_capacity, "{\"iv\":\"%s\",\"data\":\"%s\",\"tag\":\"%s\"}", iv_base64, encoded, tag_base64);
-    }
-    else
-    {
-        envelope_size = clib__string_format(envelope, envelope_capacity, "{\"iv\":\"%s\",\"data\":\"%s\"}", iv_base64, encoded);
-    }
-
-    // check the envelope size
-    status0 = envelope_size <= 0;
-    status1 = (uint64)envelope_size >= envelope_capacity;
-    status2 = envelope_size > g_server_settings.websocket_message_max_length;
-    if (status0 == TRUE || status1 == TRUE || status2 == TRUE)
-    {
-        memorymanager__free((nuint)envelope);
-        envelope = NULL_POINTER;
-        goto done;
-    }
-
-    // set the output size
-    *out_size = envelope_size + 1;
-
-done:
-    // free the buffers
-    if (buffer != NULL_POINTER)
-    {
-        memorymanager__free((nuint)buffer);
-    }
-    if (encoded != NULL_POINTER)
-    {
-        memorymanager__free((nuint)encoded);
-    }
-    return envelope;
-}
-
-/**
- * @brief derives temporary connection keys, encrypts metadata, and erases those temporary keys
- *        afterward
+ * @brief encrypts metadata with temporary connection keys
  *
  * @param const char* plaintext -> terminated metadata text to encrypt
  * @param int64* out_size -> receives the JSON byte count including its final zero byte, or zero on failure
@@ -741,6 +557,407 @@ char *crypto_metadata__encrypt_with_secret(const char *plaintext, int64 *out_siz
 }
 
 /**
+ * @brief checks an incoming metadata message and decrypts it into text the server can read
+ *
+ * @param const client_t* client -> existing client whose connection keys and login state apply to this message
+ * @param const char* envelope_text -> terminated JSON text containing the encoded starting value, encrypted data, and required check value
+ * @param uint8* out -> caller owned buffer that receives terminated plaintext and is cleared on failure
+ * @param uint64 capacity -> size of out in bytes, including space for the final zero byte
+ *
+ * @attention the caller must keep the client and its keys stable, normally by holding the clients lock. Messages after key agreement must include a valid check value
+ *
+ * @return boole -> TRUE when the message was checked and decrypted, or FALSE when it is invalid or cannot fit
+ */
+boole crypto_metadata__decrypt_from_client(const client_t *client, const char *envelope_text, uint8 *out, uint64 capacity)
+{
+    cJSON *field = NULL_POINTER;
+    uint64 fields = 0;
+    uint8 iv[LOCAL_DEFINE__METADATA_IV_SIZE] = { 0 };
+    uint8 expected_tag[32] = { 0 };
+    uint8 expected_tag_base64[45] = { 0 };
+    size_t written = 0; // mbedTLS writes through size_t*
+    size_t decoded_size = 0; // mbedTLS writes through size_t*
+    cJSON *envelope = NULL_POINTER;
+    cJSON *iv_item = NULL_POINTER;
+    cJSON *data_item = NULL_POINTER;
+    cJSON *tag_item = NULL_POINTER;
+    const crypto_session_keys_t *session = NULL_POINTER;
+    crypto_session_keys_t temporary_session = { 0 };
+    boole result = FALSE;
+
+    // check the output buffer
+    if (out == NULL_POINTER || capacity == 0 || capacity > SIZE_MAX)
+    {
+        return FALSE;
+    }
+
+    // clear the output buffer
+    clib__memset(out, 0, capacity);
+
+    // check text and client
+    if (envelope_text == NULL_POINTER || client == NULL_POINTER)
+    {
+        return FALSE;
+    }
+
+    // client must exist
+    if (client->is_existing == FALSE)
+    {
+        return FALSE;
+    }
+
+    // check the envelope structure
+    if (!_crypto_metadata_internal__is_flat_envelope(envelope_text))
+    {
+        goto done;
+    }
+
+    // read the JSON
+    envelope = cJSON_ParseWithOpts(envelope_text, NULL_POINTER, TRUE);
+    if (!cJSON_IsObject(envelope))
+    {
+        goto done;
+    }
+
+    // check the field names
+    cJSON_ArrayForEach(field, envelope)
+    {
+        if (!field->string || !cJSON_IsString(field) || cJSON_GetObjectItemCaseSensitive(envelope, field->string) != field || (strcmp(field->string, "iv") != 0 && strcmp(field->string, "data") != 0 && strcmp(field->string, "tag") != 0))
+        {
+            goto done;
+        }
+        fields++;
+    }
+
+    // check the field count
+    if (fields < 2 || fields > 3)
+    {
+        goto done;
+    }
+
+    // find IV and data
+    iv_item = cJSON_GetObjectItemCaseSensitive(envelope, "iv");
+    data_item = cJSON_GetObjectItemCaseSensitive(envelope, "data");
+    if (!cJSON_IsString(iv_item) || !cJSON_IsString(data_item))
+    {
+        goto done;
+    }
+
+    // decode the IV
+    if (clib__strlen(iv_item->valuestring) != 24)
+    {
+        goto done;
+    }
+    if (mbedtls_base64_decode(iv, sizeof(iv), &written, (const uint8 *)iv_item->valuestring, clib__strlen(iv_item->valuestring)) != 0)
+    {
+        goto done;
+    }
+    if (written != sizeof(iv))
+    {
+        goto done;
+    }
+
+    // check the message tag
+    if (client->is_dh_shared_secret_agreed_upon)
+    {
+        // choose the session keys
+        session = &client->session_keys;
+        if (!session->is_ready)
+        {
+            if (!crypto_metadata__derive_session_keys(client->dh_shared_secret, &temporary_session))
+            {
+                goto done;
+            }
+            session = &temporary_session;
+        }
+
+        // find the tag
+        tag_item = cJSON_GetObjectItemCaseSensitive(envelope, "tag");
+
+        // require authentication after key exchange
+        if (!cJSON_IsString(tag_item))
+        {
+            goto done;
+        }
+
+        // check the tag length
+        if (clib__strlen(tag_item->valuestring) != 44)
+        {
+            goto done;
+        }
+
+        // calculate the expected tag
+        if (!_crypto_metadata_internal__tag(session, iv_item->valuestring, data_item->valuestring, expected_tag, FALSE))
+        {
+            goto done;
+        }
+
+        // convert tag to base64
+        if (mbedtls_base64_encode(expected_tag_base64, sizeof(expected_tag_base64), &written, expected_tag, sizeof(expected_tag)) != 0)
+        {
+            goto done;
+        }
+
+        // compare the tags
+        if (!crypto_metadata__equal(expected_tag_base64, (const uint8 *)tag_item->valuestring, 44))
+        {
+            goto done;
+        }
+    }
+
+    // decode within the buffer and leave room for the string terminator
+    if (mbedtls_base64_decode(out, capacity - 1, &decoded_size, (const uint8 *)data_item->valuestring, clib__strlen(data_item->valuestring)) != 0)
+    {
+        goto done;
+    }
+
+    // remove server password layers before the connection layer
+    if (!crypto_metadata__crypt_layers(client->password_keys != NULL_POINTER ? client->password_keys->keys : NULL_POINTER, client->password_keys != NULL_POINTER ? client->password_keys->count : 0, iv, sizeof(iv), out, decoded_size, CRYPTO_DECRYPT))
+    {
+        goto done;
+    }
+    if (session != NULL_POINTER)
+    {
+        if (!crypto_metadata__crypt_session(session, iv, sizeof(iv), out, decoded_size, CRYPTO_DECRYPT))
+        {
+            goto done;
+        }
+    }
+
+    // end the string
+    out[decoded_size] = '\0';
+    result = TRUE;
+
+done:
+    // clear output on failure
+    if (!result)
+    {
+        clib__memset(out, 0, capacity);
+    }
+
+    // free JSON and keys
+    cJSON_Delete(envelope);
+    crypto_metadata__clear_session_keys(&temporary_session);
+    return result;
+}
+
+/**
+ * @brief applies negotiated connection keys or the legacy single key
+ *
+ * @param const crypto_session_keys_t* session -> connection keys to use
+ * @param const uint8* nonce -> starting value for the cipher
+ * @param uint64 nonce_size -> number of nonce bytes. Negotiated layers require 16
+ * @param uint8* data -> buffer to transform in place
+ * @param uint64 size -> number of buffer bytes
+ * @param crypto_direction_t direction -> CRYPTO_ENCRYPT for outgoing data, CRYPTO_DECRYPT for incoming data
+ *
+ * @return boole -> TRUE if every cipher operation succeeded
+ */
+boole crypto_metadata__crypt_session(const crypto_session_keys_t *session, const uint8 *nonce, uint64 nonce_size, uint8 *data, uint64 size, crypto_direction_t direction)
+{
+    // use the negotiated layers
+    if (session->negotiated.count != 0)
+    {
+        return nonce_size == 16 && keys_session__crypt(&session->negotiated, direction == CRYPTO_ENCRYPT, direction == CRYPTO_ENCRYPT, nonce, data, size);
+    }
+
+    // use the single key
+    return crypto_metadata__crypt(&session->encryption, nonce, nonce_size, data, size, direction);
+}
+
+/**
+ * @brief authenticates the encoded IV followed by the encoded ciphertext
+ *
+ * @param const crypto_session_keys_t* session -> connection keys containing the authentication key
+ * @param const char* iv -> terminated base64 text of the message IV
+ * @param const char* data -> terminated base64 text of the encrypted message
+ * @param uint8* out -> buffer receiving the 32 byte tag
+ * @param boole sending -> TRUE for an outgoing message, FALSE for an incoming message
+ *
+ * @return boole -> TRUE if the tag was calculated successfully
+ */
+static boole _crypto_metadata_internal__tag(const crypto_session_keys_t *session, const char *iv, const char *data, uint8 *out, boole sending)
+{
+    crypto_key_t incoming;
+    const crypto_key_t *key = NULL_POINTER;
+    boole result = FALSE;
+
+    key = &session->authentication;
+
+    // choose the HMAC key
+    if (session->negotiated.count != 0 && sending == FALSE)
+    {
+        crypto_metadata__key_init(&incoming, CRYPTO_KEY_HMAC_SHA256, session->negotiated.client_mac, 32);
+        key = &incoming;
+    }
+
+    // calculate the tag
+    result = crypto_metadata__hmac_sha256(key, (const uint8 *)iv, clib__strlen(iv), (const uint8 *)data, clib__strlen(data), out);
+    ciphers__clear(&incoming, sizeof(incoming));
+    return result;
+}
+
+/**
+ * @brief encrypts metadata and builds its JSON envelope
+ *
+ * @param const char* plaintext -> terminated message text. The caller keeps the buffer
+ * @param int64* out_size -> receives the JSON byte count including its final zero byte, or zero on failure
+ * @param const crypto_session_keys_t* session -> ready connection keys, or NULL before key agreement
+ * @param const crypto_key_t* passwords -> server password keys to apply first
+ * @param uint64 password_count -> number of server password keys
+ *
+ * @attention the supplied keys and server settings must remain stable during encryption
+ *
+ * @return char* -> allocated JSON text, or NULL_POINTER on failure. Release with memorymanager__free
+ */
+static char *_crypto_metadata_internal__encrypt(const char *plaintext, int64 *out_size, const crypto_session_keys_t *session, const crypto_key_t *passwords, uint64 password_count)
+{
+    uint64 text_size_bytes = 0;
+    uint64 buffer_size_bytes = 0;
+    uint64 encoded_capacity_bytes = 0;
+    size_t written = 0; // mbedTLS writes through size_t*
+    uint64 envelope_capacity_bytes = 0;
+    int64 envelope_size_bytes = 0;
+    uint8 iv[LOCAL_DEFINE__METADATA_IV_SIZE] = { 0 };
+    uint8 tag[32] = { 0 };
+    uint8 iv_base64[25] = { 0 };
+    uint8 tag_base64[45] = { 0 };
+    uint8 *buffer = NULL_POINTER;
+    uint8 *encoded = NULL_POINTER;
+    char *envelope = NULL_POINTER;
+
+    // check the output pointer
+    if (out_size == NULL_POINTER)
+    {
+        return NULL_POINTER;
+    }
+    *out_size = 0;
+
+    // check the text
+    if (plaintext == NULL_POINTER)
+    {
+        return NULL_POINTER;
+    }
+
+    // check session and limit
+    if ((session != NULL_POINTER && session->is_ready == FALSE) || g_server_settings.websocket_message_max_length <= 0)
+    {
+        return NULL_POINTER;
+    }
+
+    // check the padded size before calculating the Base64 buffer size
+    text_size_bytes = clib__strlen(plaintext);
+    buffer_size_bytes = text_size_bytes < LOCAL_DEFINE__METADATA_PADDED_SIZE ? LOCAL_DEFINE__METADATA_PADDED_SIZE : text_size_bytes;
+    if (buffer_size_bytes > (uint64)g_server_settings.websocket_message_max_length || buffer_size_bytes > (SIZE_MAX - 2) / 4)
+    {
+        return NULL_POINTER;
+    }
+
+    // check the base64 size
+    encoded_capacity_bytes = 4 * ((buffer_size_bytes + 2) / 3) + 1;
+    if (encoded_capacity_bytes > (uint64)g_server_settings.websocket_message_max_length)
+    {
+        return NULL_POINTER;
+    }
+
+    // generate a fresh IV for this encrypted request
+    if (util__fill_secure_random_bytes(iv, sizeof(iv)) == FALSE)
+    {
+        return NULL_POINTER;
+    }
+
+    // zeroed allocation supplies the message padding
+    buffer = (uint8 *)memorymanager__allocate(buffer_size_bytes, MEMALLOC_TYPE_ENCRYPT);
+    encoded = (uint8 *)memorymanager__allocate(encoded_capacity_bytes, MEMALLOC_TYPE_ENCRYPT);
+    if (buffer == NULL_POINTER || encoded == NULL_POINTER)
+    {
+        goto done;
+    }
+    clib__memcpy(buffer, plaintext, text_size_bytes);
+
+    // apply server password keys before connection keys
+    if (!crypto_metadata__crypt_layers(passwords, password_count, iv, sizeof(iv), buffer, buffer_size_bytes, CRYPTO_ENCRYPT))
+    {
+        goto done;
+    }
+    if (session != NULL_POINTER)
+    {
+        if (!crypto_metadata__crypt_session(session, iv, sizeof(iv), buffer, buffer_size_bytes, CRYPTO_ENCRYPT))
+        {
+            goto done;
+        }
+    }
+
+    // encode the encrypted bytes as text for the JSON envelope
+    if (mbedtls_base64_encode(encoded, encoded_capacity_bytes, &written, buffer, buffer_size_bytes) != 0)
+    {
+        goto done;
+    }
+    if (mbedtls_base64_encode(iv_base64, sizeof(iv_base64), &written, iv, sizeof(iv)) != 0)
+    {
+        goto done;
+    }
+
+    // authenticate the base64 fields with the connection's HMAC key
+    if (session != NULL_POINTER)
+    {
+        if (!_crypto_metadata_internal__tag(session, (char *)iv_base64, (char *)encoded, tag, TRUE))
+        {
+            goto done;
+        }
+        if (mbedtls_base64_encode(tag_base64, sizeof(tag_base64), &written, tag, sizeof(tag)) != 0)
+        {
+            goto done;
+        }
+    }
+
+    // allocate the envelope
+    envelope_capacity_bytes = crypto_metadata__envelope_capacity(text_size_bytes);
+    if (envelope_capacity_bytes == 0)
+    {
+        goto done;
+    }
+    envelope = (char *)memorymanager__allocate(envelope_capacity_bytes, MEMALLOC_TYPE_ENCRYPT);
+    if (envelope == NULL_POINTER)
+    {
+        goto done;
+    }
+
+    // base64 fields need no JSON escaping
+    if (session != NULL_POINTER)
+    {
+        envelope_size_bytes = clib__string_format(envelope, envelope_capacity_bytes, "{\"iv\":\"%s\",\"data\":\"%s\",\"tag\":\"%s\"}", iv_base64, encoded, tag_base64);
+    }
+    else
+    {
+        envelope_size_bytes = clib__string_format(envelope, envelope_capacity_bytes, "{\"iv\":\"%s\",\"data\":\"%s\"}", iv_base64, encoded);
+    }
+
+    // check the envelope size
+    if (envelope_size_bytes <= 0 || (uint64)envelope_size_bytes >= envelope_capacity_bytes || envelope_size_bytes > g_server_settings.websocket_message_max_length)
+    {
+        memorymanager__free((nuint)envelope);
+        envelope = NULL_POINTER;
+        goto done;
+    }
+
+    // set the output size
+    *out_size = envelope_size_bytes + 1;
+
+done:
+    // free the buffers
+    if (buffer != NULL_POINTER)
+    {
+        memorymanager__free((nuint)buffer);
+    }
+    if (encoded != NULL_POINTER)
+    {
+        memorymanager__free((nuint)encoded);
+    }
+    return envelope;
+}
+
+/**
  * @brief rejects nested or excessive envelope fields before parsing JSON
  *
  * @param const char* text -> terminated envelope text to check
@@ -750,7 +967,7 @@ char *crypto_metadata__encrypt_with_secret(const char *plaintext, int64 *out_siz
 static boole _crypto_metadata_internal__is_flat_envelope(const char *text)
 {
     const char *cursor = NULL_POINTER;
-    ubyte value = 0;
+    uint8 value = 0;
     boole quoted = FALSE;
     boole escaped = FALSE;
     uint64 depth = 0;
@@ -761,7 +978,7 @@ static boole _crypto_metadata_internal__is_flat_envelope(const char *text)
     for (cursor = text; *cursor != 0; cursor++)
     {
         // refuse control characters
-        value = (ubyte)*cursor;
+        value = (uint8)*cursor;
         if (value < 32 && (quoted || (value != '\t' && value != '\r' && value != '\n')))
         {
             return FALSE;
@@ -828,231 +1045,4 @@ static boole _crypto_metadata_internal__is_flat_envelope(const char *text)
 
     // check the end state
     return !quoted && depth == 0;
-}
-
-/**
- * @brief checks an incoming metadata message and decrypts it into text the server can read
- *
- * @param const client_t* client -> existing client whose connection keys and login state apply to this message
- * @param const char* envelope_text -> terminated JSON text containing the encoded starting value, encrypted data, and required check value
- * @param ubyte* out -> caller owned buffer that receives terminated plaintext and is cleared on failure
- * @param uint64 capacity -> size of out in bytes, including space for the final zero byte
- *
- * @attention the caller must keep the client and its keys stable, normally by holding the clients lock. Messages after key agreement must include a valid check value
- *
- * @return boole -> TRUE when the message was checked and decrypted, or FALSE when it is invalid or cannot fit
- */
-boole crypto_metadata__decrypt_from_client(const client_t *client, const char *envelope_text, ubyte *out, uint64 capacity)
-{
-    cJSON *field = NULL_POINTER;
-    uint64 fields = 0;
-    ubyte iv[METADATA_IV_SIZE] = { 0 };
-    ubyte expected_tag[32] = { 0 };
-    ubyte expected_tag_base64[45] = { 0 };
-    size_t written = 0; // mbedTLS writes through size_t*
-    size_t decoded_size = 0; // mbedTLS writes through size_t*
-    cJSON *envelope = NULL_POINTER;
-    cJSON *iv_item = NULL_POINTER;
-    cJSON *data_item = NULL_POINTER;
-    cJSON *tag_item = NULL_POINTER;
-    const crypto_session_keys_t *session = NULL_POINTER;
-    crypto_session_keys_t temporary_session = { 0 };
-    boole result = FALSE;
-    boole status0 = FALSE;
-    boole status1 = FALSE;
-
-    // check the output buffer
-    status0 = out == NULL_POINTER;
-    status1 = capacity == 0 || capacity > SIZE_MAX;
-    if (status0 == TRUE || status1 == TRUE)
-    {
-        return FALSE;
-    }
-
-    // clear the output buffer
-    clib__memset(out, 0, capacity);
-
-    // check text and client
-    status0 = envelope_text == NULL_POINTER;
-    status1 = client == NULL_POINTER;
-    if (status0 == TRUE || status1 == TRUE)
-    {
-        return FALSE;
-    }
-
-    // client must exist
-    status0 = client->is_existing == FALSE;
-    if (status0 == TRUE)
-    {
-        return FALSE;
-    }
-
-    // check the envelope structure
-    if (!_crypto_metadata_internal__is_flat_envelope(envelope_text))
-    {
-        goto done;
-    }
-
-    // read the JSON
-    envelope = cJSON_ParseWithOpts(envelope_text, NULL_POINTER, TRUE);
-    if (!cJSON_IsObject(envelope))
-    {
-        goto done;
-    }
-
-    // check the field names
-    cJSON_ArrayForEach(field, envelope)
-    {
-        if (!field->string || !cJSON_IsString(field) || cJSON_GetObjectItemCaseSensitive(envelope, field->string) != field || (strcmp(field->string, "iv") != 0 && strcmp(field->string, "data") != 0 && strcmp(field->string, "tag") != 0))
-        {
-            goto done;
-        }
-        fields++;
-    }
-
-    // check the field count
-    if (fields < 2 || fields > 3)
-    {
-        goto done;
-    }
-
-    // find IV and data
-    iv_item = cJSON_GetObjectItemCaseSensitive(envelope, "iv");
-    data_item = cJSON_GetObjectItemCaseSensitive(envelope, "data");
-    status0 = cJSON_IsString(iv_item) != 0;
-    status1 = cJSON_IsString(data_item) != 0;
-    if (status0 == FALSE || status1 == FALSE)
-    {
-        goto done;
-    }
-
-    // decode the IV
-    status0 = clib__strlen(iv_item->valuestring) == 24;
-    if (status0 == FALSE)
-    {
-        goto done;
-    }
-    status0 = mbedtls_base64_decode(iv, sizeof(iv), &written, (const ubyte *)iv_item->valuestring, clib__strlen(iv_item->valuestring)) == 0;
-    if (status0 == FALSE)
-    {
-        goto done;
-    }
-    status0 = written == sizeof(iv);
-    if (status0 == FALSE)
-    {
-        goto done;
-    }
-
-    // check the message tag
-    if (client->is_dh_shared_secret_agreed_upon)
-    {
-        // choose the session keys
-        session = &client->session_keys;
-        if (!session->is_ready)
-        {
-            if (!crypto_metadata__derive_session_keys(client->dh_shared_secret, &temporary_session))
-            {
-                goto done;
-            }
-            session = &temporary_session;
-        }
-
-        // find the tag
-        tag_item = cJSON_GetObjectItemCaseSensitive(envelope, "tag");
-
-        // require authentication after key exchange
-        status0 = cJSON_IsString(tag_item) != 0;
-        if (status0 == FALSE)
-        {
-            goto done;
-        }
-
-        // check the tag length
-        status0 = clib__strlen(tag_item->valuestring) == 44;
-        if (status0 == FALSE)
-        {
-            goto done;
-        }
-
-        // calculate the expected tag
-        status0 = _crypto_metadata_internal__tag(session, iv_item->valuestring, data_item->valuestring, expected_tag, FALSE) != 0;
-        if (status0 == FALSE)
-        {
-            goto done;
-        }
-
-        // convert tag to base64
-        status0 = mbedtls_base64_encode(expected_tag_base64, sizeof(expected_tag_base64), &written, expected_tag, sizeof(expected_tag)) == 0;
-        if (status0 == FALSE)
-        {
-            goto done;
-        }
-
-        // compare the tags
-        status0 = crypto_metadata__equal(expected_tag_base64, (const ubyte *)tag_item->valuestring, 44) != 0;
-        if (status0 == FALSE)
-        {
-            goto done;
-        }
-    }
-
-    // decode within the buffer and leave room for the string terminator
-    if (mbedtls_base64_decode(out, capacity - 1, &decoded_size, (const ubyte *)data_item->valuestring, clib__strlen(data_item->valuestring)) != 0)
-    {
-        goto done;
-    }
-
-    // remove server password layers before the connection layer
-    if (!crypto_metadata__crypt_layers(client->password_keys != NULL_POINTER ? client->password_keys->keys : NULL_POINTER, client->password_keys != NULL_POINTER ? client->password_keys->count : 0, iv, sizeof(iv), out, decoded_size, CRYPTO_DECRYPT))
-    {
-        goto done;
-    }
-    if (session != NULL_POINTER)
-    {
-        status0 = crypto_metadata__crypt_session(session, iv, sizeof(iv), out, decoded_size, CRYPTO_DECRYPT) != 0;
-        if (status0 == FALSE)
-        {
-            goto done;
-        }
-    }
-
-    // end the string
-    out[decoded_size] = '\0';
-    result = TRUE;
-
-done:
-    // clear output on failure
-    if (!result)
-    {
-        clib__memset(out, 0, capacity);
-    }
-
-    // free JSON and keys
-    cJSON_Delete(envelope);
-    crypto_metadata__clear_session_keys(&temporary_session);
-    return result;
-}
-
-/**
- * @brief applies negotiated connection keys or the legacy single key
- *
- * @param const crypto_session_keys_t* session -> connection keys to use
- * @param const ubyte* nonce -> starting value for the cipher
- * @param uint64 nonce_size -> number of nonce bytes. Negotiated layers require 16
- * @param ubyte* data -> buffer to transform in place
- * @param uint64 size -> number of buffer bytes
- * @param crypto_direction_t direction -> CRYPTO_ENCRYPT for outgoing data, CRYPTO_DECRYPT for incoming data
- *
- * @return boole -> TRUE if every cipher operation succeeded
- */
-boole crypto_metadata__crypt_session(const crypto_session_keys_t *session, const ubyte *nonce, uint64 nonce_size, ubyte *data, uint64 size, crypto_direction_t direction)
-{
-    // use the negotiated layers
-    if (session->negotiated.count != 0)
-    {
-        return nonce_size == 16 && keys_session__crypt(&session->negotiated, direction == CRYPTO_ENCRYPT, direction == CRYPTO_ENCRYPT, nonce, data, size);
-    }
-
-    // use the single key
-    return crypto_metadata__crypt(&session->encryption, nonce, nonce_size, data, size, direction);
 }

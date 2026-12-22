@@ -1,3 +1,5 @@
+// this file defines the channel snapshot and preview interface
+
 #ifndef LEMON_DESKTOP_OVERLAY_DATA_H
 #define LEMON_DESKTOP_OVERLAY_DATA_H
 
@@ -5,10 +7,13 @@
 
 _Static_assert(sizeof(uint) == 4 && sizeof(ushort) == 2 && sizeof(uint64) == 8, "Overlay and media fields require the server's fixed-width aliases.");
 
+// snapshot format and limits
 #define DESKTOP_OVERLAY_MAGIC 0x4c434f56U
 #define DESKTOP_OVERLAY_VERSION 3U
 #define DESKTOP_OVERLAY_MEMBERS 32U
 #define DESKTOP_OVERLAY_NAME 96U
+
+// member flags
 #define DESKTOP_OVERLAY_SPEAKING 1U
 #define DESKTOP_OVERLAY_MUTED 2U
 #define DESKTOP_OVERLAY_LOCAL 4U
@@ -22,7 +27,7 @@ typedef struct desktop_overlay_member_t
     char name[DESKTOP_OVERLAY_NAME];
 } desktop_overlay_member_t;
 
-/* Fixed size values only: no pointers, audio, credentials, or allocator ownership across processes. */
+// store only fixed size display values in a shared snapshot
 typedef struct desktop_overlay_snapshot_t
 {
     uint magic;

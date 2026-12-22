@@ -22,11 +22,28 @@ If you want to host a chat, build the server. When Node.js is installed, the ser
 
 ## Server
 
-The server scripts build the required libraries and the server, and attempt to rebuild `client.html` when Node.js is available. They collect the files needed to run the server in `buildresult` at the project root.
+When you want to run the Windows server, open `buildresult/server/windows-x86_64` and start `chat-server.exe`. The first run creates `server_settings.json` beside it. The browser page, GeoIP database, libraries, saved music and optional stunnel files belong in that same folder.
 
-Stop the server before rebuilding. The Windows cleanup keeps settings, certificates and uploaded files in `buildresult`. The Linux and macOS scripts recreate that directory, so save any files you need before running them.
+Native packages use `buildresult/<application>/<system>-<architecture>`. For example, a Windows build with w64devkit produces `windows-x86_64`. A Linux build for a 32 bit ARMv7 processor using the hard float ABI produces `linux-armv7hf`.
 
-If you build the server on a machine without Node.js, the scripts warn and skip rebuilding the browser client. They copy the existing `client-source-code/client.html` into `buildresult` if available; that page may not include your latest client source changes. If the file is missing, they warn that the bundled HTTP server has no page to serve, but still build the server. If Node.js is available but the client build fails, the scripts also warn and continue building the server, using the existing page if available. Node.js and a successful browser client rebuild are not server build requirements.
+The architecture names describe the build target. They do not imply that the server or its dependencies have been tested on every architecture.
+
+| Target | Directory suffix |
+| --- | --- |
+| 32 bit and 64 bit x86 | `x86`, `x86_64` |
+| ARMv6 or ARMv7 with software or hardware float calling conventions | `armv6sf`, `armv6hf`, `armv7sf`, `armv7hf` |
+| 64 bit ARM, little or big endian | `arm64`, `arm64_be` |
+| MIPS, big or little endian | `mips`, `mipsel`, `mips64`, `mips64el` |
+| SPARC | `sparc`, `sparc64` |
+| Itanium | `ia64` |
+
+Android uses its own ABI names, including `armeabi-v7a`, `arm64-v8a` and `x86_64`.
+
+Stop the server before replacing its executable. A clean server build clears only that target's files in `buildresult/intermediate/server`. It keeps the published package, settings and saved music. The launchers print failures to the console.
+
+If you already run an older server from `buildresult`, stop it and copy your `server_settings.json`, `music-bots-*.bin` and any relative certificate files into the new server folder before starting it. Keep these private files out of packages you share.
+
+When Node.js is available, the server build tries to rebuild the browser page. If that fails, the fallback is `buildresult/browser/client.html` followed by the bundled `client-source-code/client.html`. Windows asks before using an existing page.
 
 ### Opus and CPU optimizations
 
@@ -58,55 +75,55 @@ Open a terminal in `server-source-code/main-server`, then run:
 build-windows.bat
 ```
 
-The script can download w64devkit, CMake, Ninja and Python when they are missing. It reuses installed tools when possible. The result is `buildresult/chat-server.exe` with its supporting files. Keep those files together.
+The script can download w64devkit, CMake, Ninja and Python when they are missing. It reuses installed tools when possible. The result is `buildresult/server/windows-x86_64/chat-server.exe` with its supporting files. Keep those files together.
 
 The optional stunnel build needs Git for Windows because it supplies Bash and Perl.
 
 If you want to rebuild the Windows server and its libraries from scratch, answer `y` to **Clean previous Windows build files?** The cleanup runs after you confirm the build. Answer `n` to reuse previous build files and compile only what changed.
 
-Cleanup removes compiled files and generated CMake/Ninja files, including those inside the libraries' subdirectories. It keeps source files, downloaded tools, IDE settings and the separate Linux, macOS and Android output directories. The Windows OpenSSL build and stunnel files are also cleaned when you choose to rebuild stunnel. If you skip stunnel, its existing files stay available.
+The clean option clears `buildresult/intermediate/server/windows-x86_64`, including cached libraries. The previous package and its optional stunnel executables remain available until replaced.
 
-To see the files that would be removed, run this from the project directory:
+You can also preview a separate cleanup of Windows intermediate files from the repository root.
 
 ```bat
 python tools\clean.py --scope server-windows --dry-run
 ```
 
-Add `--include-stunnel` to preview the optional stunnel cleanup too. The preview does not remove files. During the build, cleanup prints a file count and stops on a removal error, such as an executable still used by a running server.
+Add `--include-stunnel` to include the optional stunnel cache in the preview.
 
 ### Linux
 
 Install GCC, G++, CMake, Ninja, Make, pkg-config, Python 3, Perl, curl, tar, autoconf, automake and libtool. From `server-source-code/main-server`, run `bash build-linux.sh`.
 
-The result is `buildresult/chat-server.bin` with its supporting files and `start_server.sh`. The script also builds stunnel. Use `--wsl` when building a Linux executable under Windows Subsystem for Linux.
+An x86_64 build produces `buildresult/server/linux-x86_64/chat-server.bin` with its supporting files and `start_server.sh`. The script also builds stunnel. Use `--wsl` when building a Linux executable under Windows Subsystem for Linux.
 
 ### macOS
 
 Install the Xcode command-line tools, CMake, Ninja, pkg-config and Python 3. The stunnel build also uses Make and Perl. From `server-source-code/main-server`, run `bash build-mac.sh`.
 
-The result is `buildresult/chat-server.bin` with its supporting files and `start_server.sh`. The script builds for the compiler's selected architecture.
+An Apple silicon build produces `buildresult/server/macos-arm64/chat-server.bin` with its supporting files and `start_server.sh`. The script builds for the compiler's selected architecture.
 
 For hosting and public access after building, read the [self-hosting guide](../tools/selfhosting-tools/README.md).
 
 ## Browser client
 
-Open `client-source-code/client-development/browser`, then run `build-windows.bat` on Windows, `sh build-linux.sh` on Linux or `sh build-mac.sh` on macOS. The result is `client-source-code/client.html`.
+Open `client-source-code/client-development/browser`, then run `build-windows.bat` on Windows, `sh build-linux.sh` on Linux or `sh build-mac.sh` on macOS. The result is `buildresult/browser/client.html`.
 
-The wrappers offer to download missing Node.js and Zig tools locally. Node.js runs the build script; Zig 0.15.2 compiles all four WebAssembly projects from their own browser sources. The builder tests them, then assembles the page, embeds their bytes and validates JavaScript. This is separate from the Android runtime: opening the finished `client.html` in a browser does not require Node.js.
+The wrappers offer to download missing Node.js and Zig tools locally. Zig 0.15.2 compiles all four WebAssembly modules. Node.js assembles the page and checks the JavaScript. Use `--wasm-tests` to run the module tests before packaging.
 
-The script offers readable and minified output. Minifying requires optional Terser, which the script can also download; the readable build does not. Use `--download-tools` for unattended downloads or `--no-download-tools` to forbid them. `--prebuilt-wasm` explicitly uses the checked prebuilt binaries and matching loader after verifying their hashes and running compatibility and security regressions. Server builds disable client-tool downloads and continue if any client build step fails, including a missing Zig compiler. The [browser build guide](../client-source-code/client-development/browser/README.md#building) explains the choices and direct `node build.cjs` commands.
+Minifying requires Terser. Use `--download-tools` for unattended tool downloads or `--no-download-tools` to prevent downloads. The [browser build guide](../client-source-code/client-development/browser/README.md#building) explains the available options.
 
 ## Android client
 
 The Android client requires JDK 17 or newer, Android SDK 36, NDK `27.2.12479018`, CMake `3.22.1`, Node.js and Python 3. Android Studio can install the Android tools.
 
-After a fresh checkout, run `python nodejs-client/fetch-nodejs-mobile.py` from `client-source-code/client-development/mobile`. Then run the Gradle command from the table above. The APK is written to `app/build/outputs/apk/debug/app-debug.apk` inside the Android client project.
+Run the Gradle command from the table above. The hybrid APK is written to `buildresult/android/client/lemon-hybrid-debug.apk`. The native builder puts its APK in the same folder with the selected architecture in the name, for example `lemon-native-arm64-v8a-debug.apk`.
 
 The APK supports Android 8.0 or newer and includes ARM64 and 32-bit ARM. See the [mobile client guide](../client-source-code/client-development/mobile/README.md) for setup details.
 
 ## Android server
 
-The Android server requires the same Android tools, plus Python 3 and Go `1.27.1` or newer. Run the Gradle command from the table above. The APK is written to `app/build/outputs/apk/debug/app-debug.apk` inside the server app project.
+The Android server requires the same Android tools, plus Python 3 and Go `1.27.1` or newer. Run the Gradle command from the table above. The APK is written to `buildresult/android/server/lemon-server-debug.apk`.
 
 The default build includes ARM64. Supply `-PserverAbis=arm64-v8a,armeabi-v7a` to include 32-bit ARM too, or choose from `arm64-v8a`, `armeabi-v7a` and `x86_64`. See the [Android server guide](../server-source-code/android-server-app/README.md) for starting it and configuring public access.
 
@@ -114,15 +131,15 @@ The default build includes ARM64. Supply `-PserverAbis=arm64-v8a,armeabi-v7a` to
 
 The native C client is intended for low-overhead use and for its game overlay. It is still being developed and does not yet contain every browser-client feature.
 
-Use a C11 compiler and CMake 3.22 or newer. Run the desktop build script from the table above. Its package is written below the desktop directory:
+Use a C11 compiler and CMake 3.22 or newer. Run the desktop build script from the table above. Its package is written under `buildresult/desktop` at the repository root.
 
 | System | Output |
 | --- | --- |
-| Windows | `build/package/lemon-chat-desktop.exe` |
-| Linux | `build-linux/package/lemon-chat-desktop` |
-| macOS | `build-macos/package/lemon-chat-desktop` |
+| Windows | `buildresult/desktop/windows-x86_64/lemon-chat-desktop.exe` |
+| Linux | `buildresult/desktop/linux-x86_64/lemon-chat-desktop` |
+| macOS | `buildresult/desktop/macos-arm64/lemon-chat-desktop` |
 
-Keep the entire `package` directory together because it contains the libraries, interface files and fonts used by the executable. The Windows package also contains the D3D11 game overlay.
+Keep the entire platform directory together because it contains the libraries, interface files and fonts used by the executable. The Windows package also contains the D3D11 game overlay.
 
 The [desktop guide](../client-source-code/client-development/desktop/README.md) lists the platform dependencies, build options and current feature coverage.
 

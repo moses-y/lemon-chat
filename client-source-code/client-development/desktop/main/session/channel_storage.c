@@ -1,3 +1,5 @@
+// this file manages channel storage when copying and releasing session views
+
 #include "session/session.h"
 #include "platform/memory.h"
 #include <stdlib.h>
@@ -12,9 +14,11 @@
  */
 boole desktop_session__reserve_channels(desktop_session_view_t *view, int64 count)
 {
-    uint64 limit = SIZE_MAX / sizeof(desktop_channel_t);
+    uint64 limit = 0;
     int64 capacity = 0;
     desktop_channel_t *replacement = NULL_POINTER;
+
+    limit = SIZE_MAX / sizeof(desktop_channel_t);
 
     // set the count limit
     if (limit > INT_MAX)
@@ -65,7 +69,7 @@ boole desktop_session__reserve_channels(desktop_session_view_t *view, int64 coun
 /**
  * @brief erases and frees a view's channel storage
  *
- * @param desktop_session_view_t* view -> view to clear, or NULL. Repeated calls are safe
+ * @param desktop_session_view_t* view -> view to clear, or NULL_POINTER. Repeated calls are safe
  *
  * @return void
  */
@@ -76,7 +80,7 @@ void desktop_session__view_release(desktop_session_view_t *view)
     {
         desktop_memory__erase(view->channels, (uint64)view->channel_capacity * sizeof(*view->channels));
         free(view->channels);
-        view->channels = NULL;
+        view->channels = NULL_POINTER;
         view->channel_capacity = 0;
         view->channel_count = 0;
     }

@@ -1,3 +1,5 @@
+// this file checks permissions and queues session actions
+
 #include "clib.h"
 #include "session/session_internal.h"
 #include "mbedtls/platform_util.h"
@@ -16,9 +18,11 @@ boole desktop_session__allows(const desktop_session_view_t *view, const desktop_
 {
     const desktop_tree_group_t *group = NULL_POINTER;
     int64 index = 0;
-    int64 kind = action == DESKTOP_ACTION_BAN ? 1 : 0;
+    int64 kind = 0;
     int64 protection = 0;
     boole negated = FALSE;
+
+    kind = action == DESKTOP_ACTION_BAN ? 1 : 0;
 
     // check view and client
     if (!view || !client || !view->connected || view->idle || client->music)
@@ -100,11 +104,11 @@ boole desktop_session__allows(const desktop_session_view_t *view, const desktop_
  */
 desktop_attachments_t *desktop_session__attachments(desktop_session_t *session)
 {
-    return session ? session->attachments : NULL;
+    return session ? session->attachments : NULL_POINTER;
 }
 
 /**
- * @brief copies a file selection into the bounded command queue. No GUI pointers cross threads
+ * @brief copies a file selection into the bounded command queue
  *
  * @param desktop_session_t* session -> live session
  * @param const desktop_attachment_request_t* request -> destination and selected path
@@ -137,6 +141,8 @@ boole desktop_session__attach(desktop_session_t *session, const desktop_attachme
 
     // erase the command copy
     mbedtls_platform_zeroize(&command, sizeof(command));
+
+    DBG_DESKTOP_LOG(queued ? "Attachment request queued." : "Attachment request refused.");
     return queued;
 }
 
@@ -146,19 +152,19 @@ boole desktop_session__attach(desktop_session_t *session, const desktop_attachme
  * @param desktop_session_t* session -> GUI owned connection
  * @param const desktop_action_t* action -> copied request. No caller pointers are retained
  *
- * @return boole -> 1 when queued, zero for stale targets, invalid input or a full queue
+ * @return boole -> TRUE when queued, zero for stale targets, invalid input or a full queue
  */
 boole desktop_session__action(desktop_session_t *session, const desktop_action_t *action)
 {
     desktop_session_command_t command = { 0 };
     int64 index = 0;
-    boole queued = 0;
-    boole valid = 1;
+    boole queued = FALSE;
+    boole valid = TRUE;
 
     // check the action
     if (!session || !action || action->type <= DESKTOP_ACTION_NONE || action->type > DESKTOP_ACTION_VOLUME || clib__string_length(action->text, sizeof(action->text)) < 0)
     {
-        return 0;
+        return FALSE;
     }
 
     // fill the command
@@ -168,12 +174,12 @@ boole desktop_session__action(desktop_session_t *session, const desktop_action_t
     desktop_mutex__lock(session->mutex);
     if (action->type >= DESKTOP_ACTION_POKE)
     {
-        valid = 0;
+        valid = FALSE;
         for (index = 0; index < session->published.client_count; index++)
         {
             if (session->published.clients[index].id == action->peer && session->published.clients[index].serial == action->serial && session->published.clients[index].channel == action->channel && (action->peer != session->published.local_id || action->type == DESKTOP_ACTION_ACCESS || (action->type >= DESKTOP_ACTION_GROUP_ADD && action->type <= DESKTOP_ACTION_CHANNEL_GROUP)))
             {
-                valid = 1;
+                valid = TRUE;
                 break;
             }
         }
@@ -183,12 +189,14 @@ boole desktop_session__action(desktop_session_t *session, const desktop_action_t
     if (valid && session->running && !session->stop && session->published.connected && session->command_count < 8)
     {
         session->commands[session->command_count++] = command;
-        queued = 1;
+        queued = TRUE;
     }
     desktop_mutex__unlock(session->mutex);
 
     // erase the command copy
     mbedtls_platform_zeroize(&command, sizeof(command));
+
+    DBG_DESKTOP_LOG(queued ? "Session action queued." : "Session action refused.");
     return queued;
 }
 
@@ -198,18 +206,18 @@ boole desktop_session__action(desktop_session_t *session, const desktop_action_t
  * @param desktop_session_t* session -> GUI owned connection
  * @param const desktop_channel_request_t* request -> full bounded channel draft
  *
- * @return boole -> 1 when queued, zero when stale, invalid or unavailable
+ * @return boole -> TRUE when queued, FALSE when stale, invalid or unavailable
  */
 boole desktop_session__channel_request(desktop_session_t *session, const desktop_channel_request_t *request)
 {
     desktop_session_command_t command = { 0 };
     int64 index = 0;
-    boole queued = 0;
+    boole queued = FALSE;
 
     // check the request
     if (!session || !request || request->action <= DESKTOP_CHANNEL_NONE || request->action > DESKTOP_CHANNEL_REMOVE || clib__string_length(request->channel.name, sizeof(request->channel.name)) < 0 || clib__string_length(request->channel.description, sizeof(request->channel.description)) < 0 || clib__string_length(request->password, sizeof(request->password)) < 0)
     {
-        return 0;
+        return FALSE;
     }
 
     // fill the command
@@ -229,11 +237,13 @@ boole desktop_session__channel_request(desktop_session_t *session, const desktop
     if (session->running && !session->stop && session->published.connected && !session->published.idle && session->command_count < 8 && index < session->published.channel_count)
     {
         session->commands[session->command_count++] = command;
-        queued = 1;
+        queued = TRUE;
     }
     desktop_mutex__unlock(session->mutex);
 
     // erase the command copy
     mbedtls_platform_zeroize(&command, sizeof(command));
+
+    DBG_DESKTOP_LOG(queued ? "Channel request queued." : "Channel request refused.");
     return queued;
 }

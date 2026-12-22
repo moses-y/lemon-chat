@@ -12,7 +12,7 @@ from native_runtime_check import verify_native_runtime
 android = Path(__file__).resolve().parent.parent
 node = android.parent / 'nodejs-client'
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('apk', nargs='?', type=Path, default=android / 'app/build/outputs/apk/debug/app-debug.apk')
+parser.add_argument('apk', nargs='?', type=Path, default=ROOT / 'buildresult/android/client/lemon-hybrid-debug.apk')
 parser.add_argument('--abis', default='arm64-v8a,armeabi-v7a')
 parser.add_argument('--runtime-dir', type=Path)
 arguments = parser.parse_args()
@@ -22,7 +22,7 @@ fetcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fetcher)
 metadata = fetcher.load_pin()
 assert abis and all(abi in metadata['supported_abis'] for abi in abis), 'unsupported ABI selection'
-runtime = arguments.runtime_dir or android / 'app/build/generated/node-runtime' / metadata['version'] / '_'.join(abis)
+runtime = arguments.runtime_dir or ROOT / 'buildresult/intermediate/android/hybrid/app/generated/node-runtime' / metadata['version'] / '_'.join(abis)
 fetcher.validate_runtime(runtime, metadata, abis)
 apk = arguments.apk
 with zipfile.ZipFile(apk) as archive:
@@ -38,13 +38,14 @@ with zipfile.ZipFile(apk) as archive:
     actual = {name[len(prefix):] for name in names if name.startswith(prefix) and not name.endswith('/')}
     assert actual == set(expected), 'packaged runtime file set differs from the managed source set'
     for relative in expected:
-        assert archive.read(prefix + relative) == (node / relative).read_bytes(), 'stale runtime asset: ' + relative
+        source = ROOT / 'buildresult/node/bundle.js' if relative == 'bundle.js' else node / relative
+        assert archive.read(prefix + relative) == source.read_bytes(), 'stale runtime asset: ' + relative
     lock = json.loads(archive.read(prefix + 'vendor/ws-lock.json'))
     for relative, expected_hash in lock['files'].items():
         assert hashlib.sha256(archive.read(prefix + 'vendor/ws/' + relative)).hexdigest() == expected_hash, relative
     assert prefix + 'vendor/ws/LICENSE' in names, 'WebSocket license is missing'
     html = archive.read('assets/client.html')
-    assert html == (ROOT / 'client-source-code/client.html').read_bytes(), 'packaged page differs from the browser build'
+    assert html == (ROOT / 'buildresult/browser/client.html').read_bytes(), 'packaged page differs from the browser build'
     for marker in [b"frame-src 'none'", b"object-src 'none'", b'lemon-chat-identity',
                    b'chat_peer_local_state', b'picture_preparation',
                    b'local_transfer__create_receiver', b'runtime_failed']:

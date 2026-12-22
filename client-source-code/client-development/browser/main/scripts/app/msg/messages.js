@@ -14,8 +14,7 @@ var is_long_press = null;
  */
 function messages__create_client_record(client, username, is_channel_hidden)
 {
-    let single_client =
-    {
+    let single_client = {
         client_id: null,
         username: null,
         identity_hash: null,
@@ -161,7 +160,7 @@ var server_msg = {
 
                 if (icon != null)
                 {
-                    node.style.backgroundImage = "url("+icon.base64_icon+")";
+                    node.style.backgroundImage = "url(" + icon.base64_icon + ")";
                 }
 
                 target_element.appendChild(node);
@@ -207,7 +206,6 @@ var server_msg = {
             }
 
             g_icons.push(icon);
-
 
         }
 
@@ -270,7 +268,7 @@ var server_msg = {
                     let indentation_level = channel_tree__get_indentation_level(child_channels[a].channel_id, msg.message.channels);
 
                     let html_to_append = "";
-                    let html_to_append_audio_disabled_class = (child_channels[a].is_audio_enabled == false) ? "single-channel-is-audio-disabled" : "";
+                    const audio_status_html = channel_tree__audio_status_markup(child_channels[a].is_audio_enabled);
                     let html_to_append_is_using_password_class = (child_channels[a].is_using_password == true) ? "single-channel-is-using-password" : "";
                     let html_to_append_is_temp_class = (child_channels[a].is_temp_channel == true) ? "single-channel-is-temp" : "";
 
@@ -282,10 +280,10 @@ var server_msg = {
                                             <div class=\"padding-div\" style=\"padding-left: " + indentation_level * 20 + "px;\"></div>\n\
                                             <div class=\"single-channel-collapse-button\">\n\
                                             </div>\n\
-                                            <p class='single-channel-name-p "+html_to_append_is_using_password_class+" "+html_to_append_is_temp_class+"' data-channel-name-id=\"" + child_channels[a].channel_id + "\">" + chat__sanitize_string(child_channels[a].name) + "</p>\n\
+                                            <p class='single-channel-name-p " + html_to_append_is_using_password_class + " " + html_to_append_is_temp_class + "' data-channel-name-id=\"" + child_channels[a].channel_id + "\">" + chat__sanitize_string(child_channels[a].name) + "</p>\n\
                                             <div class=\"single-channel-icon\" data-channel-icon-for=\"" + child_channels[a].channel_id + "\"></div>\n\
                                             <p class=\"single-channel-unread-number unread-empty\" data-channel-unread-for=\"" + child_channels[a].channel_id + "\"></p>\n\
-                                            <div class="+html_to_append_audio_disabled_class+"></div>\n\
+                                            " + audio_status_html + "\n\
                                         </div>";
                     }
                     else
@@ -296,10 +294,10 @@ var server_msg = {
                                                 <div class=\"padding-div\" style=\"padding-left: " + indentation_level * 20 + "px;\"></div>\n\
                                                 <div class=\"single-channel-collapse-button\">\n\
                                                 </div>\n\
-                                                <p class='single-channel-name-p "+html_to_append_is_temp_class+"' data-channel-name-id=\"" + child_channels[a].channel_id + "\" >" + chat__sanitize_string(child_channels[a].name) + "</p>\n\
+                                                <p class='single-channel-name-p " + html_to_append_is_temp_class + "' data-channel-name-id=\"" + child_channels[a].channel_id + "\" >" + chat__sanitize_string(child_channels[a].name) + "</p>\n\
                                                 <div class=\"single-channel-icon\" data-channel-icon-for=\"" + child_channels[a].channel_id + "\"></div>\n\
                                             <p class=\"single-channel-unread-number unread-empty\" data-channel-unread-for=\"" + child_channels[a].channel_id + "\"></p>\n\
-                                                <div class="+html_to_append_audio_disabled_class+"></div>\n\
+                                                " + audio_status_html + "\n\
                                             </div>";
                     }
 
@@ -415,7 +413,8 @@ var server_msg = {
                 if (previous == null || discard_through >= previous)
                 {
                     g_client_list[client_index].discard_audio_through_counter = discard_through;
-                    g_opus_decoder_worker.postMessage({
+                    g_opus_decoder_worker.postMessage(
+                    {
                         type: "discard_sender_audio",
                         sender_id: msg.message.client_id,
                         counter: boundary
@@ -488,6 +487,20 @@ var server_msg = {
     process_video_stream_viewer_state_from_server: function(msg)
     {
         video__on_viewer_state(msg);
+    },
+    /**
+     * @brief forwards playback statistics to the active streamer
+     *
+     * @param object msg -> viewer report from the server
+     *
+     * @return void
+     */
+    process_video_stream_viewer_feedback_from_server: function(msg)
+    {
+        if (typeof video__on_viewer_feedback === "function")
+        {
+            video__on_viewer_feedback(msg);
+        }
     },
     /**
      * @brief requests a fresh video keyframe for a viewer
@@ -577,7 +590,7 @@ var server_msg = {
         single_client.music_bot_keys = msg.message.music_bot_keys || null;
 
         chat__remember_peer_state();
-        channel_tree__forget_client(single_client.client_id);
+        channel_tree__forget_client(single_client.client_id, single_client);
         g_client_list.push(single_client);
         g_map_client_id_to_array_index.set(single_client.client_id, g_client_list.length - 1);
         chat__restore_peer_state();
@@ -608,7 +621,8 @@ var server_msg = {
 
                 let local_touch_press_timer = null; // for touch devices
 
-                elements[i].addEventListener("touchstart", (event) => {
+                elements[i].addEventListener("touchstart", (event) =>
+                {
 
                     is_long_press = false;
 
@@ -618,16 +632,18 @@ var server_msg = {
                     const clientY = event.touches[0].clientY;
                     const clientX = event.touches[0].clientX;
 
-                    local_touch_press_timer = window.setTimeout( () => {
+                    local_touch_press_timer = window.setTimeout(() =>
+                        {
 
-                        is_long_press = true;
-                        UI.connected_user_onmousedown(event, true, clientX, clientY, currentTarget);
-                    },
-                    600, event);
+                            is_long_press = true;
+                            UI.connected_user_onmousedown(event, true, clientX, clientY, currentTarget);
+                        },
+                        600, event);
 
                 });
 
-                elements[i].addEventListener("touchend", (event) => {
+                elements[i].addEventListener("touchend", (event) =>
+                {
 
                     clearTimeout(local_touch_press_timer); // cancel the pending long press when the touch ends
 
@@ -660,7 +676,7 @@ var server_msg = {
 
         // add group ids
 
-        console.log("process_group_list_from_server | processing client: " +  single_client.username);
+        console.log("process_group_list_from_server | processing client: " + single_client.username);
         for (let y = 0; y < single_client.group_ids.length; y++)
         {
             console.log("process_group_list_from_server | processing group id : " + single_client.group_ids[y]);
@@ -684,7 +700,7 @@ var server_msg = {
 
             if (icon != null)
             {
-                node.style.backgroundImage = "url("+icon.base64_icon+")";
+                node.style.backgroundImage = "url(" + icon.base64_icon + ")";
             }
 
             target_element.appendChild(node);
@@ -738,10 +754,7 @@ var server_msg = {
             document.querySelector('.connected-client[data-connected-client-id="' + msg.message.client_id + '"]').remove();
         }
 
-        if (document.getElementById('chat-context-pm-' + msg.message.client_id) != null)
-        {
-            document.getElementById('chat-context-pm-' + msg.message.client_id).remove();
-        }
+        UI.chat_context_remove(document.getElementById("chat-context-pm-" + msg.message.client_id));
 
         let chat_context_index_to_remove = chat__get_chat_context_index_by_chat_context_id("chat-context-pm-" + msg.message.client_id);
 
@@ -753,13 +766,8 @@ var server_msg = {
         // if used chat context was deleted one, switch to current channel
         if (g_current_chat_context_id == "chat-context-pm-" + msg.message.client_id)
         {
-            console.log("switching to main channel? ");
-            g_current_chat_context_id = "chat-context-channel-" + g_current_channel_id;
-            chat_replies__refresh();
-        chat__clear_channel_unread_count(g_current_channel_id); // opened it, so it is read
-            document.getElementById("chat-context-channel-" + g_current_channel_id).style.display = "block";
-            g_chat_message_receiver_type = "channel";
-            g_offline_chat_recipient_identity_hash = ""; // back on a channel: no offline target
+            chat__show_channel(g_current_channel_id);
+            chat__clear_channel_unread_count(g_current_channel_id);
             UI.schedule_member_list_sync(); // active ring moves back to the channel circle
         }
 
@@ -851,13 +859,14 @@ var server_msg = {
 
         channel_tree__get_channel_own_clients_last_element(msg.message.channel_id).insertAdjacentHTML("afterend", html_to_append);
 
-        let element = document.querySelector('.connected-client[data-connected-client-id="'+msg.message.client_id+'"]');
+        let element = document.querySelector('.connected-client[data-connected-client-id="' + msg.message.client_id + '"]');
 
         if (g_is_client_running_under_touch_device)
         {
             let local_touch_press_timer = null; // for touch devices
 
-            element.addEventListener("touchstart", (event) => {
+            element.addEventListener("touchstart", (event) =>
+            {
 
                 is_long_press = false;
 
@@ -867,16 +876,18 @@ var server_msg = {
                 const clientY = event.touches[0].clientY;
                 const clientX = event.touches[0].clientX;
 
-                local_touch_press_timer = window.setTimeout( () => {
+                local_touch_press_timer = window.setTimeout(() =>
+                    {
 
-                    is_long_press = true;
-                    UI.connected_user_onmousedown(event, true, clientX, clientY, currentTarget);
-                },
-                600, event);
+                        is_long_press = true;
+                        UI.connected_user_onmousedown(event, true, clientX, clientY, currentTarget);
+                    },
+                    600, event);
 
             });
 
-            element.addEventListener("touchend", (event) => {
+            element.addEventListener("touchend", (event) =>
+            {
 
                 clearTimeout(local_touch_press_timer); // cancel the pending long press when the touch ends
 
@@ -925,27 +936,26 @@ var server_msg = {
             return;
         }
 
-
         let description = JSON.parse(msg.message.value); // value is OBJECT, contains sdp and type
 
         console.log("description -> ", description);
 
         g_peer_connection_with_server.setRemoteDescription(description)
-            .then(function ()
+            .then(function()
             {
                 console.log("sending answer...");
                 g_peer_connection_with_server.createAnswer()
-                    .then(function (answer)
+                    .then(function(answer)
                     {
                         g_peer_connection_with_server.setLocalDescription(answer);
                         voice__send_sdp_answer_to_server(answer);
                     })
-                    .catch(function (error)
+                    .catch(function(error)
                     {
                         console.log(`Failed to create session description: ${error.toString()}`);
                     });
             })
-            .catch(function (error)
+            .catch(function(error)
             {
                 console.log(`Failed to set session description: ${error.toString()}`);
             });
@@ -1116,7 +1126,14 @@ var server_msg = {
             return;
         }
 
-        document.querySelector('[data-channel-id="' + msg.message.channel_id + '"]').children[2].innerHTML = chat__sanitize_string(msg.message.channel_name);
+        const row = document.querySelector('#channel-list-container .single-channel[data-channel-id="' + msg.message.channel_id + '"]');
+        const name = row.querySelector(".single-channel-name-p");
+        name.textContent = msg.message.channel_name;
+        name.classList.toggle("single-channel-is-using-password", msg.message.is_using_password == true);
+        // member counts and Join buttons can appear after the audio mark
+        channel_tree__update_audio_status(row, msg.message.is_audio_enabled);
+        const picker_item = document.querySelector('.channel-switch-menu-item[data-switch-channel-id="' + msg.message.channel_id + '"]');
+        channel_tree__update_audio_status(picker_item, msg.message.is_audio_enabled);
 
         // a theme with the conversation list shows or hides its talk bar by this setting
         if (typeof member_conversations__schedule_refresh === "function")
@@ -1125,7 +1142,7 @@ var server_msg = {
         }
         if (typeof msg.message.is_temp_channel === "boolean")
         {
-            document.querySelector('[data-channel-id="' + msg.message.channel_id + '"]').children[2] .classList.toggle("single-channel-is-temp", msg.message.is_temp_channel);
+            name.classList.toggle("single-channel-is-temp", msg.message.is_temp_channel);
             if (moderation.channel_edit === Number(msg.message.channel_id))
             {
                 let type = document.getElementById("channel-properties-type");
@@ -1138,49 +1155,6 @@ var server_msg = {
         video__refresh_controls();
         groups__refresh_channel_controls();
         UI.refresh_all_channel_fullness();
-
-        if (msg.message.is_using_password == true)
-        {
-            let element1 = document.querySelector('[data-channel-id="' + msg.message.channel_id + '"]').children[2];
-            if (element1.classList.contains("single-channel-is-using-password") == false)
-            {
-                element1.classList.add("single-channel-is-using-password");
-            }
-        }
-        else
-        {
-            let element1 = document.querySelector('[data-channel-id="' + msg.message.channel_id + '"]').children[2];
-            if (element1.classList.contains("single-channel-is-using-password") == true)
-            {
-                element1.classList.remove("single-channel-is-using-password");
-            }
-        }
-
-        if (msg.message.is_audio_enabled == false)
-        {
-            let element1 = document.querySelector('[data-channel-id="' + msg.message.channel_id + '"]').lastElementChild;
-
-            console.log("audio is disabled, adding class single-channel-is-audio-disabled");
-
-            if (element1.classList.contains("single-channel-is-audio-disabled") == false)
-            {
-                element1.classList.add("single-channel-is-audio-disabled");
-                console.log("audio is disabled, class added");
-
-            }
-        }
-        else
-        {
-            console.log(msg.message);
-            let element1 = document.querySelector('[data-channel-id="' + msg.message.channel_id + '"]').lastElementChild;
-            console.log("audio is enabled, removing class single-channel-is-audio-disabled");
-
-            if (element1.classList.contains("single-channel-is-audio-disabled") == true)
-            {
-                element1.classList.remove("single-channel-is-audio-disabled");
-                console.log("audio is enabled, class removed");
-            }
-        }
     },
     /**
      * @brief applies the client details that the server permitted this user to request
@@ -1206,7 +1180,6 @@ var server_msg = {
      */
     process_channel_create_from_server: function(msg)
     {
-
 
         if (msg.message.channel_creator_id == g_local_client_id)
         {
@@ -1251,7 +1224,7 @@ var server_msg = {
         let indentation_level = channel_tree__get_indentation_level(new_channel.channel_id, g_channel_list);
 
         let html_to_append = "";
-        let html_to_append_audio_disabled_class = (new_channel.is_audio_enabled == false) ? "single-channel-is-audio-disabled" : "";
+        const audio_status_html = channel_tree__audio_status_markup(new_channel.is_audio_enabled);
         let html_to_append_is_using_password_class = (new_channel.is_using_password == true) ? "single-channel-is-using-password" : "";
         let html_to_append_is_temp_class = (new_channel.is_temp_channel == true) ? "single-channel-is-temp" : "";
 
@@ -1261,10 +1234,10 @@ var server_msg = {
                                         <div class=\"padding-div\" style=\"padding-left: " + indentation_level * 20 + "px;\"></div>\n\
                                         <div class=\"single-channel-collapse-button\">\n\
                                         </div>\n\
-                                        <p class='single-channel-name-p "+html_to_append_is_using_password_class+" "+html_to_append_is_temp_class+"' data-channel-name-id=\"" + new_channel.channel_id + "\">" + new_channel.name + "</p>\n\
+                                        <p class='single-channel-name-p " + html_to_append_is_using_password_class + " " + html_to_append_is_temp_class + "' data-channel-name-id=\"" + new_channel.channel_id + "\">" + new_channel.name + "</p>\n\
                                         <div class=\"single-channel-icon\" data-channel-icon-for=\"" + new_channel.channel_id + "\"></div>\n\
                                         <p class=\"single-channel-unread-number unread-empty\" data-channel-unread-for=\"" + new_channel.channel_id + "\"></p>\n\
-                                        <div class="+html_to_append_audio_disabled_class+"></div>\n\
+                                        " + audio_status_html + "\n\
                                     </div>";
         }
         else
@@ -1273,10 +1246,10 @@ var server_msg = {
                                         <div class=\"padding-div\" style=\"padding-left: " + indentation_level * 20 + "px;\"></div>\n\
                                         <div class=\"single-channel-collapse-button\">\n\
                                         </div>\n\
-                                        <p class='single-channel-name-p "+html_to_append_is_temp_class+"' data-channel-name-id=\"" + new_channel.channel_id + "\" >" + new_channel.name + "</p>\n\
+                                        <p class='single-channel-name-p " + html_to_append_is_temp_class + "' data-channel-name-id=\"" + new_channel.channel_id + "\" >" + new_channel.name + "</p>\n\
                                         <div class=\"single-channel-icon\" data-channel-icon-for=\"" + new_channel.channel_id + "\"></div>\n\
                                         <p class=\"single-channel-unread-number unread-empty\" data-channel-unread-for=\"" + new_channel.channel_id + "\"></p>\n\
-                                        <div class="+html_to_append_audio_disabled_class+"></div>\n\
+                                        " + audio_status_html + "\n\
                                     </div>";
         }
 
@@ -1381,7 +1354,7 @@ var server_msg = {
                                     </div>\n\
                                     <div class=\"single-chat-message-content\">\n\
                                         " + chat_files__generate_chat_picture_progress_html(msg.message.picture_id) + "\n\
-                                        <img class='chat-picture-img chat-picture-img-default' data-single-chat-message-server-message-id='"+ msg.message.picture_id + "' id=\"chat-picture-img-" + msg.message.picture_id + "\"></img>\n\
+                                        <img class='chat-picture-img chat-picture-img-default' data-single-chat-message-server-message-id='" + msg.message.picture_id + "' id=\"chat-picture-img-" + msg.message.picture_id + "\"></img>\n\
                                     </div>\n\
                                 </div>";
 
@@ -1440,7 +1413,7 @@ var server_msg = {
                                         </div>\n\
                                         <div class=\"single-chat-message-content\">\n\
                                             " + chat_files__generate_chat_picture_progress_html(msg.message.picture_id) + "\n\
-                                            <img class='chat-picture-img-default chat-picture-img' data-single-chat-message-server-message-id='"+ msg.message.picture_id + "' id=\"chat-picture-img-" + msg.message.picture_id + "\"></img>\n\
+                                            <img class='chat-picture-img-default chat-picture-img' data-single-chat-message-server-message-id='" + msg.message.picture_id + "' id=\"chat-picture-img-" + msg.message.picture_id + "\"></img>\n\
                                         </div>\n\
                                     </div>\n\
                                 </div>";
@@ -1743,7 +1716,7 @@ var server_msg = {
 
         // badge the channel unless it is the one on screen
         chat__increment_channel_unread_count(msg.message.channel_id);
-        android_host__notify({type: "chat_activity", sender_id: sender.client_id, username: sender.username, context_id: receiving_chat_context_id});
+        android_host__notify({ type: "chat_activity", sender_id: sender.client_id, username: sender.username, context_id: receiving_chat_context_id });
 
         received_channel_chat_message_object.value = chat__sanitize_string(received_channel_chat_message_object.value);
         let font_size1 = received_channel_chat_message_object.font_size;
@@ -1776,7 +1749,7 @@ var server_msg = {
                                                 <p>" + new Date().toLocaleTimeString() + "</p>\n\
                                             </div>\n\
                                             <div class=\"single-chat-message-content\">\n\
-                                                <p class='single-chat-message-content-p "+chat__sanitize_font(received_channel_chat_message_object.font)+"' data-single-chat-message-server-message-id='"+ msg.message.server_chat_message_id + "' style='color: "+chat__sanitize_color(received_channel_chat_message_object.font_color)+"; font-size: "+font_size1+";'>" + received_channel_chat_message_object.value + "</p>\n\
+                                                <p class='single-chat-message-content-p " + chat__sanitize_font(received_channel_chat_message_object.font) + "' data-single-chat-message-server-message-id='" + msg.message.server_chat_message_id + "' style='color: " + chat__sanitize_color(received_channel_chat_message_object.font_color) + "; font-size: " + font_size1 + ";'>" + received_channel_chat_message_object.value + "</p>\n\
                                             </div>\n\
                                         </div>\n\
                                     </div>";
@@ -1791,11 +1764,6 @@ var server_msg = {
         document.getElementById(receiving_chat_context_id).insertAdjacentHTML("beforeend", html_to_append);
         document.getElementById(receiving_chat_context_id).insertAdjacentHTML("beforeend", "<div class=\"chat-spacer\"></div>");
         chat__scroll_chat_to_end(false);
-
-        if (g_local_username == chat_message_username)
-        {
-            document.getElementById("chat-input-container-text-input").value = "";
-        }
 
         if (G_HAS_DOM)
         {
@@ -1868,7 +1836,8 @@ var server_msg = {
                                 </div>";
             document.getElementById('chat-context-container').insertAdjacentHTML("beforeend", html_to_append);
 
-            g_chat_context_array.push({
+            g_chat_context_array.push(
+            {
                 type: "user",
                 chat_context_id: context_id,
                 peer_public_key: sender_contact ? sender_contact.public_key : "",
@@ -1939,7 +1908,7 @@ var server_msg = {
         // keep unread state under the sender identity even while they are offline
         if (sender_client == null && !android_host__is_ui_only_runtime())
         {
-            const state = retained_state || {unread_count: 0, is_ignored_by_local_client: false, is_muted_by_local_client: false};
+            const state = retained_state || { unread_count: 0, is_ignored_by_local_client: false, is_muted_by_local_client: false };
             state.unread_count++;
             chat_peer_local_state.set("identity:" + sender_identity_hash, state);
             chat__update_app_unread_badge();
@@ -2040,7 +2009,7 @@ var server_msg = {
                                             <p>" + new Date().toLocaleTimeString() + "</p>\n\
                                         </div>\n\
                                         <div class=\"single-chat-message-content\">\n\
-                                            <p class='single-chat-message-content-p "+chat__sanitize_font(received_direct_message_object.font)+"' data-single-chat-message-server-message-id='"+ msg.message.server_chat_message_id + "' style='color: "+chat__sanitize_color(received_direct_message_object.font_color)+"; font-size: "+font_size1+";'>" + received_direct_message_object.value + "</p>\n\
+                                            <p class='single-chat-message-content-p " + chat__sanitize_font(received_direct_message_object.font) + "' data-single-chat-message-server-message-id='" + msg.message.server_chat_message_id + "' style='color: " + chat__sanitize_color(received_direct_message_object.font_color) + "; font-size: " + font_size1 + ";'>" + received_direct_message_object.value + "</p>\n\
                                         </div>\n\
                                     </div>\n\
                                 </div>";
@@ -2112,7 +2081,8 @@ var server_msg = {
 
                 // do not send these keys back to the data worker, which may already have a newer set
 
-                g_opus_decoder_worker.postMessage({
+                g_opus_decoder_worker.postMessage(
+                {
                     type: "mainthread__channel_keys_for_opus_decoder",
                     value: g_current_channel_keys
                 });
@@ -2244,6 +2214,10 @@ var server_msg = {
         g_file_send_intent = "";
         g_file_send_intent_extra_data = {};
 
+        if (msg.message.reason === "channel_changed")
+        {
+            chat__hide_picture_delivery_status();
+        }
         let text = chat_files__explain_file_send_error(msg.message.reason, msg.message.file_upload_max_size);
 
         utils__custom_alert(text);
@@ -2306,13 +2280,14 @@ var server_msg = {
 
         channel_tree__get_channel_own_clients_last_element("idle").insertAdjacentHTML("afterend", html_to_append);
 
-        let element = document.querySelector('.connected-client[data-connected-client-id="'+msg.message.client_id+'"]');
+        let element = document.querySelector('.connected-client[data-connected-client-id="' + msg.message.client_id + '"]');
 
         if (g_is_client_running_under_touch_device)
         {
             let local_touch_press_timer = null; // for touch devices
 
-            element.addEventListener("touchstart", (event) => {
+            element.addEventListener("touchstart", (event) =>
+            {
 
                 is_long_press = false;
 
@@ -2322,16 +2297,18 @@ var server_msg = {
                 const clientY = event.touches[0].clientY;
                 const clientX = event.touches[0].clientX;
 
-                local_touch_press_timer = window.setTimeout( () => {
+                local_touch_press_timer = window.setTimeout(() =>
+                    {
 
-                    is_long_press = true;
-                    UI.connected_user_onmousedown(event, true, clientX, clientY, currentTarget);
-                },
-                600, event);
+                        is_long_press = true;
+                        UI.connected_user_onmousedown(event, true, clientX, clientY, currentTarget);
+                    },
+                    600, event);
 
             });
 
-            element.addEventListener("touchend", (event) => {
+            element.addEventListener("touchend", (event) =>
+            {
 
                 clearTimeout(local_touch_press_timer); // cancel the pending long press when the touch ends
 
@@ -2386,11 +2363,18 @@ var server_msg = {
         if (msg.message.client_id != g_local_client_id)
         {
             // hidden clients have no channel row to update
-            let renamed_row = document.querySelector('[data-connected-client-id="' + msg.message.client_id + '"]');
-
-            if (renamed_row != null && renamed_row.getElementsByClassName("connected-client-p")[0] != null)
+            const name = document.querySelector(':is(#channel-list-container, #idle-clients-container) [data-connected-client-id="' + msg.message.client_id + '"] .client-name-text');
+            if (name != null)
             {
-                renamed_row.getElementsByClassName("connected-client-p")[0].textContent = msg.message.new_username;
+                // preserve the ignore indicator
+                if (name.firstChild?.nodeType === Node.TEXT_NODE)
+                {
+                    name.firstChild.nodeValue = msg.message.new_username;
+                }
+                else
+                {
+                    name.prepend(document.createTextNode(msg.message.new_username));
+                }
             }
         }
         else
@@ -2464,7 +2448,6 @@ var server_msg = {
             utils__custom_log("client_list received more than once. Server is doing something weird");
             return;
         }
-
 
         g_is_client_list_retrieved = true;
 
@@ -2558,7 +2541,8 @@ var server_msg = {
             {
                 let local_touch_press_timer = null; // for touch devices
 
-                elements[i].addEventListener("touchstart", (event) => {
+                elements[i].addEventListener("touchstart", (event) =>
+                {
 
                     is_long_press = false;
 
@@ -2568,16 +2552,18 @@ var server_msg = {
                     const clientY = event.touches[0].clientY;
                     const clientX = event.touches[0].clientX;
 
-                    local_touch_press_timer = window.setTimeout( () => {
+                    local_touch_press_timer = window.setTimeout(() =>
+                        {
 
-                        is_long_press = true;
-                        UI.connected_user_onmousedown(event, true, clientX, clientY, currentTarget);
-                    },
-                    600, event);
+                            is_long_press = true;
+                            UI.connected_user_onmousedown(event, true, clientX, clientY, currentTarget);
+                        },
+                        600, event);
 
                 });
 
-                elements[i].addEventListener("touchend", (event) => {
+                elements[i].addEventListener("touchend", (event) =>
+                {
 
                     clearTimeout(local_touch_press_timer); // cancel the pending long press when the touch ends
 
@@ -2804,11 +2790,11 @@ var server_msg = {
                 g_chat_message_receiver_type = "channel";
                 g_offline_chat_recipient_identity_hash = "";
                 if (!g_chat_context_array.some(function(context)
+                    {
+                        return context.chat_context_id === g_current_chat_context_id;
+                    }))
                 {
-                    return context.chat_context_id === g_current_chat_context_id;
-                }))
-                {
-                    g_chat_context_array.push({type: "channel", chat_context_id: g_current_chat_context_id, last_known_message_sender_username: ""});
+                    g_chat_context_array.push({ type: "channel", chat_context_id: g_current_chat_context_id, last_known_message_sender_username: "" });
                 }
                 chat__clear_channel_unread_count(msg.message.channel_id);
                 for (const client of g_client_list)
@@ -2867,7 +2853,7 @@ var server_msg = {
                 keys__cancel_channel_key_creation();
                 g_current_channel_id = msg.message.channel_id;
                 groups__refresh_channel_controls();
-            video__on_local_channel_changed();
+                video__on_local_channel_changed();
                 keys__set_current_channel_keys(null);
 
                 console.log("local_user joined new channel, nulling out current_channel_keys");
@@ -2955,23 +2941,15 @@ var server_msg = {
                     };
 
                     g_chat_context_array.push(single_chat_context);
-                chat__bind_private_contexts();
+                    chat__bind_private_contexts();
                 }
 
-                let count1 = document.getElementsByClassName("chat-context").length;
-
-                for (let i = 0; i < count1; i++)
+                chat__show_channel(msg.message.channel_id);
+                chat__clear_channel_unread_count(msg.message.channel_id);
+                if (typeof member_conversations !== "undefined" && member_conversations.inbox && document.body.dataset.conversationTab === "channels")
                 {
-                    document.getElementsByClassName("chat-context")[i].style.display = "none";
+                    member_conversations__show_selected_chat();
                 }
-
-                document.getElementById("chat-context-channel-" + msg.message.channel_id).style.display = "block";
-
-                g_current_chat_context_id = "chat-context-channel-" + msg.message.channel_id;
-                chat_replies__refresh();
-        chat__clear_channel_unread_count(msg.message.channel_id); // opened it, so it is read
-                g_chat_message_receiver_type = "channel";
-            g_offline_chat_recipient_identity_hash = ""; // back on a channel: no offline target
                 console.log("joined new channel, nulling out current_channel_keys");
                 keys__set_current_channel_keys(null);
 
@@ -3013,7 +2991,6 @@ var server_msg = {
 
                 channel_tree__get_channel_own_clients_last_element(msg.message.channel_id).insertAdjacentHTML("afterend", html_to_append);
 
-
             }
 
             // restore group labels after moving the client's row
@@ -3035,7 +3012,7 @@ var server_msg = {
                 let icon = (group.has_icon == true) ? channel_tree__get_icon_by_icon_id(group.group_linked_icon_id) : null;
                 if (icon != null)
                 {
-                    node.style.backgroundImage = "url("+icon.base64_icon+")";
+                    node.style.backgroundImage = "url(" + icon.base64_icon + ")";
                 }
                 target_element.appendChild(node);
             }
@@ -3051,7 +3028,8 @@ var server_msg = {
                 {
                     let local_touch_press_timer = null; // for touch devices
 
-                    elements[i].addEventListener("touchstart", (event) => {
+                    elements[i].addEventListener("touchstart", (event) =>
+                    {
 
                         is_long_press = false;
 
@@ -3061,16 +3039,18 @@ var server_msg = {
                         const clientY = event.touches[0].clientY;
                         const clientX = event.touches[0].clientX;
 
-                        local_touch_press_timer = window.setTimeout( () => {
+                        local_touch_press_timer = window.setTimeout(() =>
+                            {
 
-                            is_long_press = true;
-                            UI.connected_user_onmousedown(event, true, clientX, clientY, currentTarget);
-                        },
-                        600, event);
+                                is_long_press = true;
+                                UI.connected_user_onmousedown(event, true, clientX, clientY, currentTarget);
+                            },
+                            600, event);
 
                     });
 
-                    elements[i].addEventListener("touchend", (event) => {
+                    elements[i].addEventListener("touchend", (event) =>
+                    {
 
                         clearTimeout(local_touch_press_timer); // cancel the pending long press when the touch ends
 
@@ -3246,7 +3226,6 @@ var server_msg = {
 
         g_icons.push(icon);
 
-
         // batch upload: if this reply is the icon we just sent, send the next queued one
         if (g_icon_upload_in_flight_base64 != null && msg.message.base64_icon == g_icon_upload_in_flight_base64)
         {
@@ -3283,15 +3262,17 @@ var server_msg = {
         if (client.group_ids.includes(msg.message.group_id))
         {
             client.group_ids.splice(client.group_ids.indexOf(msg.message.group_id), 1);
-            if (msg.message.client_id == g_local_client_id)
+            // Guest membership changes automatically when the first or last assigned group changes.
+            const group = channel_tree__get_group_by_group_id(msg.message.group_id);
+            if (msg.message.client_id == g_local_client_id && !group?.is_default_guest)
             {
                 sounds__play("server_group_revoked");
             }
         }
 
         // find the group label within this client's row
-        let client_groups = document.getElementById("client-groups-"+msg.message.client_id);
-        let target_element = client_groups ? client_groups.querySelector('.single-group[group-id="'+msg.message.group_id+'"]') : null;
+        let client_groups = document.getElementById("client-groups-" + msg.message.client_id);
+        let target_element = client_groups ? client_groups.querySelector('.single-group[group-id="' + msg.message.group_id + '"]') : null;
         if (target_element != null)
         {
             target_element.remove();
@@ -3329,7 +3310,8 @@ var server_msg = {
                 continue; // nothing to name or pair it by
             }
 
-            g_offline_client_list.push({
+            g_offline_client_list.push(
+            {
                 identity_hash: entry.identity_hash,
                 username: typeof entry.username === "string" ? entry.username : "Saved user",
                 base64_avatar: (typeof entry.base64_avatar === "string") ? entry.base64_avatar : "",
@@ -3344,7 +3326,6 @@ var server_msg = {
         utils__custom_log("stored clients list: " + g_offline_client_list.length + " people kept of " + msg.message.stored_clients.length + " sent");
         UI.schedule_member_list_sync();
     },
-
 
     /**
      * @brief updates the country code displayed for a client
@@ -3411,7 +3392,7 @@ var server_msg = {
         if (!client.group_ids.includes(msg.message.group_id))
         {
             client.group_ids.push(msg.message.group_id);
-            if (msg.message.client_id == g_local_client_id)
+            if (msg.message.client_id == g_local_client_id && !group.is_default_guest)
             {
                 sounds__play("server_group_assigned");
             }
@@ -3430,12 +3411,11 @@ var server_msg = {
 
             if (icon != null)
             {
-                node.style.backgroundImage = "url("+icon.base64_icon+")";
+                node.style.backgroundImage = "url(" + icon.base64_icon + ")";
             }
 
             target_element.appendChild(node);
         }
-
 
     },
     /**
@@ -3610,34 +3590,50 @@ var server_msg = {
      */
     process_music_bot_song_list_from_server: function(msg)
     {
-        moderation__music_controls(msg.message);
+        const playlist = msg.message;
+        const bot_id = Number(playlist.bot_id);
+        const dialog = document.getElementById("musicbot-management-background-container");
+        const rows = document.getElementById("musicbot-management-background-container-tbody");
+        const allow_removal = groups__has_permission("delete_music_tracks");
 
-        document.getElementById("musicbot-management-background-container").style.display = "block";
-
-        let html_to_append = "";
-
-        for (single_song of msg.message.songs)
+        if (dialog.dataset.botId !== String(bot_id))
         {
-            html_to_append += '\n\
-            <tr>\n\
-                <td class="musicbot-song-name-cell">'+ single_song.name +'</td>\n\
-                <td class="musicbot-song-duration-cell">'+ single_song.duration_seconds +'</td>\n\
-                <td class="musicbot-song-remove-cell"><input class="remove-song-from-musicbot-button button-1" type="button" data-song-id="'+single_song.id+'" value="remove"></td>\n\
-            </tr>';
+            document.getElementById("musicbot-management-background-container-file-input").value = "";
+            dialog.dataset.botId = String(bot_id);
         }
+        moderation__music_controls(playlist);
+        dialog.style.display = "block";
+        rows.replaceChildren();
 
-        document.getElementById("musicbot-management-background-container-tbody").innerHTML = html_to_append;
-
-        for (let x = 0; x < document.getElementsByClassName("remove-song-from-musicbot-button").length; x++)
+        // keep each row bound to the displayed track
+        for (const song of playlist.songs)
         {
-            document.getElementsByClassName("remove-song-from-musicbot-button")[x].disabled = !groups__has_permission("delete_music_tracks");
-            document.getElementsByClassName("remove-song-from-musicbot-button")[x].onclick = function(event) {
+            const row = rows.insertRow();
+            const name = row.insertCell();
+            const duration = row.insertCell();
+            const actions = row.insertCell();
+            const remove = document.createElement("input");
+
+            name.className = "musicbot-song-name-cell";
+            name.textContent = song.name;
+            duration.className = "musicbot-song-duration-cell";
+            duration.textContent = song.duration_seconds;
+            actions.className = "musicbot-song-remove-cell";
+            remove.className = "remove-song-from-musicbot-button button-1";
+            remove.type = "button";
+            remove.value = "remove";
+            remove.dataset.songId = song.id;
+            remove.disabled = !allow_removal;
+            remove.onclick = function(event)
+            {
                 event.stopPropagation();
-
-                let song_id = parseInt(event.currentTarget.getAttribute("data-song-id"));
-
-                client_msg.send_remove_song_from_music_bot_request(song_id, parseInt(g_selected_client_id));
+                client_msg.send_remove_song_from_music_bot_request(song.id, bot_id, song.generation);
             };
+            actions.append(remove);
+        }
+        if (playlist.notice)
+        {
+            utils__custom_alert(playlist.notice);
         }
     },
 
@@ -3731,18 +3727,20 @@ var server_msg = {
                 return;
             }
 
-            g_data_processing_worker.postMessage({
+            g_data_processing_worker.postMessage(
+            {
                 type: "mainthread__process_encrypted_direct_chat_picture_data",
                 message_raw: message_raw,
                 picture_id: msg.message.server_chat_message_id,
                 sender_id: msg.message.sender_id
             });
 
-            console.log("total files in received_files " + received_files.length +"");
+            console.log("total files in received_files " + received_files.length + "");
         }
         else if (msg.message.receive_type == "channel_chat_picture")
         {
-            g_data_processing_worker.postMessage({
+            g_data_processing_worker.postMessage(
+            {
                 type: "mainthread__process_encrypted_channel_chat_picture_data",
                 message_raw: message_raw,
                 picture_id: msg.message.server_chat_message_id,
@@ -3751,7 +3749,7 @@ var server_msg = {
                 connection_generation: g_worker_connection_generation
             });
 
-            console.log("total files in received_files " + received_files.length +"");
+            console.log("total files in received_files " + received_files.length + "");
         }
         else if (msg.message.receive_type == "direct_chat_file")
         {
@@ -3761,7 +3759,8 @@ var server_msg = {
                 return;
             }
 
-            g_data_processing_worker.postMessage({
+            g_data_processing_worker.postMessage(
+            {
                 type: "mainthread__process_encrypted_direct_chat_file_data",
                 message_raw: message_raw,
                 file_id: msg.message.server_chat_message_id,
@@ -3770,7 +3769,8 @@ var server_msg = {
         }
         else if (msg.message.receive_type == "channel_chat_file")
         {
-            g_data_processing_worker.postMessage({
+            g_data_processing_worker.postMessage(
+            {
                 type: "mainthread__process_encrypted_channel_chat_file_data",
                 message_raw: message_raw,
                 file_id: msg.message.server_chat_message_id,
@@ -3858,7 +3858,8 @@ var client_msg = {
     send_change_client_username_request: function(username_to_set, client_id)
     {
         let message_object = {
-            message: {
+            message:
+            {
                 type: "change_client_username",
                 client_id: client_id,
                 new_username: username_to_set
@@ -3904,7 +3905,8 @@ var client_msg = {
         }
 
         let message_object = {
-            message: {
+            message:
+            {
                 type: "file_send",
                 total_bytes_length: total_bytes_length,
                 data_part_base64: data_part_base64,
@@ -3928,7 +3930,8 @@ var client_msg = {
         // send the intent after the server confirms the complete upload
 
         let message_object = {
-            message: {
+            message:
+            {
                 type: "file_send_completed",
                 file_send_intent: g_file_send_intent,
                 file_send_intent_extra_data: g_file_send_intent_extra_data
@@ -3939,21 +3942,25 @@ var client_msg = {
     },
 
     /**
-     * @brief asks a music bot to delete one of its songs
+     * @brief requests removal of the track shown in the playlist
      *
-     * @param number song_id -> the song
-     * @param number musicbot_client_id -> the bot
+     * @param number song_id -> playlist slot
+     * @param number musicbot_client_id -> bot that sent the list
+     * @param string generation -> exact track generation from the server
      *
      * @return void
      */
-    send_remove_song_from_music_bot_request: function(song_id, musicbot_client_id) {
-        let message_object = {
-                message: {
-                    type: "remove_song_from_music_bot",
-                    musicbot_id: musicbot_client_id,
-                    song_id: song_id
-                }
-            };
+    send_remove_song_from_music_bot_request: function(song_id, musicbot_client_id, generation)
+    {
+        const message_object = {
+            message:
+            {
+                type: "remove_song_from_music_bot",
+                musicbot_id: musicbot_client_id,
+                song_id: song_id,
+                song_generation: generation
+            }
+        };
 
         connection__send_message_object(message_object);
     }

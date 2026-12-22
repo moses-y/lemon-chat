@@ -1,18 +1,26 @@
-#include "../../util.h"
 // this file sends the server emoji names and requested images to connected clients
+
+#include "../../util.h"
 #include "server_msg.h"
 #include "../../core/emojis.h"
+#include "../../../third-party/rxi-log/log.h"
 
 /**
  * @brief sends emoji names without loading their images into the client's chat
  *
- * @param receiver Connected client receiving the list with the clients lock held
+ * @param client_t* receiver -> connected client receiving the list
+ *
+ * @attention the caller holds the clients lock
+ *
+ * @return void
  */
 void server_msg__emojis__send_list(client_t *receiver)
 {
     cJSON *message = NULL_POINTER;
     cJSON *root = NULL_POINTER;
-    cJSON *emojis = emojis__catalogue();
+    cJSON *emojis = NULL_POINTER;
+
+    emojis = emojis__catalogue();
 
     // report the missing list
     if (emojis == NULL_POINTER)
@@ -38,13 +46,19 @@ void server_msg__emojis__send_list(client_t *receiver)
 /**
  * @brief sends one requested image or reports that it no longer exists
  *
- * @param receiver Connected client receiving the image with the clients lock held
- * @param id Stable emoji identifier
+ * @param client_t* receiver -> connected client receiving the image
+ * @param cstring id -> stable emoji identifier
+ *
+ * @attention the caller holds the clients lock
+ *
+ * @return void
  */
 void server_msg__emojis__send_image(client_t *receiver, cstring id)
 {
-    cJSON *image = emojis__image(id);
+    cJSON *image = NULL_POINTER;
     cJSON *root = NULL_POINTER;
+
+    image = emojis__image(id);
 
     // report the missing emoji
     if (image == NULL_POINTER)
@@ -70,13 +84,19 @@ void server_msg__emojis__send_image(client_t *receiver, cstring id)
 /**
  * @brief announces an added image by name so clients can request it when needed
  *
- * @param id New stable identifier
- * @param name Emoji name with the clients lock held
+ * @param cstring id -> new stable identifier
+ * @param cstring name -> emoji name
+ *
+ * @attention the caller holds the clients lock
+ *
+ * @return void
  */
 void server_msg__emojis__send_added(cstring id, cstring name)
 {
     cJSON *message = NULL_POINTER;
-    cJSON *root = server_msg__delivery__new_message("server_emoji_added", &message);
+    cJSON *root = NULL_POINTER;
+
+    root = server_msg__delivery__new_message("server_emoji_added", &message);
 
     // add id and name
     cJSON_AddStringToObject(message, "id", id);
@@ -90,12 +110,18 @@ void server_msg__emojis__send_added(cstring id, cstring name)
 /**
  * @brief removes a deleted emoji from connected clients' choices
  *
- * @param id Deleted identifier with the clients lock held
+ * @param cstring id -> deleted identifier
+ *
+ * @attention the caller holds the clients lock
+ *
+ * @return void
  */
 void server_msg__emojis__send_deleted(cstring id)
 {
     cJSON *message = NULL_POINTER;
-    cJSON *root = server_msg__delivery__new_message("server_emoji_deleted", &message);
+    cJSON *root = NULL_POINTER;
+
+    root = server_msg__delivery__new_message("server_emoji_deleted", &message);
 
     // add the emoji id
     cJSON_AddStringToObject(message, "emoji_id", id);
@@ -108,15 +134,22 @@ void server_msg__emojis__send_deleted(cstring id)
 /**
  * @brief reports an emoji request failure so the client can stop waiting
  *
- * @param receiver Client that sent the request with the clients lock held
- * @param operation Request message type
- * @param reason Explanation shown by the client
- * @param id Optional emoji identifier
+ * @param client_t* receiver -> client that sent the request
+ * @param cstring operation -> request message type
+ * @param cstring reason -> explanation shown by the client
+ * @param cstring id -> optional emoji identifier
+ *
+ * @attention the caller holds the clients lock
+ *
+ * @return void
  */
 void server_msg__emojis__send_error(client_t *receiver, cstring operation, cstring reason, cstring id)
 {
     cJSON *message = NULL_POINTER;
-    cJSON *root = server_msg__delivery__new_message("server_emoji_error", &message);
+    cJSON *root = NULL_POINTER;
+
+    DBG_SERVER_MESSAGE log_info("Reporting a failed emoji request");
+    root = server_msg__delivery__new_message("server_emoji_error", &message);
 
     // add operation, reason, id
     cJSON_AddStringToObject(message, "operation", operation);

@@ -1,93 +1,23 @@
+// this file handles HTTP compression and encoding preferences
+
 #include "http_gzip.h"
 #include "../clib/clib.h"
 #include "../../third-party/miniz-3.1.2/miniz.h"
-
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-/**
- * @brief compares an HTTP token with a lowercase name
- *
- * @param const char * begin -> first token byte
- * @param const char * end -> first byte after the token
- * @param const char * expected -> terminated lowercase reference
- *
- * @return boole -> TRUE when both names match ignoring ASCII case
- */
-static boole _http_gzip_internal__equal(const char *begin, const char *end, const char *expected)
-{
-    ubyte value = 0;
+// static function declarations
+static boole _http_gzip_internal__equal(const char *begin, const char *end, const char *expected);
+static int64 _http_gzip_internal__quality(const char *begin, const char *end);
 
-    // compare lowercase letters
-    while (begin < end && *expected != 0)
-    {
-        value = (ubyte)*begin++;
-        if (value >= 'A' && value <= 'Z')
-        {
-            value += 'a' - 'A';
-        }
-        if (value != (ubyte)*expected++)
-        {
-            return FALSE;
-        }
-    }
-    return begin == end && *expected == 0;
-}
-
-// HTTP quality values are 0..1 with at most three decimal places
-// invalid values disable that coding rather than accidentally enabling it
-/**
- * @brief parses an encoding quality value with up to three decimal digits
- *
- * @param const char * begin -> first value byte
- * @param const char * end -> first byte after the value
- *
- * @return int64 -> quality from zero to 1000, or zero for invalid syntax
- */
-static int64 _http_gzip_internal__quality(const char *begin, const char *end)
-{
-    int64 quality = 0;
-    int64 place = 100;
-
-    // check first digit
-    if (begin == end || (*begin != '0' && *begin != '1'))
-    {
-        return 0;
-    }
-
-    // read the first digit
-    quality = (*begin++ - '0') * 1000;
-    if (begin == end)
-    {
-        return quality;
-    }
-
-    // check decimal point
-    if (*begin++ != '.')
-    {
-        return 0;
-    }
-
-    // read decimal digits
-    while (begin < end)
-    {
-        if (*begin < '0' || *begin > '9' || place == 0 || (quality >= 1000 && *begin != '0'))
-        {
-            return 0;
-        }
-        quality += (*begin++ - '0') * place;
-        place /= 10;
-    }
-    return quality;
-}
-
-// parse complete request headers. Explicit q=0 exclusions override wildcards
 /**
  * @brief selects gzip or identity from the request encoding preferences
  *
- * @param const char * request -> terminated HTTP request headers
- * @param boole * identity_allowed -> receives whether an uncompressed response is acceptable
+ * @param const char* request -> terminated HTTP request headers
+ * @param boole* identity_allowed -> receives whether an uncompressed response is acceptable
+ *
+ * @attention an explicit zero quality overrides the wildcard
  *
  * @return http_encoding_t -> selected encoding or HTTP_ENCODING_UNACCEPTABLE
  */
@@ -105,7 +35,9 @@ http_encoding_t http_gzip__choose_encoding(const char *request, boole *identity_
     int64 gzip = -1;
     int64 identity = -1;
     int64 wildcard = -1;
-    const char *line = strstr(request, "\r\n");
+    const char *line = NULL_POINTER;
+
+    line = strstr(request, "\r\n");
 
     // read every header line
     while (line != NULL && line[2] != '\r' && line[2] != 0)
@@ -218,19 +150,19 @@ http_encoding_t http_gzip__choose_encoding(const char *request, boole *identity_
 /**
  * @brief compresses bytes into a gzip member with checksum and size trailer
  *
- * @param const void * data -> input bytes
+ * @param const void* data -> input bytes
  * @param uint64 size -> input byte count
- * @param uint64 * compressed_size -> receives the compressed byte count, or zero on failure
+ * @param uint64* compressed_size -> receives the compressed byte count, or zero on failure
  *
- * @return ubyte * -> allocated gzip buffer owned by the caller, or NULL on failure
+ * @return uint8* -> allocated gzip buffer owned by the caller, or NULL on failure
  */
-ubyte *http_gzip__compress(const void *data, uint64 size, uint64 *compressed_size)
+uint8 *http_gzip__compress(const void *data, uint64 size, uint64 *compressed_size)
 {
     uint64 i = 0;
-    static const ubyte header[10] = { 0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255 };
+    static const uint8 header[10] = { 0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255 };
     size_t deflated_size = 0; // miniz writes this through a size_t pointer
-    ubyte *deflated = NULL_POINTER;
-    ubyte *result = NULL_POINTER;
+    uint8 *deflated = NULL_POINTER;
+    uint8 *result = NULL_POINTER;
     uint64 crc = 0;
 
     // clear the result size
@@ -274,11 +206,85 @@ ubyte *http_gzip__compress(const void *data, uint64 size, uint64 *compressed_siz
     // write low 32 bits
     for (i = 0; i < 4; i++)
     {
-        result[10 + deflated_size + i] = (ubyte)(crc >> (i * 8));
-        result[14 + deflated_size + i] = (ubyte)(size >> (i * 8));
+        result[10 + deflated_size + i] = (uint8)(crc >> (i * 8));
+        result[14 + deflated_size + i] = (uint8)(size >> (i * 8));
     }
 
     // store result size
     *compressed_size = deflated_size + 18;
     return result;
+}
+
+/**
+ * @brief compares an HTTP token with a lowercase name
+ *
+ * @param const char* begin -> first token byte
+ * @param const char* end -> first byte after the token
+ * @param const char* expected -> terminated lowercase reference
+ *
+ * @return boole -> TRUE when both names match ignoring ASCII case
+ */
+static boole _http_gzip_internal__equal(const char *begin, const char *end, const char *expected)
+{
+    uint8 value = 0;
+
+    // compare lowercase letters
+    while (begin < end && *expected != 0)
+    {
+        value = (uint8)*begin++;
+        if (value >= 'A' && value <= 'Z')
+        {
+            value += 'a' - 'A';
+        }
+        if (value != (uint8)*expected++)
+        {
+            return FALSE;
+        }
+    }
+    return begin == end && *expected == 0;
+}
+
+/**
+ * @brief parses an encoding quality value with up to three decimal digits
+ *
+ * @param const char* begin -> first value byte
+ * @param const char* end -> first byte after the value
+ *
+ * @return int64 -> quality from zero to 1000, or zero for invalid syntax
+ */
+static int64 _http_gzip_internal__quality(const char *begin, const char *end)
+{
+    int64 quality = 0;
+    int64 place = 100;
+
+    // check first digit
+    if (begin == end || (*begin != '0' && *begin != '1'))
+    {
+        return 0;
+    }
+
+    // read the first digit
+    quality = (*begin++ - '0') * 1000;
+    if (begin == end)
+    {
+        return quality;
+    }
+
+    // check decimal point
+    if (*begin++ != '.')
+    {
+        return 0;
+    }
+
+    // read decimal digits
+    while (begin < end)
+    {
+        if (*begin < '0' || *begin > '9' || place == 0 || (quality >= 1000 && *begin != '0'))
+        {
+            return 0;
+        }
+        quality += (*begin++ - '0') * place;
+        place /= 10;
+    }
+    return quality;
 }

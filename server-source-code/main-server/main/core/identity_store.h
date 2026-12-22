@@ -1,3 +1,5 @@
+// this file declares saved identity and offline message operations
+
 #ifndef IDENTITY_STORE_H
 #define IDENTITY_STORE_H
 

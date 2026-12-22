@@ -1,6 +1,7 @@
+// this file manages authentication and publishes session snapshots for the window
+
 #include "clib.h"
 #include "attachments/attachments_internal.h"
-// A worker owns authentication, channel keys and protocol state. The GUI receives value snapshots
 #include <stdlib.h>
 #include "session/session_internal.h"
 #include "msg/client/client_msg.h"
@@ -15,7 +16,7 @@
 #include "cJSON.h"
 #include "mbedtls/platform_util.h"
 
-// declarations
+// static function declarations
 static void _session_internal__worker(void *context);
 
 /**
@@ -116,11 +117,11 @@ void desktop_session__detail(desktop_session_t *session, const char *text, boole
  *
  * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
  *
- * @return boole -> nonzero when cancellation or failure requires stopping
+ * @return boole -> TRUE when cancellation or failure requires stopping
  */
 boole desktop_session__stopping(desktop_session_t *session)
 {
-    boole stop = 0;
+    boole stop = FALSE;
 
     // read the stop flag
     desktop_mutex__lock(session->mutex);
@@ -157,6 +158,546 @@ void desktop_session__keys_reset(desktop_session_t *session)
 }
 
 /**
+ * @brief creates a disconnected session and transport for the window
+ *
+ * @return desktop_session_t* -> owned session, or NULL_POINTER on allocation failure
+ */
+desktop_session_t *desktop_session__create(void)
+{
+    desktop_session_t *session = NULL_POINTER;
+
+    session = calloc(1, sizeof(*session));
+
+    // check the allocation
+    if (!session)
+    {
+        return NULL_POINTER;
+    }
+
+    // create the session parts
+    session->mutex = desktop_mutex__create();
+    session->transport = desktop_transport__create();
+    session->voice = desktop_voice__create(1);
+    session->attachments = desktop_attachments__create();
+
+    // set the default options
+    session->push_to_talk_key = DESKTOP_HOTKEY_DEFAULT;
+    session->audio_options.volume = 100;
+    session->audio_options.gain = 100;
+
+    // check the created parts
+    if (!session->mutex || !session->transport || !session->voice || !session->attachments)
+    {
+        desktop_session__destroy(session);
+        return NULL_POINTER;
+    }
+
+    // fill the published view
+    session->published.local_id = -1;
+    session->published.channel = -1;
+    session->published.revision = 1;
+    clib__string_copy(session->published.detail, sizeof(session->published.detail), "Ready to connect");
+    return session;
+}
+
+/**
+ * @brief requests cancellation of the session worker
+ *
+ * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
+ *
+ * @return void
+ */
+void desktop_session__disconnect(desktop_session_t *session)
+{
+    // set the stop flag
+    if (session && session->mutex)
+    {
+        desktop_mutex__lock(session->mutex);
+        session->stop = 1;
+        desktop_mutex__unlock(session->mutex);
+    }
+}
+
+/**
+ * @brief joins the worker before destroying anything it owns
+ *
+ * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
+ *
+ * @return void
+ */
+void desktop_session__destroy(desktop_session_t *session)
+{
+    DBG_DESKTOP_LOG("Releasing session resources.");
+
+    // only an existing session
+    if (session)
+    {
+        // stop the worker thread
+        desktop_session__disconnect(session);
+        desktop_thread__join(session->thread);
+
+        // destroy the session parts
+        desktop_voice__destroy(session->voice);
+        desktop_attachments__destroy(session->attachments);
+        desktop_transport__destroy(session->transport);
+        desktop_mutex__destroy(session->mutex);
+
+        // free the views
+        desktop_session__view_release(&session->model);
+        desktop_session__view_release(&session->published);
+
+        // erase and free session
+        mbedtls_platform_zeroize(session, sizeof(*session));
+        free(session);
+    }
+}
+
+/**
+ * @brief copies local voice preferences without opening devices on the GUI thread
+ *
+ * @param desktop_session_t* session -> GUI owned session
+ * @param const desktop_audio_options_t* options -> requested local preferences
+ * @param int64 key -> persistent push to talk key, as defined by the platform key adapter
+ *
+ * @return void
+ */
+void desktop_session__audio(desktop_session_t *session, const desktop_audio_options_t *options, int64 key)
+{
+    // store the audio options
+    desktop_mutex__lock(session->mutex);
+    session->audio_options = *options;
+    session->push_to_talk_key = desktop_hotkey__index(key) >= 0 ? key : DESKTOP_HOTKEY_DEFAULT;
+    desktop_mutex__unlock(session->mutex);
+}
+
+/**
+ * @brief accesses the lifetime stable voice engine from the GUI even while disconnected
+ *
+ * @param desktop_session_t* session -> GUI owned live session
+ * @param desktop_devices_view_t* view -> caller owned device snapshot
+ * @param boole refresh -> TRUE to request asynchronous enumeration
+ *
+ * @return boole -> TRUE when the snapshot changed
+ */
+boole desktop_session__devices(desktop_session_t *session, desktop_devices_view_t *view, boole refresh)
+{
+    return desktop_voice__devices(session->voice, view, refresh);
+}
+
+/**
+ * @brief starts one session with copied, validated settings
+ *
+ * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
+ * @param const desktop_connection_t* connection -> validated connection options copied into session owned storage
+ *
+ * @attention only the window owner may start a session
+ *
+ * @return boole -> TRUE when the worker started, otherwise FALSE when invalid, busy or unavailable
+ */
+boole desktop_session__connect(desktop_session_t *session, const desktop_connection_t *connection)
+{
+    desktop_endpoint_t endpoint = { 0 };
+    boole running = FALSE;
+
+    DBG_DESKTOP_LOG("Checking the connection request.");
+
+    // check the connection settings
+    if (!session || !connection || !clib__memchr(connection->address, 0, sizeof(connection->address)) || !clib__memchr(connection->identity, 0, sizeof(connection->identity)) || !connection->identity[0] || !clib__memchr(connection->username, 0, sizeof(connection->username)) || !clib__memchr(connection->server_keys, 0, sizeof(connection->server_keys)) || connection->key_bits < 2048 || connection->key_bits > 8192 || connection->key_bits % 256 || !desktop_endpoint__parse(connection->address, &endpoint))
+    {
+        return FALSE;
+    }
+
+    // read the running flag
+    desktop_mutex__lock(session->mutex);
+    running = session->running;
+    desktop_mutex__unlock(session->mutex);
+
+    // refuse a second connection
+    if (running)
+    {
+        return FALSE;
+    }
+
+    // wait for old thread
+    desktop_thread__join(session->thread);
+    session->thread = NULL_POINTER;
+
+    // store settings and flags
+    session->connection = *connection;
+    session->failed = 0;
+    session->stop = 0;
+    session->command_count = 0;
+    session->running = 1;
+
+    // start the worker thread
+    session->thread = desktop_thread__start(_session_internal__worker, session);
+    if (!session->thread)
+    {
+        session->running = 0;
+        mbedtls_platform_zeroize(&session->connection, sizeof(session->connection));
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/**
+ * @brief checks whether a connection is still active or finishing before local settings are replaced
+ *
+ * @param desktop_session_t* session -> GUI owned session
+ *
+ * @return boole -> TRUE while the worker owns the current connection
+ */
+boole desktop_session__busy(desktop_session_t *session)
+{
+    boole busy = FALSE;
+
+    // read the running flag
+    desktop_mutex__lock(session->mutex);
+    busy = session->running;
+    desktop_mutex__unlock(session->mutex);
+    return busy;
+}
+
+/**
+ * @brief copies a new immutable snapshot into GUI owned storage only when its revision changed
+ *
+ * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
+ * @param desktop_session_view_t* view -> GUI owned session snapshot
+ *
+ * @return boole -> TRUE when a newer snapshot was copied
+ */
+boole desktop_session__view(desktop_session_t *session, desktop_session_view_t *view)
+{
+    boole changed = FALSE;
+
+    // copy a newer snapshot
+    desktop_mutex__lock(session->mutex);
+    changed = view->revision != session->published.revision;
+    if (changed)
+    {
+        changed = desktop_session__view_copy(view, &session->published);
+    }
+    desktop_mutex__unlock(session->mutex);
+    return changed;
+}
+
+/**
+ * @brief queues a channel request without blocking the GUI on network writes
+ *
+ * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
+ * @param int64 channel -> server assigned channel ID
+ * @param const char* password -> borrowed channel password, copied into the bounded command queue
+ *
+ * @return boole -> TRUE when the bounded command queue accepted the request
+ */
+boole desktop_session__join(desktop_session_t *session, int64 channel, const char *password)
+{
+    boole queued = FALSE;
+    desktop_session_command_t command = { 0 };
+
+    // fill the command
+    command.join = 1;
+    command.channel = channel;
+
+    // check and copy password
+    if (channel < 0 || !clib__string_copy(command.text, sizeof(command.text), password))
+    {
+        return FALSE;
+    }
+
+    // queue the command
+    desktop_mutex__lock(session->mutex);
+    if (session->running && !session->stop && session->published.connected && session->command_count < 8)
+    {
+        session->commands[session->command_count++] = command;
+        queued = TRUE;
+    }
+    desktop_mutex__unlock(session->mutex);
+
+    // erase the command copy
+    mbedtls_platform_zeroize(&command, sizeof(command));
+
+    DBG_DESKTOP_LOG(queued ? "Channel join request queued." : "Channel join request refused.");
+    return queued;
+}
+
+/**
+ * @brief queues plain channel text, preserving the selected channel at submission time
+ *
+ * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
+ * @param const char* text -> borrowed NUL terminated text. Copied before returning when retained
+ *
+ * @return boole -> TRUE when channel keys are ready and text was queued
+ */
+boole desktop_session__chat(desktop_session_t *session, const char *text)
+{
+    boole queued = FALSE;
+    desktop_session_command_t command = { 0 };
+
+    // check and copy text
+    if (!text || !text[0] || !clib__string_copy(command.text, sizeof(command.text), text))
+    {
+        return FALSE;
+    }
+
+    // queue the command
+    desktop_mutex__lock(session->mutex);
+    if (session->running && !session->stop && session->published.keys_ready && session->command_count < 8)
+    {
+        command.channel = session->published.channel;
+        command.format = session->chat_format;
+        session->commands[session->command_count++] = command;
+        queued = TRUE;
+    }
+    desktop_mutex__unlock(session->mutex);
+
+    // erase the command copy
+    mbedtls_platform_zeroize(&command, sizeof(command));
+
+    DBG_DESKTOP_LOG(queued ? "Channel message request queued." : "Channel message request refused.");
+    return queued;
+}
+
+/**
+ * @brief queues private text only for the exact connected peer selected by the GUI
+ *
+ * @param desktop_session_t* session -> GUI owned session handle
+ * @param int64 peer -> selected client ID
+ * @param uint64 serial -> selected client's connection lifetime
+ * @param const char* text -> bounded plain text copied before returning
+ *
+ * @return boole -> TRUE when queued, FALSE when unavailable or full
+ */
+boole desktop_session__direct(desktop_session_t *session, int64 peer, uint64 serial, const char *text)
+{
+    desktop_session_command_t command = { 0 };
+    int64 index = 0;
+    boole queued = FALSE;
+
+    // check and copy text
+    if (!text || !text[0] || !clib__string_copy(command.text, sizeof(command.text), text))
+    {
+        return FALSE;
+    }
+
+    // fill the command
+    command.direct = 1;
+    command.peer = peer;
+    command.peer_serial = serial;
+
+    // find the peer client
+    desktop_mutex__lock(session->mutex);
+    for (index = 0; index < session->published.client_count; index++)
+    {
+        if (session->published.clients[index].id == peer && session->published.clients[index].serial == serial)
+        {
+            break;
+        }
+    }
+
+    // queue the command
+    if (session->running && !session->stop && session->published.connected && !session->published.idle && session->command_count < 8 && peer != session->published.local_id && index < session->published.client_count && !session->published.clients[index].music)
+    {
+        command.format = session->chat_format;
+        session->commands[session->command_count++] = command;
+        queued = TRUE;
+    }
+    desktop_mutex__unlock(session->mutex);
+
+    // erase the command copy
+    mbedtls_platform_zeroize(&command, sizeof(command));
+
+    DBG_DESKTOP_LOG(queued ? "Direct message request queued." : "Direct message request refused.");
+    return queued;
+}
+
+/**
+ * @brief queues the notice that the local user closed the private conversation with one client
+ *
+ * @param desktop_session_t* session -> GUI owned session handle
+ * @param int64 peer -> client ID of the other side of the conversation
+ * @param uint64 serial -> that client's connection lifetime
+ *
+ * @return boole -> TRUE when queued
+ */
+boole desktop_session__direct_closed(desktop_session_t *session, int64 peer, uint64 serial)
+{
+    desktop_session_command_t command = { 0 };
+    boole queued = FALSE;
+
+    // fill the command
+    command.is_direct_closed = 1;
+    command.peer = peer;
+    command.peer_serial = serial;
+
+    // queue the command
+    desktop_mutex__lock(session->mutex);
+    if (session->running && !session->stop && session->published.connected && session->command_count < 8 && peer >= 0 && peer != session->published.local_id)
+    {
+        session->commands[session->command_count++] = command;
+        queued = TRUE;
+    }
+    desktop_mutex__unlock(session->mutex);
+    return queued;
+}
+
+/**
+ * @brief stores a valid outgoing text format under the session lock
+ *
+ * @param desktop_session_t* session -> session receiving the selection
+ * @param const desktop_chat_format_t* format -> requested format, or NULL_POINTER to select defaults
+ *
+ * @return void
+ */
+void desktop_session__set_chat_format(desktop_session_t *session, const desktop_chat_format_t *format)
+{
+    desktop_chat_format_t selected = { 0 };
+
+    // choose a valid format
+    desktop_chat_format__default(&selected);
+    if (desktop_chat_format__valid(format))
+    {
+        selected = *format;
+    }
+
+    // store the format
+    desktop_mutex__lock(session->mutex);
+    session->chat_format = selected;
+    desktop_mutex__unlock(session->mutex);
+}
+
+/**
+ * @brief queues a local listening change for one connected client, leaving server permissions untouched
+ *
+ * @param desktop_session_t* session -> GUI owned session handle
+ * @param int64 peer -> selected client ID
+ * @param uint64 serial -> selected client's connection lifetime
+ * @param boole muted -> nonzero to silence this peer locally
+ *
+ * @return boole -> TRUE when queued
+ */
+boole desktop_session__mute(desktop_session_t *session, int64 peer, uint64 serial, boole muted)
+{
+    desktop_session_command_t command = { 0 };
+    boole queued = FALSE;
+
+    // fill the command
+    command.mute = 1;
+    command.muted = muted != 0;
+    command.peer = peer;
+    command.peer_serial = serial;
+
+    // queue the command
+    desktop_mutex__lock(session->mutex);
+    if (session->running && !session->stop && session->published.connected && session->command_count < 8 && peer >= 0 && peer != session->published.local_id)
+    {
+        session->commands[session->command_count++] = command;
+        queued = TRUE;
+    }
+    desktop_mutex__unlock(session->mutex);
+
+    DBG_DESKTOP_LOG(queued ? "Mute request queued." : "Mute request refused.");
+    return queued;
+}
+
+/**
+ * @brief extracts current channel display data only
+ *
+ * @param const desktop_session_view_t* view -> GUI owned session snapshot
+ * @param desktop_overlay_snapshot_t* overlay -> destination for current channel display data only
+ *
+ * @return void
+ */
+void desktop_session__overlay(const desktop_session_view_t *view, desktop_overlay_snapshot_t *overlay)
+{
+    int64 index = 0;
+    boole speaking = FALSE;
+    const desktop_client_t *client = NULL_POINTER;
+    desktop_overlay_member_t *member = NULL_POINTER;
+
+    // clear the overlay data
+    desktop_overlay_data__clear(overlay);
+
+    // nothing to show
+    if (!view->connected || view->idle || view->channel < 0)
+    {
+        return;
+    }
+
+    // copy the channel name
+    for (index = 0; index < view->channel_count; index++)
+    {
+        if (view->channels[index].id == view->channel)
+        {
+            clib__string_copy(overlay->channel, sizeof(overlay->channel), view->channels[index].name);
+        }
+    }
+
+    // count the channel members
+    for (index = 0; index < view->client_count; index++)
+    {
+        if (view->clients[index].channel == view->channel && !view->clients[index].idle)
+        {
+            overlay->total_member_count++;
+        }
+    }
+
+    // add speaking members first
+    for (speaking = 1; speaking >= 0; speaking--)
+    {
+        for (index = 0; index < view->client_count && overlay->member_count < DESKTOP_OVERLAY_MEMBERS; index++)
+        {
+            // skip other clients
+            client = &view->clients[index];
+            if (client->channel != view->channel || client->idle || ((client->audio == 1) != speaking))
+            {
+                continue;
+            }
+
+            // fill the member entry
+            member = &overlay->members[overlay->member_count++];
+            member->id = (uint)index;
+            member->flags = (client->audio == 1 ? DESKTOP_OVERLAY_SPEAKING : 0) | (client->audio >= 3 ? DESKTOP_OVERLAY_MUTED : 0) | (client->id == view->local_id ? DESKTOP_OVERLAY_LOCAL : 0) | (client->audio == 4 ? DESKTOP_OVERLAY_DEAFENED : 0) | (client->muted ? DESKTOP_OVERLAY_LOCAL_MUTE : 0);
+            if (!clib__string_copy(member->name, sizeof(member->name), client->name))
+            {
+                clib__string_copy(member->name, sizeof(member->name), "Long username");
+            }
+        }
+    }
+
+    // enable the overlay
+    overlay->enabled = 1;
+}
+
+/**
+ * @brief plays a session notification through its voice owner
+ *
+ * @param desktop_session_t* session -> session owning the audio
+ * @param desktop_sound_t id -> notification sound to play
+ *
+ * @return void
+ */
+void desktop_session__sound(desktop_session_t *session, desktop_sound_t id)
+{
+    desktop_voice__sound(session->voice, id);
+}
+
+/**
+ * @brief applies notification playback settings to the session
+ *
+ * @param desktop_session_t* session -> session owning the audio
+ * @param boole enabled -> whether notification playback is enabled
+ * @param int64 volume -> volume percentage
+ * @param const char* output -> output device name
+ *
+ * @return void
+ */
+void desktop_session__notifications(desktop_session_t *session, boole enabled, int64 volume, const char *output)
+{
+    desktop_voice__notifications(session->voice, enabled, volume, output);
+}
+
+/**
  * @brief performs identity login and processes authenticated state without running crypto on the GUI thread
  *
  * @param void* context -> session retained by its owner until the worker has joined
@@ -165,10 +706,11 @@ void desktop_session__keys_reset(desktop_session_t *session)
  */
 static void _session_internal__worker(void *context)
 {
-    desktop_session_t *session = context;
+    desktop_session_t *session = NULL_POINTER;
     desktop_transport_status_t status = { 0 };
     desktop_message_t frame = { 0 };
     cJSON *root = NULL_POINTER;
+    cJSON *request = NULL_POINTER;
     const cJSON *incoming = NULL_POINTER;
     const char *type = NULL_POINTER;
     char *plaintext = NULL_POINTER;
@@ -178,8 +720,13 @@ static void _session_internal__worker(void *context)
     uint64 published = 0;
     int64 phase = 0;
     int64 batch = 0;
-    boole fallback = session->connection.automatic_transport && clib__strncmp(session->connection.address, "wss://", 6) == 0;
+    boole fallback = FALSE;
     char fallback_address[sizeof(session->connection.address)] = { 0 };
+
+    session = context;
+    fallback = session->connection.automatic_transport && clib__strncmp(session->connection.address, "wss://", 6) == 0;
+
+    DBG_DESKTOP_LOG("Session worker started.");
 
     // clear the session model
     desktop_session__view_release(&session->model);
@@ -200,6 +747,7 @@ static void _session_internal__worker(void *context)
     session->model.policy_idle = 1;
     session->model.policy_rename = 1;
     session->model.policy_pictures = TRUE;
+    session->model.policy_private_pictures = TRUE;
     session->model.policy_files = TRUE;
     session->model.policy_private = TRUE;
     session->model.picture_limit = DESKTOP_ATTACHMENT_IMAGE_LIMIT;
@@ -332,7 +880,7 @@ static void _session_internal__worker(void *context)
 
             // decrypt and parse frame
             plaintext = crypto_session__decrypt(session->crypto, frame.data, frame.size);
-            root = plaintext ? desktop_protocol__parse_json(plaintext, clib__strlen(plaintext), DESKTOP_MESSAGE_LIMIT, CJSON_NESTING_LIMIT) : NULL;
+            root = plaintext ? desktop_protocol__parse_json(plaintext, clib__strlen(plaintext), DESKTOP_MESSAGE_LIMIT, CJSON_NESTING_LIMIT) : NULL_POINTER;
             incoming = cJSON_GetObjectItemCaseSensitive(root, "message");
             type = server_msg__read_string(incoming, "type");
 
@@ -340,7 +888,7 @@ static void _session_internal__worker(void *context)
             if (phase == 1 && clib__strcmp(type, "crypto_policy") == 0)
             {
                 // answer the crypto policy
-                cJSON *request = crypto_session__negotiate(session->crypto, incoming, session->public_key);
+                request = crypto_session__negotiate(session->crypto, incoming, session->public_key);
                 if (!request || !client_msg__delivery__send(session, request, 1))
                 {
                     desktop_session__detail(session, "The server encryption policy is invalid or unsupported.", 1);
@@ -358,7 +906,8 @@ static void _session_internal__worker(void *context)
                 {
                     // set the connected state
                     phase = 3;
-                    session->model.connected = 1;
+                    session->model.connected = TRUE;
+                    DBG_DESKTOP_LOG("Session authenticated.");
                     desktop_voice__sound(session->voice, DESKTOP_SOUND_CONNECTED);
 
                     // start the attachments
@@ -396,9 +945,9 @@ static void _session_internal__worker(void *context)
 
             // free the frame data
             crypto_session__free_json(root);
-            root = NULL;
+            root = NULL_POINTER;
             crypto_session__free_text(plaintext);
-            plaintext = NULL;
+            plaintext = NULL_POINTER;
             desktop_message__release(&frame);
 
             // stop was requested
@@ -465,6 +1014,8 @@ static void _session_internal__worker(void *context)
         desktop_system__sleep(5);
     }
 label_finished:
+    DBG_DESKTOP_LOG("Session worker is cleaning up.");
+
     // play the end sound
     desktop_mutex__lock(session->mutex);
     if (session->model.connected)
@@ -498,7 +1049,7 @@ label_finished:
 
     // destroy the crypto state
     crypto_session__destroy(session->crypto);
-    session->crypto = NULL;
+    session->crypto = NULL_POINTER;
 
     // clear the session model
     session->model.connected = 0;
@@ -532,528 +1083,4 @@ label_finished:
     desktop_mutex__lock(session->mutex);
     session->running = 0;
     desktop_mutex__unlock(session->mutex);
-}
-
-/**
- * @brief creates the GUI owned session and its stable transport. No connection starts here
- *
- * @return desktop_session_t* -> owned session, or NULL on allocation failure
- */
-desktop_session_t *desktop_session__create(void)
-{
-    desktop_session_t *session = calloc(1, sizeof(*session));
-
-    // check the allocation
-    if (!session)
-    {
-        return NULL;
-    }
-
-    // create the session parts
-    session->mutex = desktop_mutex__create();
-    session->transport = desktop_transport__create();
-    session->voice = desktop_voice__create(1);
-    session->attachments = desktop_attachments__create();
-
-    // set the default options
-    session->push_to_talk_key = DESKTOP_HOTKEY_DEFAULT;
-    session->audio_options.volume = 100;
-    session->audio_options.gain = 100;
-
-    // check the created parts
-    if (!session->mutex || !session->transport || !session->voice || !session->attachments)
-    {
-        desktop_session__destroy(session);
-        return NULL;
-    }
-
-    // fill the published view
-    session->published.local_id = -1;
-    session->published.channel = -1;
-    session->published.revision = 1;
-    clib__string_copy(session->published.detail, sizeof(session->published.detail), "Ready to connect");
-    return session;
-}
-
-/**
- * @brief requests cancellation. The worker releases protocol and key storage after exiting
- *
- * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
- *
- * @return void
- */
-void desktop_session__disconnect(desktop_session_t *session)
-{
-    // set the stop flag
-    if (session && session->mutex)
-    {
-        desktop_mutex__lock(session->mutex);
-        session->stop = 1;
-        desktop_mutex__unlock(session->mutex);
-    }
-}
-
-/**
- * @brief joins the worker before destroying anything it owns
- *
- * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
- *
- * @return void
- */
-void desktop_session__destroy(desktop_session_t *session)
-{
-    // only an existing session
-    if (session)
-    {
-        // stop the worker thread
-        desktop_session__disconnect(session);
-        desktop_thread__join(session->thread);
-
-        // destroy the session parts
-        desktop_voice__destroy(session->voice);
-        desktop_attachments__destroy(session->attachments);
-        desktop_transport__destroy(session->transport);
-        desktop_mutex__destroy(session->mutex);
-
-        // free the views
-        desktop_session__view_release(&session->model);
-        desktop_session__view_release(&session->published);
-
-        // erase and free session
-        mbedtls_platform_zeroize(session, sizeof(*session));
-        free(session);
-    }
-}
-
-/**
- * @brief copies local voice preferences without opening devices on the GUI thread
- *
- * @param desktop_session_t* session -> GUI owned session
- * @param const desktop_audio_options_t* options -> requested local preferences
- * @param int64 key -> persistent push to talk key, as defined by the platform key adapter
- *
- * @return void
- */
-void desktop_session__audio(desktop_session_t *session, const desktop_audio_options_t *options, int64 key)
-{
-    // store the audio options
-    desktop_mutex__lock(session->mutex);
-    session->audio_options = *options;
-    session->push_to_talk_key = desktop_hotkey__index(key) >= 0 ? key : DESKTOP_HOTKEY_DEFAULT;
-    desktop_mutex__unlock(session->mutex);
-}
-
-/**
- * @brief accesses the lifetime stable voice engine from the GUI even while disconnected
- *
- * @param desktop_session_t* session -> GUI owned live session
- * @param desktop_devices_view_t* view -> caller owned device snapshot
- * @param boole refresh -> TRUE to request asynchronous enumeration
- *
- * @return boole -> TRUE when the snapshot changed
- */
-boole desktop_session__devices(desktop_session_t *session, desktop_devices_view_t *view, boole refresh)
-{
-    return desktop_voice__devices(session->voice, view, refresh);
-}
-
-/**
- * @brief starts one session with copied, validated settings. Called only by the GUI owner
- *
- * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
- * @param const desktop_connection_t* connection -> validated connection options copied into session owned storage
- *
- * @return boole -> 1 when the worker started. 0 when invalid, busy or unavailable
- */
-boole desktop_session__connect(desktop_session_t *session, const desktop_connection_t *connection)
-{
-    desktop_endpoint_t endpoint = { 0 };
-    boole running = 0;
-
-    // check the connection settings
-    if (!session || !connection || !clib__memchr(connection->address, 0, sizeof(connection->address)) || !clib__memchr(connection->identity, 0, sizeof(connection->identity)) || !connection->identity[0] || !clib__memchr(connection->username, 0, sizeof(connection->username)) || !clib__memchr(connection->server_keys, 0, sizeof(connection->server_keys)) || connection->key_bits < 2048 || connection->key_bits > 8192 || connection->key_bits % 256 || !desktop_endpoint__parse(connection->address, &endpoint))
-    {
-        return 0;
-    }
-
-    // read the running flag
-    desktop_mutex__lock(session->mutex);
-    running = session->running;
-    desktop_mutex__unlock(session->mutex);
-
-    // refuse a second connection
-    if (running)
-    {
-        return 0;
-    }
-
-    // wait for old thread
-    desktop_thread__join(session->thread);
-    session->thread = NULL;
-
-    // store settings and flags
-    session->connection = *connection;
-    session->failed = 0;
-    session->stop = 0;
-    session->command_count = 0;
-    session->running = 1;
-
-    // start the worker thread
-    session->thread = desktop_thread__start(_session_internal__worker, session);
-    if (!session->thread)
-    {
-        session->running = 0;
-        mbedtls_platform_zeroize(&session->connection, sizeof(session->connection));
-        return 0;
-    }
-    return 1;
-}
-
-/**
- * @brief checks whether a connection is still active or finishing before local settings are replaced
- *
- * @param desktop_session_t* session -> GUI owned session
- *
- * @return boole -> TRUE while the worker owns the current connection
- */
-boole desktop_session__busy(desktop_session_t *session)
-{
-    boole busy = FALSE;
-
-    // read the running flag
-    desktop_mutex__lock(session->mutex);
-    busy = session->running;
-    desktop_mutex__unlock(session->mutex);
-    return busy;
-}
-
-/**
- * @brief copies a new immutable snapshot into GUI owned storage only when its revision changed
- *
- * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
- * @param desktop_session_view_t* view -> GUI owned session snapshot
- *
- * @return boole -> 1 when a newer snapshot was copied
- */
-boole desktop_session__view(desktop_session_t *session, desktop_session_view_t *view)
-{
-    boole changed = 0;
-
-    // copy a newer snapshot
-    desktop_mutex__lock(session->mutex);
-    changed = view->revision != session->published.revision;
-    if (changed)
-    {
-        changed = desktop_session__view_copy(view, &session->published);
-    }
-    desktop_mutex__unlock(session->mutex);
-    return changed;
-}
-
-/**
- * @brief queues a channel request without blocking the GUI on network writes
- *
- * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
- * @param int64 channel -> server assigned channel ID
- * @param const char* password -> borrowed channel password, copied into the bounded command queue
- *
- * @return boole -> 1 when the bounded command queue accepted the request
- */
-boole desktop_session__join(desktop_session_t *session, int64 channel, const char *password)
-{
-    boole queued = 0;
-    desktop_session_command_t command = { 0 };
-
-    // fill the command
-    command.join = 1;
-    command.channel = channel;
-
-    // check and copy password
-    if (channel < 0 || !clib__string_copy(command.text, sizeof(command.text), password))
-    {
-        return 0;
-    }
-
-    // queue the command
-    desktop_mutex__lock(session->mutex);
-    if (session->running && !session->stop && session->published.connected && session->command_count < 8)
-    {
-        session->commands[session->command_count++] = command;
-        queued = 1;
-    }
-    desktop_mutex__unlock(session->mutex);
-
-    // erase the command copy
-    mbedtls_platform_zeroize(&command, sizeof(command));
-    return queued;
-}
-
-/**
- * @brief queues plain channel text, preserving the selected channel at submission time
- *
- * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
- * @param const char* text -> borrowed NUL terminated text. Copied before returning when retained
- *
- * @return boole -> 1 when channel keys are ready and text was queued
- */
-boole desktop_session__chat(desktop_session_t *session, const char *text)
-{
-    boole queued = 0;
-    desktop_session_command_t command = { 0 };
-
-    // check and copy text
-    if (!text || !text[0] || !clib__string_copy(command.text, sizeof(command.text), text))
-    {
-        return 0;
-    }
-
-    // queue the command
-    desktop_mutex__lock(session->mutex);
-    if (session->running && !session->stop && session->published.keys_ready && session->command_count < 8)
-    {
-        command.channel = session->published.channel;
-        command.format = session->chat_format;
-        session->commands[session->command_count++] = command;
-        queued = 1;
-    }
-    desktop_mutex__unlock(session->mutex);
-
-    // erase the command copy
-    mbedtls_platform_zeroize(&command, sizeof(command));
-    return queued;
-}
-
-/**
- * @brief queues private text only for the exact connected peer selected by the GUI
- *
- * @param desktop_session_t* session -> GUI owned session handle
- * @param int64 peer -> selected client ID
- * @param uint64 serial -> selected client's connection lifetime
- * @param const char* text -> bounded plain text copied before returning
- *
- * @return boole -> 1 when queued, zero when unavailable or full
- */
-boole desktop_session__direct(desktop_session_t *session, int64 peer, uint64 serial, const char *text)
-{
-    desktop_session_command_t command = { 0 };
-    int64 index = 0;
-    boole queued = 0;
-
-    // check and copy text
-    if (!text || !text[0] || !clib__string_copy(command.text, sizeof(command.text), text))
-    {
-        return 0;
-    }
-
-    // fill the command
-    command.direct = 1;
-    command.peer = peer;
-    command.peer_serial = serial;
-
-    // find the peer client
-    desktop_mutex__lock(session->mutex);
-    for (index = 0; index < session->published.client_count; index++)
-    {
-        if (session->published.clients[index].id == peer && session->published.clients[index].serial == serial)
-        {
-            break;
-        }
-    }
-
-    // queue the command
-    if (session->running && !session->stop && session->published.connected && !session->published.idle && session->command_count < 8 && peer != session->published.local_id && index < session->published.client_count && !session->published.clients[index].music)
-    {
-        command.format = session->chat_format;
-        session->commands[session->command_count++] = command;
-        queued = 1;
-    }
-    desktop_mutex__unlock(session->mutex);
-
-    // erase the command copy
-    mbedtls_platform_zeroize(&command, sizeof(command));
-    return queued;
-}
-
-/**
- * @brief queues the notice that the local user closed the private conversation with one client
- *
- * @param desktop_session_t* session -> GUI owned session handle
- * @param int64 peer -> client ID of the other side of the conversation
- * @param uint64 serial -> that client's connection lifetime
- *
- * @return boole -> 1 when queued
- */
-boole desktop_session__direct_closed(desktop_session_t *session, int64 peer, uint64 serial)
-{
-    desktop_session_command_t command = { 0 };
-    boole queued = 0;
-
-    // fill the command
-    command.is_direct_closed = 1;
-    command.peer = peer;
-    command.peer_serial = serial;
-
-    // queue the command
-    desktop_mutex__lock(session->mutex);
-    if (session->running && !session->stop && session->published.connected && session->command_count < 8 && peer >= 0 && peer != session->published.local_id)
-    {
-        session->commands[session->command_count++] = command;
-        queued = 1;
-    }
-    desktop_mutex__unlock(session->mutex);
-    return queued;
-}
-
-/**
- * @brief stores a valid outgoing text format under the session lock
- *
- * @param desktop_session_t* session -> session receiving the selection
- * @param const desktop_chat_format_t* format -> requested format, or NULL to select defaults
- *
- * @return void
- */
-void desktop_session__set_chat_format(desktop_session_t *session, const desktop_chat_format_t *format)
-{
-    desktop_chat_format_t selected;
-
-    // choose a valid format
-    desktop_chat_format__default(&selected);
-    if (desktop_chat_format__valid(format))
-    {
-        selected = *format;
-    }
-
-    // store the format
-    desktop_mutex__lock(session->mutex);
-    session->chat_format = selected;
-    desktop_mutex__unlock(session->mutex);
-}
-
-/**
- * @brief queues a local listening change for one connected client, leaving server permissions untouched
- *
- * @param desktop_session_t* session -> GUI owned session handle
- * @param int64 peer -> selected client ID
- * @param uint64 serial -> selected client's connection lifetime
- * @param boole muted -> nonzero to silence this peer locally
- *
- * @return boole -> 1 when queued
- */
-boole desktop_session__mute(desktop_session_t *session, int64 peer, uint64 serial, boole muted)
-{
-    desktop_session_command_t command = { 0 };
-    boole queued = 0;
-
-    // fill the command
-    command.mute = 1;
-    command.muted = muted != 0;
-    command.peer = peer;
-    command.peer_serial = serial;
-
-    // queue the command
-    desktop_mutex__lock(session->mutex);
-    if (session->running && !session->stop && session->published.connected && session->command_count < 8 && peer >= 0 && peer != session->published.local_id)
-    {
-        session->commands[session->command_count++] = command;
-        queued = 1;
-    }
-    desktop_mutex__unlock(session->mutex);
-    return queued;
-}
-
-/**
- * @brief extracts current channel display data only. Private keys and chat never enter game IPC
- *
- * @param const desktop_session_view_t* view -> GUI owned session snapshot
- * @param desktop_overlay_snapshot_t* overlay -> destination for current channel display data only
- *
- * @return void
- */
-void desktop_session__overlay(const desktop_session_view_t *view, desktop_overlay_snapshot_t *overlay)
-{
-    int64 index = 0;
-    boole speaking = 0;
-    const desktop_client_t *client = NULL_POINTER;
-    desktop_overlay_member_t *member = NULL_POINTER;
-
-    // clear the overlay data
-    desktop_overlay_data__clear(overlay);
-
-    // nothing to show
-    if (!view->connected || view->idle || view->channel < 0)
-    {
-        return;
-    }
-
-    // copy the channel name
-    for (index = 0; index < view->channel_count; index++)
-    {
-        if (view->channels[index].id == view->channel)
-        {
-            clib__string_copy(overlay->channel, sizeof(overlay->channel), view->channels[index].name);
-        }
-    }
-
-    // count the channel members
-    for (index = 0; index < view->client_count; index++)
-    {
-        if (view->clients[index].channel == view->channel && !view->clients[index].idle)
-        {
-            overlay->total_member_count++;
-        }
-    }
-
-    // add speaking members first
-    for (speaking = 1; speaking >= 0; speaking--)
-    {
-        for (index = 0; index < view->client_count && overlay->member_count < DESKTOP_OVERLAY_MEMBERS; index++)
-        {
-            // skip other clients
-            client = &view->clients[index];
-            if (client->channel != view->channel || client->idle || ((client->audio == 1) != speaking))
-            {
-                continue;
-            }
-
-            // fill the member entry
-            member = &overlay->members[overlay->member_count++];
-            member->id = (uint)index;
-            member->flags = (client->audio == 1 ? DESKTOP_OVERLAY_SPEAKING : 0) | (client->audio >= 3 ? DESKTOP_OVERLAY_MUTED : 0) | (client->id == view->local_id ? DESKTOP_OVERLAY_LOCAL : 0) | (client->audio == 4 ? DESKTOP_OVERLAY_DEAFENED : 0) | (client->muted ? DESKTOP_OVERLAY_LOCAL_MUTE : 0);
-            if (!clib__string_copy(member->name, sizeof(member->name), client->name))
-            {
-                clib__string_copy(member->name, sizeof(member->name), "Long username");
-            }
-        }
-    }
-
-    // enable the overlay
-    overlay->enabled = 1;
-}
-
-/**
- * @brief plays a session notification through its voice owner
- *
- * @param desktop_session_t* session -> session owning the audio
- * @param desktop_sound_t id -> notification sound to play
- *
- * @return void
- */
-void desktop_session__sound(desktop_session_t *session, desktop_sound_t id)
-{
-    desktop_voice__sound(session->voice, id);
-}
-
-/**
- * @brief applies notification playback settings to the session
- *
- * @param desktop_session_t* session -> session owning the audio
- * @param boole enabled -> whether notification playback is enabled
- * @param int64 volume -> volume percentage
- * @param const char* output -> output device name
- *
- * @return void
- */
-void desktop_session__notifications(desktop_session_t *session, boole enabled, int64 volume, const char *output)
-{
-    desktop_voice__notifications(session->voice, enabled, volume, output);
 }

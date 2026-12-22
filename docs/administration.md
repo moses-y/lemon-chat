@@ -49,7 +49,7 @@ After the server grants admin access, the **server administration icon** becomes
 
 ![Server administration with General selected, the page list on the left and current server usage on the right.](images/server-settings-overview.jpg)
 
-*Choose a page on the left, or use the **Section** dropdown on a narrow screen. **Save all settings** stays in the footer while you scroll the settings.*
+*Choose a page on the left, or use the **Section** dropdown on a narrow screen. **Save settings** stays in the footer while you scroll the settings.*
 
 The password dialog closes as soon as you select **send**, even when the password is wrong. Its disappearance is not a success confirmation. The server must grant admin access before you can open Server administration. The current client does not show a dedicated wrong-admin-password message.
 
@@ -61,13 +61,23 @@ The **local** button opens settings for your own device. The **server settings**
 
 The initial password was displayed in the server's startup console. On the first successful admin-password login, the client therefore asks you to set a new admin password.
 
-Enter a new, nonempty password and confirm the prompt. The current request accepts up to 50 UTF-8 bytes: 50 plain ASCII characters, but fewer if you use characters such as accented letters or emoji that occupy several bytes. Keep the replacement password somewhere you can retrieve it: future password logins use this new value.
+Enter a new password with at least 10 characters and at most 50 UTF-8 bytes. For example, ten plain English letters take ten bytes. Accented letters and emoji can take several bytes each. The same limits apply when setting the password during server setup.
 
-The server hashes the replacement and immediately attempts to save it; this change does not wait for **Save all settings**. Check the result: **Admin password changed.** confirms that the replacement was saved. If saving fails, the server reports that the password was not changed and keeps the previous password working, including after a restart. The stored `admin_password` value is a hash, not the password to copy into the login dialog.
+The server hashes the replacement and immediately attempts to save it; this change does not wait for **Save settings**. Check the result: **Admin password changed.** confirms that the replacement was saved. If saving fails, the server reports that the password was not changed and keeps the previous password working, including after a restart. The stored `admin_password` value is a hash, not the password to copy into the login dialog.
 
-Canceling the prompt or submitting an empty value leaves the password unchanged. This is a one-time prompt: the server clears its initial-password flag when it sends the prompt, so do not rely on reconnecting to make it appear again. The current administration window has no separate password-change field. The authenticated [change-admin-password request](messages.md#client-request-change_admin_password) is documented for clients and administration tools that need to change it later.
+Canceling the prompt leaves the password unchanged. The server clears the initial password flag when it sends the prompt, so reconnecting does not bring it back. You can still change the password in the settings.
 
 Changing the password does not remove existing Admin group memberships or revoke admin access from clients that already have it.
+
+## Administrator access
+
+Suppose you want to stop accepting a shared password while keeping access from your own computer. First make sure your identity is saved with the built-in **Admin** group. Keep a backup of that identity. The server needs permission groups, saved identities and at least one saved Admin identity to accept the change.
+
+Open **Server administration → General → Administrator access**. Clear **Allow admin password login**, choose **Save settings** and confirm both prompts. The lock stays visible. Even the correct password will now be rejected. To turn password login back on, reconnect with a saved Admin identity, enable the same option and save.
+
+To replace the password while login is enabled, fill in **New admin password** and **Confirm password**, then save. Leave both blank to keep the current password.
+
+A full administrator can delegate these controls separately. `change_admin_password` allows a replacement. `manage_admin_password_login` allows switching password login on or off. Someone with only one of these permissions sees the corresponding control without gaining the rest of the administration settings. See [the JSON request](messages.md#client-request-save_server_settings).
 
 ## Make and check your first change
 
@@ -76,7 +86,7 @@ Suppose you want people in a meeting channel to share their screen. Video is dis
 1. Open **Server administration → Voice and video**.
 2. Enable **allow video streaming**.
 3. Choose the allowed **audio and video connections**. For an HTTP tunnel such as Tailscale Funnel, choose **WebSocket only**. Other deployments can allow both methods; see [audio and video connections](server-settings.md#audio-and-video-connections).
-4. Select **Save all settings** in the fixed footer.
+4. Select **Save settings** in the fixed footer.
 5. Close and reopen the administration window to load the server's accepted values. Check that video is still enabled.
 6. Open the meeting channel's settings and check **Enable Streaming** in its **Audio & video** tab. Video must be allowed there too. With groups enabled, the user's streaming power must also meet the channel's requirement. The [channel screenshots](channels.md#audio-video-and-attachments) show this second control.
 
@@ -111,22 +121,22 @@ An action taking effect now does not always mean it has been saved. For example,
 
 | Change | How to keep it |
 | --- | --- |
-| Settings across all eight pages | Select **Save all settings** in the fixed footer. It saves changes from all eight pages together. |
-| Permanent channels and their settings | Select **Save all settings** after arranging or editing them. Temporary channels are excluded. |
-| Music bots and uploaded playlists | Under **Voice and video**, select **include music bots and uploaded playlists in this save**, then **Save all settings**. This snapshot is for the next startup; save another snapshot before a later restart. |
+| Settings across all eight pages | Select **Save settings** in the fixed footer. It saves changes from all eight pages together. |
+| Permanent channels and their settings | Select **Save settings** after arranging or editing them. Temporary channels are excluded. |
+| Music bots and uploaded playlists | Under **Voice and video**, choose **Save settings and music**. Repeat this after changing a playlist that you want to keep. |
 | Server group permission edits | Select **Save changes** in the group editor to submit and save them. |
 | Server group creation, deletion, names, icons or memberships | Accepted changes affect the running server immediately. Select **Save changes** in the group editor to keep them after a restart. |
 | Channel group definitions and assignments | Accepted changes are saved as part of their requests. Submit definition edits with **Save changes**. Assignments in temporary channels disappear with those channels. |
 | Emoji uploads and deletions | Changes affect the running server immediately. Select **Save changes** in **Emojis** to keep the list. |
-| Logging options | Select **save log settings** in **Log**. **Save all settings** does not submit unsaved log controls. |
+| Logging options | Select **save log settings** in **Log**. **Save settings** does not submit unsaved log controls. |
 | Bans and ban removals | The server writes accepted changes immediately. |
-| Admin password replacement | The server writes the accepted replacement immediately. |
+| Admin password replacement | The first login prompt submits the replacement directly. In **General → Administrator access**, choose **Save settings** to apply a new password. |
 
 Closing an editor does not undo changes already accepted by the server. For example, closing the group window does not undo a membership you just added. Remove that membership explicitly if it was a mistake.
 
 ![Fixed footer with Save all settings and a Settings saved confirmation.](images/server-settings-save.jpg)
 
-*The **Save all settings** button stays in the footer of the eight settings pages. It saves their changes together, including permanent channels.*
+*The **Save settings** button stays in the footer of the eight settings pages. It saves their changes together, including permanent channels.*
 
 Saving needs permission to read and replace `server_settings.json` and to write temporary files in its directory. If saving fails or settings are missing after restarting, check the server console and filesystem permissions. A failed save leaves the previous settings in use.
 
@@ -136,7 +146,7 @@ For example, if you keep adding custom reaction images, their encoded image data
 
 ### Keep music bots for the next startup
 
-Suppose you have a radio bot with two uploaded songs and want both songs available after restarting the server. Under **Server administration → Voice and video**, select **include music bots and uploaded playlists in this save**, then select **Save all settings**. Wait for a successful save before stopping the server. A normal save without that checkbox does not create a new music snapshot.
+Suppose your radio bot has two songs that you want to hear after restarting the server. Open **Server administration → Voice and video** and choose **Save settings and music**. Wait for the save to finish before stopping the server. **Save settings** leaves the saved playlist unchanged.
 
 At startup, the server loads the saved channels first, then restores each bot to its saved channel. The snapshot includes bot names, playlists, the uploaded MP3 bytes and the paused state. It does not retain the exact playback position. Keep the snapshot file beside the same `server_settings.json` and start the server from that working directory.
 
@@ -168,7 +178,7 @@ If you use an older passphrase-only file or paste the passphrase manually, first
 
 Anyone with the exported file or passphrase can act as that identity. Keep it with your private credentials rather than sending it to ordinary server users. Backing up the server settings alone does not back up your client's secret identity.
 
-With groups enabled, the built-in **Admin** group grants full admin access. Successful password login adds this membership when `is_display_admin_group_active` is enabled. For it to return after a server restart, the membership must be saved with the identity, and identity storage must be enabled. Select **Save all settings** after establishing your admin identity.
+With groups enabled, the built-in **Admin** group grants full admin access. Successful password login adds this membership when `is_display_admin_group_active` is enabled. For it to return after a server restart, the membership must be saved with the identity, and identity storage must be enabled. Select **Save settings** after establishing your admin identity.
 
 If groups are disabled, saved Admin membership does not grant admin access. Use the admin password. If password login did not assign an Admin membership, do not assume your identity will automatically regain administration on a new connection.
 
@@ -202,9 +212,9 @@ If **Groups** is missing, check `is_permission_system_enabled` in the settings f
 
 A permanent channel is suitable for a meeting room that should still exist tomorrow. A temporary channel is suitable for a conversation that should end when its owner leaves.
 
-Right-click an existing channel and choose **create** to create a channel beneath it, or choose **edit** to change that channel. Check its type in the **Channel** tab, and set its name, description, password and user limit as needed. The [illustrated channel window](channels.md#the-channel-window) shows these fields and the other tabs. Then use **Save all settings** to preserve permanent channels for the next start.
+Right-click an existing channel and choose **create** to create a channel beneath it, or choose **edit** to change that channel. Check its type in the **Channel** tab, and set its name, description, password and user limit as needed. The [illustrated channel window](channels.md#the-channel-window) shows these fields and the other tabs. Then use **Save settings** to preserve permanent channels for the next start.
 
-A temporary channel is deleted when its owner leaves or disconnects; its remaining members move to root. Temporary channels are not saved, even if you select **Save all settings**. The [channel guide](channels.md) explains ownership, converting channel types and channel permissions.
+A temporary channel is deleted when its owner leaves or disconnects; its remaining members move to root. Temporary channels are not saved, even if you select **Save settings**. The [channel guide](channels.md) explains ownership, converting channel types and channel permissions.
 
 When editing an existing channel, an empty password field keeps its current password. Use **remove** to remove that password. The root channel cannot have a password or be deleted.
 
@@ -231,7 +241,7 @@ The log entries live in server RAM. Retention settings limit how much history is
 
 Admin access does not let you read other users' direct-message content or edits sent by the updated client. Clients encrypt that content for the recipient, and the server relays ciphertext and routing information. The administration log is not a readable copy of private conversations.
 
-Link previews submit the URL to the server for lookup. Older clients also used an insecure edit command that exposed replacement text to the server. Ask members to update their clients: the updated client encrypts edits and ignores the legacy edit response. The [JSON message reference](messages.md#edit-control-body) describes the encrypted body; [Encryption](encryption.md#editing-a-message) explains how editing is protected.
+Link previews submit the URL to the server for lookup. Older clients also used an insecure edit command that exposed replacement text to the server. Ask members to update their clients: the updated client encrypts edits and ignores the legacy edit response. See the [edit message format](messages.md#edit-control-body) and [what the server sees](messages.md#server-visibility-of-direct-message-bodies).
 
 ## Back up the server and change startup options
 

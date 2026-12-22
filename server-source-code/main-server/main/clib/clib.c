@@ -1,10 +1,25 @@
+// this file provides the C library functions used by Lemon Chat
+
+#include "clib.h"
+#include <limits.h>
+
 /* Adopted from meek-ui/src/clib. Numerical kernels retain their original notices.
  * Only clib__ symbols are exported; no libc interposition or imported memory manager.
  * See clib-math.LICENSE for the numerical kernel licenses. */
-#include "clib.h"
-#include <limits.h>
-static int64 clib__vformat(char *destination, int64 capacity, const char *format, va_list arguments);
-static int64 clib__strncpy_safe(char *destination, int64 capacity, const char *source, int64 count);
+
+// local structs
+typedef struct _clib_internal_format_output
+{
+    char *dst;
+    int64 cap;
+    int64 at;
+} _clib_internal_format_output;
+
+typedef union clib_double_bits_t
+{
+    double value;
+    uint64 bits;
+} clib_double_bits_t;
 
 #define CLIB_ENABLE_ASSEMBLY_OPTIMIZATIONS 0
 #define CLIB_USE_HARDWARE_SQRT 1
@@ -141,25 +156,55 @@ static int64 clib__strncpy_safe(char *destination, int64 capacity, const char *s
  * Allocation, files, networking, environment and threads remain host responsibilities.
  * Formatting supports integers, strings, characters, pointers and fixed-point %f; not %g/%e/%a.
  */
+#if defined(COMPILER_CLANG)
+#define CLIB_NO_LIBCALL __attribute__((no_builtin))
+#elif defined(COMPILER_GCC)
+#define CLIB_NO_LIBCALL __attribute__((optimize("no-tree-loop-distribute-patterns")))
+#else
+#define CLIB_NO_LIBCALL
+#endif
+
+// static function declarations
+static void *clib__copy_bytes(void *dst, const void *src, nuint n);
+static void *clib__fill_bytes(void *dst, int32 value, nuint n);
+static void *clib__move_bytes(void *dst, const void *src, nuint n);
+static void _clib_internal_sort_swap(uint8 *a, uint8 *b, nuint size);
+static void _clib_internal_sort_sift(uint8 *base, nuint parent, nuint count, nuint size, int32 (*compare)(const void *, const void *));
+static int64 clib__strcpy_safe(char *dst, int64 dst_cap, const char *src);
+static int64 _clib_internal__parse_integer(const char *s, char **endptr, int64 base, uint64 maximum);
+static int64 clib__strcat_safe(char *dst, int64 dst_cap, const char *src);
+static int64 clib__strncpy_safe(char *dst, int64 dst_cap, const char *src, int64 count);
+static void _clib_internal_format_repeat(_clib_internal_format_output *out, char c, int64 n);
+static void _clib_internal_format_text(_clib_internal_format_output *out, const char *s, int64 n);
+static void _clib_internal_format_number(_clib_internal_format_output *out, uint64 value, int64 base, boole upper, char sign, boole alternate, int64 width, int64 precision, boole left, boole zero);
+static int64 _clib_internal_format_decimal(double value, char *digits, int64 *point);
+static void _clib_internal_format_float(_clib_internal_format_output *out, double value, boole upper, char positive_sign, boole alternate, int64 width, int64 precision, boole left, boole zero);
+static int64 clib__vformat(char *dst, int64 cap, const char *fmt, va_list args);
+static int64 clib__format(char *dst, int64 dst_cap, const char *fmt, ...);
+static int64 clib__u64toa_hex(char *dst, int64 dst_cap, uint64 value);
+static const char *clib__getenv(const char *name);
+static int64 clib__i64toa(char *dst, int64 dst_cap, int64 value);
+static double _clib_internal_double_max(double x, double y);
+
 /**
  * @brief computes an integer magnitude without signed negation overflow
  *
- * @param int value -> signed input
+ * @param int32 value -> signed input
  *
- * @return uint -> unsigned magnitude
+ * @return uint32 -> unsigned magnitude
  */
-uint clib__abs(int value)
+uint32 clib__abs(int32 value)
 {
-    return value < 0 ? 0u - (uint)value : (uint)value;
+    return value < 0 ? 0u - (uint32)value : (uint32)value;
 }
 /**
  * @brief reverses the byte order of a 32 bit value
  *
- * @param uint value -> value to reverse
+ * @param uint32 value -> value to reverse
  *
- * @return uint -> value with reversed bytes
+ * @return uint32 -> value with reversed bytes
  */
-uint clib__bswap32(uint value)
+uint32 clib__bswap32(uint32 value)
 {
     return (value >> 24) | ((value >> 8) & 0x0000ff00u) | ((value << 8) & 0x00ff0000u) | (value << 24);
 }
@@ -172,7 +217,7 @@ uint clib__bswap32(uint value)
  */
 uint64 clib__bswap64(uint64 value)
 {
-    return ((uint64)clib__bswap32((uint)value) << 32) | clib__bswap32((uint)(value >> 32));
+    return ((uint64)clib__bswap32((uint32)value) << 32) | clib__bswap32((uint32)(value >> 32));
 }
 /**
  * @brief computes the unsigned division quotient
@@ -203,17 +248,18 @@ uint64 clib__urem64(uint64 numerator, uint64 denominator)
 #if defined(ARCHITECTURE_NATIVE_DIV64)
     return numerator % denominator;
 #else
-    uint64 remainder;
+    uint64 remainder = 0;
     clib__udivmod64(numerator, denominator, &remainder);
     return remainder;
 #endif
 }
 /**
- * @brief computes the signed division quotient
- * the signed quotient must be representable
+ * @brief computes the signed quotient
  *
  * @param int64 numerator -> value to divide
  * @param int64 denominator -> nonzero divisor
+ *
+ * @attention the signed quotient must fit in int64
  *
  * @return int64 -> quotient rounded toward zero
  */
@@ -226,11 +272,12 @@ int64 clib__div64(int64 numerator, int64 denominator)
 #endif
 }
 /**
- * @brief computes the signed division remainder
- * the signed quotient must be representable
+ * @brief computes the signed remainder
  *
  * @param int64 numerator -> value to divide
  * @param int64 denominator -> nonzero divisor
+ *
+ * @attention the signed quotient must fit in int64
  *
  * @return int64 -> remainder with the numerator's sign
  */
@@ -239,7 +286,7 @@ int64 clib__rem64(int64 numerator, int64 denominator)
 #if defined(ARCHITECTURE_NATIVE_DIV64)
     return numerator % denominator;
 #else
-    int64 remainder;
+    int64 remainder = 0;
     clib__divmod64(numerator, denominator, &remainder);
     return remainder;
 #endif
@@ -257,7 +304,7 @@ float clib__fminf(float x, float y)
     union
     {
         float f;
-        uint u;
+        uint32 u;
     } a = { 0 }, b = { 0 };
 
     // check for NaN
@@ -295,7 +342,7 @@ float clib__fmaxf(float x, float y)
     union
     {
         float f;
-        uint u;
+        uint32 u;
     } a = { 0 }, b = { 0 };
 
     // check for NaN
@@ -321,16 +368,6 @@ float clib__fmaxf(float x, float y)
     return x > y ? x : y;
 }
 
-// Private implementation, included by stdlib.c. Never read outside the caller's
-// byte count, and keep optimized loops local instead of becoming external calls.
-#if defined(COMPILER_CLANG)
-#define CLIB_NO_LIBCALL __attribute__((no_builtin))
-#elif defined(COMPILER_GCC)
-#define CLIB_NO_LIBCALL __attribute__((optimize("no-tree-loop-distribute-patterns")))
-#else
-#define CLIB_NO_LIBCALL
-#endif
-
 #if CLIB_USE_SIMD && defined(ARCHITECTURE_SSE2)
 #include <emmintrin.h>
 typedef __m128i _clib_internal_vector;
@@ -341,202 +378,22 @@ typedef __m128i _clib_internal_vector;
 #elif CLIB_USE_SIMD && defined(ARCHITECTURE_NEON)
 #include <arm_neon.h>
 typedef uint8x16_t _clib_internal_vector;
-#define CLIB_VECTOR_LOAD(p) vld1q_u8((const ubyte *)(p))
-#define CLIB_VECTOR_STORE(p, v) vst1q_u8((ubyte *)(p), (v))
-#define CLIB_VECTOR_FILL(v) vdupq_n_u8((ubyte)(v))
+#define CLIB_VECTOR_LOAD(p) vld1q_u8((const uint8 *)(p))
+#define CLIB_VECTOR_STORE(p, v) vst1q_u8((uint8 *)(p), (v))
+#define CLIB_VECTOR_FILL(v) vdupq_n_u8((uint8)(v))
 #define CLIB_HAS_VECTOR 1
 #else
 #define CLIB_HAS_VECTOR 0
 #endif
 
 /**
- * @brief copies bytes between nonoverlapping ranges
- * null pointers or zero length leave the destination unchanged
- *
- * @param void * dst -> destination buffer
- * @param const void * src -> source buffer
- * @param nuint n -> number of bytes
- *
- * @return void * -> destination pointer
- */
-static CLIB_NO_LIBCALL void *clib__copy_bytes(void *dst, const void *src, nuint n)
-{
-#if CLIB_HAS_VECTOR
-    _clib_internal_vector a = { 0 };
-    _clib_internal_vector b = { 0 };
-    _clib_internal_vector c = { 0 };
-    _clib_internal_vector e = { 0 };
-#endif
-
-    ubyte *d = (ubyte *)dst;
-    const ubyte *s = (const ubyte *)src;
-
-    // nothing to copy
-    if (!d || !s || !n)
-    {
-        return dst;
-    }
-#if CLIB_HAS_VECTOR
-    // copy 64-byte blocks
-    while (n >= 64)
-    {
-        a = CLIB_VECTOR_LOAD(s);
-        b = CLIB_VECTOR_LOAD(s + 16);
-        c = CLIB_VECTOR_LOAD(s + 32);
-        e = CLIB_VECTOR_LOAD(s + 48);
-        CLIB_VECTOR_STORE(d, a);
-        CLIB_VECTOR_STORE(d + 16, b);
-        CLIB_VECTOR_STORE(d + 32, c);
-        CLIB_VECTOR_STORE(d + 48, e);
-        s += 64;
-        d += 64;
-        n -= 64;
-    }
-
-    // copy 16-byte blocks
-    while (n >= 16)
-    {
-        CLIB_VECTOR_STORE(d, CLIB_VECTOR_LOAD(s));
-        s += 16;
-        d += 16;
-        n -= 16;
-    }
-#endif
-    // MSVC has no per-function no_builtin equivalent. volatile byte accesses
-    // keep its scalar fallback from being rewritten to an external call
-#if defined(COMPILER_MSVC)
-    volatile ubyte *tail = d;
-    while (n--)
-    {
-        *tail++ = *s++;
-    }
-#else
-    // copy the remaining bytes
-    while (n--)
-    {
-        *d++ = *s++;
-    }
-#endif
-    return dst;
-}
-
-/**
- * @brief fills a byte range with the low byte of a value
- *
- * @param void * dst -> destination buffer
- * @param int value -> value whose low byte is repeated
- * @param nuint n -> number of bytes
- *
- * @return void * -> destination pointer
- */
-static CLIB_NO_LIBCALL void *clib__fill_bytes(void *dst, int value, nuint n)
-{
-#if CLIB_HAS_VECTOR
-    _clib_internal_vector v = { 0 };
-#endif
-
-    ubyte *d = (ubyte *)dst;
-
-    // nothing to fill
-    if (!d || !n)
-    {
-        return dst;
-    }
-#if CLIB_HAS_VECTOR
-    // fill 64-byte blocks
-    v = CLIB_VECTOR_FILL(value);
-    while (n >= 64)
-    {
-        CLIB_VECTOR_STORE(d, v);
-        CLIB_VECTOR_STORE(d + 16, v);
-        CLIB_VECTOR_STORE(d + 32, v);
-        CLIB_VECTOR_STORE(d + 48, v);
-        d += 64;
-        n -= 64;
-    }
-
-    // fill 16-byte blocks
-    while (n >= 16)
-    {
-        CLIB_VECTOR_STORE(d, v);
-        d += 16;
-        n -= 16;
-    }
-#endif
-#if defined(COMPILER_MSVC)
-    // fill the remaining bytes
-    volatile ubyte *tail = d;
-    while (n--)
-    {
-        *tail++ = (ubyte)value;
-    }
-#else
-    // fill the remaining bytes
-    while (n--)
-    {
-        *d++ = (ubyte)value;
-    }
-#endif
-    return dst;
-}
-
-/**
- * @brief copies bytes while allowing overlapping ranges
- * null pointers or zero length leave the destination unchanged
- *
- * @param void * dst -> destination buffer
- * @param const void * src -> source buffer
- * @param nuint n -> number of bytes
- *
- * @return void * -> destination pointer
- */
-static CLIB_NO_LIBCALL void *clib__move_bytes(void *dst, const void *src, nuint n)
-{
-    ubyte *d = (ubyte *)dst;
-    const ubyte *s = (const ubyte *)src;
-
-    // nothing to move
-    if (!d || !s || d == s || !n)
-    {
-        return dst;
-    }
-
-    // integer addresses avoid relational comparisons of unrelated pointers
-    if ((nuint)d < (nuint)s || (nuint)d - (nuint)s >= n)
-    {
-        return clib__copy_bytes(dst, src, n);
-    }
-
-    // start from the end
-    d += n;
-    s += n;
-#if CLIB_HAS_VECTOR
-    // copy 16-byte blocks backward
-    while (n >= 16)
-    {
-        d -= 16;
-        s -= 16;
-        CLIB_VECTOR_STORE(d, CLIB_VECTOR_LOAD(s));
-        n -= 16;
-    }
-#endif
-
-    // copy remaining bytes backward
-    while (n--)
-    {
-        *--d = *--s;
-    }
-    return dst;
-}
-
-/**
  * @brief copies a positive byte count between nonoverlapping ranges
  *
- * @param void * dst -> destination buffer
- * @param const void * src -> source buffer
+ * @param void* dst -> destination buffer
+ * @param const void* src -> source buffer
  * @param int64 count -> number of bytes
  *
- * @return void * -> destination pointer
+ * @return void* -> destination pointer
  */
 CLIB_NO_LIBCALL void *clib__memcpy(void *dst, const void *src, int64 count)
 {
@@ -546,13 +403,13 @@ CLIB_NO_LIBCALL void *clib__memcpy(void *dst, const void *src, int64 count)
 /**
  * @brief fills a positive byte count with the low byte of a value
  *
- * @param void * dst -> destination buffer
- * @param int value -> value whose low byte is repeated
+ * @param void* dst -> destination buffer
+ * @param int32 value -> value whose low byte is repeated
  * @param int64 count -> number of bytes
  *
- * @return void * -> destination pointer
+ * @return void* -> destination pointer
  */
-CLIB_NO_LIBCALL void *clib__memset(void *dst, int value, int64 count)
+CLIB_NO_LIBCALL void *clib__memset(void *dst, int32 value, int64 count)
 {
     return count <= 0 ? dst : clib__fill_bytes(dst, value, (nuint)count);
 }
@@ -560,11 +417,11 @@ CLIB_NO_LIBCALL void *clib__memset(void *dst, int value, int64 count)
 /**
  * @brief copies a positive byte count while allowing overlap
  *
- * @param void * dst -> destination buffer
- * @param const void * src -> source buffer
+ * @param void* dst -> destination buffer
+ * @param const void* src -> source buffer
  * @param int64 count -> number of bytes
  *
- * @return void * -> destination pointer
+ * @return void* -> destination pointer
  */
 CLIB_NO_LIBCALL void *clib__memmove(void *dst, const void *src, int64 count)
 {
@@ -576,14 +433,16 @@ CLIB_NO_LIBCALL void *clib__memmove(void *dst, const void *src, int64 count)
  *
  * @param uint64 numerator -> value to divide
  * @param uint64 denominator -> nonzero divisor
- * @param uint64 * remainder -> receives the remainder, or NULL_POINTER to discard it
+ * @param uint64* remainder -> receives the remainder, or NULL_POINTER to discard it
  *
  * @return uint64 -> integer quotient
  */
 uint64 clib__udivmod64(uint64 numerator, uint64 denominator, uint64 *remainder)
 {
 #if defined(ARCHITECTURE_NATIVE_DIV64)
-    uint64 quotient = numerator / denominator;
+    uint64 quotient = 0;
+
+    quotient = numerator / denominator;
 
     // store the remainder
     if (remainder)
@@ -594,7 +453,9 @@ uint64 clib__udivmod64(uint64 numerator, uint64 denominator, uint64 *remainder)
 #else
     uint64 quotient = 0;
     uint64 bit = 1;
-    uint64 divisor = denominator;
+    uint64 divisor = 0;
+
+    divisor = denominator;
 
     // zero is outside the API contract; keep the normalization loop bounded
     // even for that invalid input. no platform-specific trap is required
@@ -654,7 +515,9 @@ uint64 clib__udivmod64(uint64 numerator, uint64 denominator, uint64 *remainder)
     // use 32-bit division
     if ((numerator >> 32) == 0)
     {
-        uint n = (uint)numerator, d = (uint)denominator;
+        uint32 n = 0;
+
+        n = (uint32)numerator, d = (uint32)denominator;
         quotient = n / d;
         if (remainder)
         {
@@ -697,14 +560,16 @@ uint64 clib__udivmod64(uint64 numerator, uint64 denominator, uint64 *remainder)
  *
  * @param int64 numerator -> value to divide
  * @param int64 denominator -> nonzero divisor producing a representable quotient
- * @param int64 * remainder -> receives the remainder, or NULL_POINTER to discard it
+ * @param int64* remainder -> receives the remainder, or NULL_POINTER to discard it
  *
  * @return int64 -> quotient rounded toward zero
  */
 int64 clib__divmod64(int64 numerator, int64 denominator, int64 *remainder)
 {
 #if defined(ARCHITECTURE_NATIVE_DIV64)
-    int64 quotient = numerator / denominator;
+    int64 quotient = 0;
+
+    quotient = numerator / denominator;
 
     // store the remainder
     if (remainder)
@@ -714,10 +579,14 @@ int64 clib__divmod64(int64 numerator, int64 denominator, int64 *remainder)
     return quotient;
 #else
     // unsigned magnitudes also represent INT64_MIN without signed overflow
-    uint64 n = numerator < 0 ? 0ULL - (uint64)numerator : (uint64)numerator;
-    uint64 d = denominator < 0 ? 0ULL - (uint64)denominator : (uint64)denominator;
-    uint64 r;
-    uint64 q = clib__udivmod64(n, d, remainder ? &r : NULL_POINTER);
+    uint64 n = 0;
+    uint64 d = 0;
+    uint64 r = 0;
+    uint64 q = 0;
+
+    n = numerator < 0 ? 0ULL - (uint64)numerator : (uint64)numerator;
+    d = denominator < 0 ? 0ULL - (uint64)denominator : (uint64)denominator;
+    q = clib__udivmod64(n, d, remainder ? &r : NULL_POINTER);
 
     // set the remainder sign
     if (remainder)
@@ -733,8 +602,7 @@ int64 clib__divmod64(int64 numerator, int64 denominator, int64 *remainder)
 // ===== memory =============================================================
 
 /**
- * @brief zero `count` bytes of `dst`. The call a function makes on its buffers and structs right
- *        after declaring them
+ * @brief clears the requested bytes
  *
  * @param void* dst -> destination buffer; NULL is a no-op
  * @param int64 count -> bytes to clear
@@ -743,7 +611,7 @@ int64 clib__divmod64(int64 numerator, int64 denominator, int64 *remainder)
  */
 void clib__null_memory(void *dst, int64 count)
 {
-    volatile ubyte *bytes = (volatile ubyte *)dst;
+    volatile uint8 *bytes = (volatile uint8 *)dst;
 
     // nothing to clear
     if (bytes == NULL_POINTER || count <= 0)
@@ -762,17 +630,17 @@ void clib__null_memory(void *dst, int64 count)
 /**
  * @brief compares up to count bytes, with NULL ordered before other pointers
  *
- * @param const void* a First memory block
- * @param const void* b Second memory block
- * @param int64 count Maximum number of bytes to compare
+ * @param const void* a -> first memory block
+ * @param const void* b -> second memory block
+ * @param int64 count -> maximum number of bytes to compare
  *
- * @return int -> zero for equality, a negative value when a sorts first, or a positive value when b sorts first
+ * @return int32 -> zero for equality, a negative value when a sorts first, or a positive value when b sorts first
  */
-int clib__memcmp(const void *a, const void *b, int64 count)
+int32 clib__memcmp(const void *a, const void *b, int64 count)
 {
-    const ubyte *pa = NULL_POINTER;
-    const ubyte *pb = NULL_POINTER;
-    int diff = 0;
+    const uint8 *pa = NULL_POINTER;
+    const uint8 *pb = NULL_POINTER;
+    int32 diff = 0;
 
     // nothing to compare
     if (count <= 0)
@@ -797,11 +665,11 @@ int clib__memcmp(const void *a, const void *b, int64 count)
     }
 
     // compare the bytes
-    pa = (const ubyte *)a;
-    pb = (const ubyte *)b;
+    pa = (const uint8 *)a;
+    pb = (const uint8 *)b;
     while (count-- > 0)
     {
-        diff = (int)*pa - (int)*pb;
+        diff = (int32)*pa - (int32)*pb;
         if (diff != 0)
         {
             return diff;
@@ -815,78 +683,18 @@ int clib__memcmp(const void *a, const void *b, int64 count)
 // ===== strings ============================================================
 
 /**
- * @brief swaps two array elements byte by byte
+ * @brief sorts an array in place
  *
- * @param ubyte * a -> first element
- * @param ubyte * b -> second element
- * @param nuint size -> element size in bytes
- *
- * @return void
- */
-static void _clib_internal_sort_swap(ubyte *a, ubyte *b, nuint size)
-{
-    ubyte v = 0;
-
-    // swap each byte
-    while (size--)
-    {
-        v = *a;
-        *a++ = *b;
-        *b++ = v;
-    }
-}
-
-/**
- * @brief restores the maximum heap below one parent
- *
- * @param ubyte * base -> array storage
- * @param nuint parent -> parent index to sift
- * @param nuint count -> elements in the heap
- * @param nuint size -> bytes per element
- * @param int (*)(const void *, const void *) compare -> comparison callback with negative, zero and positive ordering
- *
- * @return void
- */
-static void _clib_internal_sort_sift(ubyte *base, nuint parent, nuint count, nuint size, int (*compare)(const void *, const void *))
-{
-    nuint child = 0;
-
-    // parent < count/2 also keeps parent*2+1 from overflowing
-    while (parent < count / 2)
-    {
-        // choose the larger child
-        child = parent * 2 + 1;
-        if (child + 1 < count && compare(base + child * size, base + (child + 1) * size) < 0)
-        {
-            child++;
-        }
-
-        // stop when ordered
-        if (compare(base + parent * size, base + child * size) >= 0)
-        {
-            break;
-        }
-
-        // swap parent and child
-        _clib_internal_sort_swap(base + parent * size, base + child * size, size);
-        parent = child;
-    }
-}
-
-/**
- * @brief sorts an array in place using a comparison callback
- * invalid arguments leave the array unchanged
- *
- * @param void * base -> array storage
+ * @param void* base -> array storage
  * @param nuint count -> element count
  * @param nuint size -> bytes per element
- * @param int (*)(const void *, const void *) compare -> comparison callback with negative, zero and positive ordering
+ * @param int32 (*)(const void *, const void *) compare -> comparison callback with negative, zero and positive ordering
  *
  * @return void
  */
-void clib__qsort(void *base, nuint count, nuint size, int (*compare)(const void *, const void *))
+void clib__qsort(void *base, nuint count, nuint size, int32 (*compare)(const void *, const void *))
 {
-    ubyte *bytes = NULL_POINTER;
+    uint8 *bytes = NULL_POINTER;
     nuint i = 0;
 
     // check arguments
@@ -896,7 +704,7 @@ void clib__qsort(void *base, nuint count, nuint size, int (*compare)(const void 
     }
 
     // build the heap
-    bytes = (ubyte *)base;
+    bytes = (uint8 *)base;
     for (i = count / 2; i > 0; i--)
     {
         _clib_internal_sort_sift(bytes, i - 1, count, size, compare);
@@ -939,12 +747,12 @@ CLIB_NO_LIBCALL int64 clib__strlen(const char *s)
 /**
  * @brief compares strings, with NULL ordered before other pointers
  *
- * @param const char* a First string
- * @param const char* b Second string
+ * @param const char* a -> first string
+ * @param const char* b -> second string
  *
- * @return int -> zero for equality, a negative value when a sorts first, or a positive value when b sorts first
+ * @return int32 -> zero for equality, a negative value when a sorts first, or a positive value when b sorts first
  */
-int clib__strcmp(const char *a, const char *b)
+int32 clib__strcmp(const char *a, const char *b)
 {
     // same pointer is equal
     if (a == b)
@@ -962,7 +770,7 @@ int clib__strcmp(const char *a, const char *b)
         return 1;
     }
 
-    // cast to ubyte for the subtract so byte values >= 128
+    // cast to uint8 for the subtract so byte values >= 128
     // don't get sign-extended into a negative when comparing. libc's
     // strcmp does the same; without this, "abc" vs "\x80bc" would
     // wrongly report "abc > ..."
@@ -971,19 +779,19 @@ int clib__strcmp(const char *a, const char *b)
         a++;
         b++;
     }
-    return (int)(ubyte)*a - (int)(ubyte)*b;
+    return (int32)(uint8)*a - (int32)(uint8)*b;
 }
 
 /**
  * @brief compares strings up to n bytes, with NULL ordered before other pointers
  *
- * @param const char* a First string
- * @param const char* b Second string
- * @param int64 n Maximum number of bytes to compare
+ * @param const char* a -> first string
+ * @param const char* b -> second string
+ * @param int64 n -> maximum number of bytes to compare
  *
- * @return int -> zero for equality, a negative value when a sorts first, or a positive value when b sorts first
+ * @return int32 -> zero for equality, a negative value when a sorts first, or a positive value when b sorts first
  */
-int clib__strncmp(const char *a, const char *b, int64 n)
+int32 clib__strncmp(const char *a, const char *b, int64 n)
 {
     // nothing to compare
     if (n <= 0)
@@ -1020,14 +828,14 @@ int clib__strncmp(const char *a, const char *b, int64 n)
     {
         return 0;
     }
-    return (int)(ubyte)*a - (int)(ubyte)*b;
+    return (int32)(uint8)*a - (int32)(uint8)*b;
 }
 
 /**
  * @brief finds the first matching substring
  *
- * @param const char* haystack String to search
- * @param const char* needle Substring to find. An empty substring matches the start
+ * @param const char* haystack -> string to search
+ * @param const char* needle -> substring to find. An empty substring matches the start
  *
  * @return const char* -> start of the match, or NULL if absent or either input is NULL
  */
@@ -1076,12 +884,12 @@ const char *clib__strstr(const char *haystack, const char *needle)
 /**
  * @brief finds the first matching character, including the string terminator
  *
- * @param const char* s String to search
- * @param int ch Character value to find
+ * @param const char* s -> string to search
+ * @param int32 ch -> character value to find
  *
  * @return const char* -> matching character, or NULL if absent or the string is NULL
  */
-const char *clib__strchr(const char *s, int ch)
+const char *clib__strchr(const char *s, int32 ch)
 {
     char target = 0;
 
@@ -1111,58 +919,16 @@ const char *clib__strchr(const char *s, int ch)
     return NULL_POINTER;
 }
 
-/**
- * @brief copies a string within the destination capacity and adds a terminator
- *
- * @param char* dst Destination buffer, or NULL to measure only
- * @param int64 dst_cap -> buffer capacity including the terminator
- * @param const char* src Source string
- *
- * @return int64 -> full source length. A result at least dst_cap indicates truncation
- */
-static int64 clib__strcpy_safe(char *dst, int64 dst_cap, const char *src)
-{
-    int64 copy_len = 0;
-    int64 i = 0;
-
-    // always returns strlen(src) (so the caller can detect truncation
-    // via the result). even if dst_cap is 0 we still walk src to get
-    // that length; fast paths are available if the caller doesn't
-    // care about detecting truncation
-    int64 src_len = clib__strlen(src);
-
-    // check the destination
-    if (dst == NULL_POINTER || dst_cap <= 0)
-    {
-        return src_len;
-    }
-
-    // limit the copy length
-    copy_len = src_len;
-    if (copy_len > dst_cap - 1)
-    {
-        copy_len = dst_cap - 1;
-    }
-
-    // copy and terminate
-    for (i = 0; i < copy_len; i++)
-    {
-        dst[i] = src[i];
-    }
-    dst[copy_len] = 0;
-    return src_len;
-}
-
 // ===== char classifiers ===================================================
 
 /**
  * @brief checks for an ASCII whitespace character
  *
- * @param int c -> character value to check
+ * @param int32 c -> character value to check
  *
- * @return int -> one for whitespace, otherwise zero
+ * @return int32 -> one for whitespace, otherwise zero
  */
-int clib__isspace(int c)
+int32 clib__isspace(int32 c)
 {
     return (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') ? 1 : 0;
 }
@@ -1170,11 +936,11 @@ int clib__isspace(int c)
 /**
  * @brief checks for an ASCII decimal digit
  *
- * @param int c -> character value to check
+ * @param int32 c -> character value to check
  *
- * @return int -> one for a decimal digit, otherwise zero
+ * @return int32 -> one for a decimal digit, otherwise zero
  */
-int clib__isdigit(int c)
+int32 clib__isdigit(int32 c)
 {
     return (c >= '0' && c <= '9') ? 1 : 0;
 }
@@ -1182,11 +948,11 @@ int clib__isdigit(int c)
 /**
  * @brief checks for an ASCII hexadecimal digit
  *
- * @param int c -> character value to check
+ * @param int32 c -> character value to check
  *
- * @return int -> one for a hexadecimal digit, otherwise zero
+ * @return int32 -> one for a hexadecimal digit, otherwise zero
  */
-int clib__isxdigit(int c)
+int32 clib__isxdigit(int32 c)
 {
     // check the three ranges
     if (c >= '0' && c <= '9')
@@ -1207,11 +973,11 @@ int clib__isxdigit(int c)
 /**
  * @brief checks for an ASCII letter
  *
- * @param int c -> character value to check
+ * @param int32 c -> character value to check
  *
- * @return int -> one for a letter, otherwise zero
+ * @return int32 -> one for a letter, otherwise zero
  */
-int clib__isalpha(int c)
+int32 clib__isalpha(int32 c)
 {
     return ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) ? 1 : 0;
 }
@@ -1219,11 +985,11 @@ int clib__isalpha(int c)
 /**
  * @brief checks for an ASCII letter or decimal digit
  *
- * @param int c -> character value to check
+ * @param int32 c -> character value to check
  *
- * @return int -> one for a letter or digit, otherwise zero
+ * @return int32 -> one for a letter or digit, otherwise zero
  */
-int clib__isalnum(int c)
+int32 clib__isalnum(int32 c)
 {
     return (clib__isalpha(c) || clib__isdigit(c)) ? 1 : 0;
 }
@@ -1231,11 +997,11 @@ int clib__isalnum(int c)
 /**
  * @brief converts an ASCII capital letter to lowercase
  *
- * @param int c -> character value to convert
+ * @param int32 c -> character value to convert
  *
- * @return int -> lowercase character, or c if no conversion applies
+ * @return int32 -> lowercase character, or c if no conversion applies
  */
-int clib__tolower(int c)
+int32 clib__tolower(int32 c)
 {
     if (c >= 'A' && c <= 'Z')
     {
@@ -1247,11 +1013,11 @@ int clib__tolower(int c)
 /**
  * @brief converts an ASCII lowercase letter to uppercase
  *
- * @param int c -> character value to convert
+ * @param int32 c -> character value to convert
  *
- * @return int -> uppercase character, or c if no conversion applies
+ * @return int32 -> uppercase character, or c if no conversion applies
  */
-int clib__toupper(int c)
+int32 clib__toupper(int32 c)
 {
     if (c >= 'a' && c <= 'z')
     {
@@ -1265,158 +1031,50 @@ int clib__toupper(int c)
 /**
  * @brief parses a signed integer and clamps overflow to the supplied bounds
  *
- * @param const char* s String to parse after optional whitespace and sign
+ * @param const char* s -> string to parse after optional whitespace and sign
  * @param char** endptr -> receives the first unconsumed character, or may be NULL
  * @param int64 base -> radix from 2 through 36, or zero to detect octal, decimal or hexadecimal
  * @param uint64 maximum -> largest positive result. The negative bound has one greater magnitude
  *
- * @return int -> parsed bounded value, or zero if no digits were read or the arguments are invalid
+ * @return int32 -> parsed bounded value, or zero if no digits were read or the arguments are invalid
  */
 // Parse using an unsigned magnitude so LONG_MIN/INT64_MIN never require
 // overflowing signed arithmetic. Keep consuming digits after saturation.
-/**
- * @brief parses a signed integer and clamps overflow to the selected range
- *
- * @param const char * s -> input text
- * @param char ** endptr -> receives the first unparsed character, or NULL_POINTER
- * @param int64 base -> radix from 2 to 36, or zero to detect it
- * @param uint64 maximum -> largest positive result
- *
- * @return int64 -> parsed value, clamped on overflow, or zero when no conversion is possible
- */
-static int64 _clib_internal__parse_integer(const char *s, char **endptr, int64 base, uint64 maximum)
-{
-    int64 c = 0;
-    int64 digit = 0;
-    const char *p = s;
-    uint64 value = 0;
-    uint64 limit = 0;
-    uint64 cutoff = 0;
-    uint64 cutlim = 0;
-    boole negative = FALSE;
-    boole any = FALSE;
-    boole overflow = FALSE;
-
-    // reset the end pointer
-    if (endptr)
-    {
-        *endptr = (char *)s;
-    }
-
-    // check arguments
-    if (!s || (base != 0 && (base < 2 || base > 36)))
-    {
-        return 0;
-    }
-
-    // skip leading whitespace
-    while (clib__isspace((ubyte)*p))
-    {
-        p++;
-    }
-
-    // read the sign
-    if (*p == '-' || *p == '+')
-    {
-        negative = *p++ == '-';
-    }
-
-    // skip the hex prefix
-    if ((base == 0 || base == 16) && p[0] == '0' && (p[1] == 'x' || p[1] == 'X') && clib__isxdigit((ubyte)p[2]))
-    {
-        p += 2;
-        base = 16;
-    }
-
-    // choose the base
-    if (base == 0)
-    {
-        base = *p == '0' ? 8 : 10;
-    }
-
-    // compute the overflow limits
-    limit = maximum + (uint64)negative;
-    cutoff = clib__udivmod64(limit, (uint64)base, &cutlim);
-
-    // read the digits
-    for (;; p++)
-    {
-        // convert character to digit
-        c = (ubyte)*p;
-        digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'z' ? c - 'a' + 10 : c >= 'A' && c <= 'Z' ? c - 'A' + 10 : 36;
-        if (digit >= base)
-        {
-            break;
-        }
-
-        // add digit unless overflow
-        any = TRUE;
-        if (value > cutoff || (value == cutoff && (uint64)digit > cutlim))
-        {
-            overflow = TRUE;
-        }
-        else if (!overflow)
-        {
-            value = value * (uint64)base + (uint64)digit;
-        }
-    }
-
-    // no digits found
-    if (!any)
-    {
-        return 0;
-    }
-
-    // store the end pointer
-    if (endptr)
-    {
-        *endptr = (char *)p;
-    }
-
-    // use limit on overflow
-    if (overflow)
-    {
-        value = limit;
-    }
-
-    // -(magnitude - 1) - 1 also handles the most negative signed value
-    return negative && value ? -(int64)(value - 1) - 1 : (int64)value;
-}
 
 /**
  * @brief parses a decimal integer within the int range
  *
- * @param const char * s -> input text
+ * @param const char* s -> input text
  *
- * @return int -> parsed value clamped to the int range, or zero without digits
+ * @return int32 -> parsed value clamped to the int range, or zero without digits
  */
-int clib__atoi(const char *s)
+int32 clib__atoi(const char *s)
 {
-    return (int)_clib_internal__parse_integer(s, NULL_POINTER, 10, INT_MAX);
+    return (int32)_clib_internal__parse_integer(s, NULL_POINTER, 10, INT_MAX);
 }
 /**
  * @brief parses a signed long and records where conversion stopped
  *
- * @param const char * s -> input text
- * @param char ** endptr -> receives the first unparsed character, or NULL_POINTER
- * @param int base -> radix from 2 to 36, or zero to detect it
+ * @param const char* s -> input text
+ * @param char** endptr -> receives the first unparsed character, or NULL_POINTER
+ * @param int32 base -> radix from 2 to 36, or zero to detect it
  *
  * @return long -> parsed value clamped to the long range, or zero without conversion
  */
-long clib__strtol(const char *s, char **endptr, int base)
+long clib__strtol(const char *s, char **endptr, int32 base)
 {
     return (long)_clib_internal__parse_integer(s, endptr, base, LONG_MAX);
 }
 /**
  * @brief parses a signed 64 bit integer and records where conversion stopped
  *
- * @param const char * s -> input text
- * @param char ** endptr -> receives the first unparsed character, or NULL_POINTER
- * @param int base -> radix from 2 to 36, or zero to detect it
+ * @param const char* s -> input text
+ * @param char** endptr -> receives the first unparsed character, or NULL_POINTER
+ * @param int32 base -> radix from 2 to 36, or zero to detect it
  *
  * @return int64 -> parsed value clamped to the int64 range, or zero without conversion
  */
-int64 clib__strtoll(const char *s, char **endptr, int base)
+int64 clib__strtoll(const char *s, char **endptr, int32 base)
 {
     return _clib_internal__parse_integer(s, endptr, base, 0x7fffffffffffffffULL);
 }
@@ -1453,7 +1111,7 @@ typedef double double_t;
 #define isnan(x) ((x) != (x))
 #undef INFINITY
 #define INFINITY asfloat(0x7f800000u)
-static double _clib_internal_math_scalbn(double, int);
+static double _clib_internal_math_scalbn(double, int32);
 
 /* Support non-nearest rounding mode.  */
 #define WANT_ROUNDING 1
@@ -1480,7 +1138,7 @@ static double_t roundtoint(double_t);
 /* Convert x to nearest int in all rounding modes, ties have to be rounded
    consistently with roundtoint.  If the result is not representible in an
    int then the semantics is unspecified.  */
-static int converttoint(double_t);
+static int32 converttoint(double_t);
 #endif
 
 /* Helps static branch prediction so hot path can be better optimized.  */
@@ -1592,15 +1250,15 @@ static inline void fp_force_evall(long double x)
         }                                     \
     } while (0)
 
-#define asuint(f) \
-    ((union {     \
-        float _f; \
-        uint _i;  \
-    }){ f })      \
+#define asuint(f)  \
+    ((union {      \
+        float _f;  \
+        uint32 _i; \
+    }){ f })       \
         ._i
 #define asfloat(i) \
     ((union {      \
-        uint _i;   \
+        uint32 _i; \
         float _f;  \
     }){ i })       \
         ._f
@@ -1622,7 +1280,7 @@ static inline void fp_force_evall(long double x)
     {                             \
         uint64 __u = asuint64(d); \
         (hi) = __u >> 32;         \
-        (lo) = (uint)__u;         \
+        (lo) = (uint32)__u;       \
     } while (0)
 
 #define GET_HIGH_WORD(hi, d)      \
@@ -1631,19 +1289,19 @@ static inline void fp_force_evall(long double x)
         (hi) = asuint64(d) >> 32; \
     } while (0)
 
-#define GET_LOW_WORD(lo, d)       \
-    do                            \
-    {                             \
-        (lo) = (uint)asuint64(d); \
+#define GET_LOW_WORD(lo, d)         \
+    do                              \
+    {                               \
+        (lo) = (uint32)asuint64(d); \
     } while (0)
 
-#define INSERT_WORDS(d, hi, lo)                            \
-    do                                                     \
-    {                                                      \
-        (d) = asdouble(((uint64)(hi) << 32) | (uint)(lo)); \
+#define INSERT_WORDS(d, hi, lo)                              \
+    do                                                       \
+    {                                                        \
+        (d) = asdouble(((uint64)(hi) << 32) | (uint32)(lo)); \
     } while (0)
 
-#define SET_HIGH_WORD(d, hi) INSERT_WORDS(d, hi, (uint)asuint64(d))
+#define SET_HIGH_WORD(d, hi) INSERT_WORDS(d, hi, (uint32)asuint64(d))
 
 #define SET_LOW_WORD(d, lo) INSERT_WORDS(d, asuint64(d) >> 32, lo)
 
@@ -1659,22 +1317,20 @@ static inline void fp_force_evall(long double x)
         (d) = asfloat(w);    \
     } while (0)
 
-static int _clib_internal_math__rem_pio2_large(double *, double *, int, int, int);
+static int32 _clib_internal_math__rem_pio2_large(double *, double *, int32, int32, int32);
 
-static int _clib_internal_math__rem_pio2f(float, double *);
+static int32 _clib_internal_math__rem_pio2f(float, double *);
 static float _clib_internal_math__sindf(double);
 static float _clib_internal_math__cosdf(double);
-static float _clib_internal_math__tandf(double, int);
+static float _clib_internal_math__tandf(double, int32);
 
 /* error handling functions */
-static float _clib_internal_math__math_xflowf(uint, float);
-static float _clib_internal_math__math_uflowf(uint);
-static float _clib_internal_math__math_oflowf(uint);
-static float _clib_internal_math__math_divzerof(uint);
+static float _clib_internal_math__math_xflowf(uint32, float);
+static float _clib_internal_math__math_uflowf(uint32);
+static float _clib_internal_math__math_oflowf(uint32);
+static float _clib_internal_math__math_divzerof(uint32);
 static float _clib_internal_math__math_invalidf(float);
 static double _clib_internal_math__math_invalid(double);
-#if LDBL_MANT_DIG != DBL_MANT_DIG
-#endif
 
 #endif
 
@@ -1711,7 +1367,7 @@ static const struct exp2f_data
 
 static const struct exp2f_data _clib_internal_math__exp2f_data = {
 
-    /* tab[i] = uint(2^(i/N)) - (i << 52-BITS)
+    /* tab[i] = uint32(2^(i/N)) - (i << 52-BITS)
        used for computing 2^(k/N) for an int |k| < 150 N as
        double(tab[k%N] + (k << 52-BITS)) */
     .tab =
@@ -1863,30 +1519,30 @@ static const struct logf_data _clib_internal_math__logf_data = {.tab =
    if x in [2,4): i = (int)(32*x-64);
    _clib_internal_math__rsqrt_tab[i]*2^-16 is estimating 1/clib__sqrt(x) with small relative error:
    |_clib_internal_math__rsqrt_tab[i]*0x1p-16*clib__sqrt(x) - 1| < -0x1.fdp-9 < 2^-8 */
-static const ushort _clib_internal_math__rsqrt_tab[128];
+static const uint16 _clib_internal_math__rsqrt_tab[128];
 
 #endif
 
-static const ushort _clib_internal_math__rsqrt_tab[128] = {
+static const uint16 _clib_internal_math__rsqrt_tab[128] = {
     0xb451, 0xb2f0, 0xb196, 0xb044, 0xaef9, 0xadb6, 0xac79, 0xab43, 0xaa14, 0xa8eb, 0xa7c8, 0xa6aa, 0xa592, 0xa480, 0xa373, 0xa26b, 0xa168, 0xa06a, 0x9f70, 0x9e7b, 0x9d8a, 0x9c9d, 0x9bb5, 0x9ad1, 0x99f0, 0x9913, 0x983a, 0x9765, 0x9693, 0x95c4, 0x94f8, 0x9430, 0x936b, 0x92a9, 0x91ea, 0x912e, 0x9075, 0x8fbe, 0x8f0a, 0x8e59, 0x8daa, 0x8cfe, 0x8c54, 0x8bac, 0x8b07, 0x8a64, 0x89c4, 0x8925, 0x8889, 0x87ee, 0x8756, 0x86c0, 0x862b, 0x8599, 0x8508, 0x8479, 0x83ec, 0x8361, 0x82d8, 0x8250, 0x81c9, 0x8145, 0x80c2, 0x8040, 0xff02, 0xfd0e, 0xfb25, 0xf947, 0xf773, 0xf5aa, 0xf3ea, 0xf234, 0xf087, 0xeee3, 0xed47, 0xebb3, 0xea27, 0xe8a3, 0xe727, 0xe5b2, 0xe443, 0xe2dc, 0xe17a, 0xe020, 0xdecb, 0xdd7d, 0xdc34, 0xdaf1, 0xd9b3, 0xd87b, 0xd748, 0xd61a, 0xd4f1, 0xd3cd, 0xd2ad, 0xd192, 0xd07b, 0xcf69, 0xce5b, 0xcd51, 0xcc4a, 0xcb48, 0xca4a, 0xc94f, 0xc858, 0xc764, 0xc674, 0xc587, 0xc49d, 0xc3b7, 0xc2d4, 0xc1f4, 0xc116, 0xc03c, 0xbf65, 0xbe90, 0xbdbe, 0xbcef, 0xbc23, 0xbb59, 0xba91, 0xb9cc, 0xb90a, 0xb84a, 0xb78c, 0xb6d0, 0xb617, 0xb560,
 };
 
-static float _clib_internal_math__math_xflowf(uint sign, float y)
+static float _clib_internal_math__math_xflowf(uint32 sign, float y)
 {
     return eval_as_float(fp_barrierf(sign ? -y : y) * y);
 }
 
-static float _clib_internal_math__math_oflowf(uint sign)
+static float _clib_internal_math__math_oflowf(uint32 sign)
 {
     return _clib_internal_math__math_xflowf(sign, 0x1p97f);
 }
 
-static float _clib_internal_math__math_uflowf(uint sign)
+static float _clib_internal_math__math_uflowf(uint32 sign)
 {
     return _clib_internal_math__math_xflowf(sign, 0x1p-95f);
 }
 
-static float _clib_internal_math__math_divzerof(uint sign)
+static float _clib_internal_math__math_divzerof(uint32 sign)
 {
     return fp_barrierf(sign ? -1.0f : 1.0f) / 0.0f;
 }
@@ -1901,7 +1557,7 @@ static double _clib_internal_math__math_invalid(double x)
     return (x - x) / (x - x);
 }
 
-static double _clib_internal_math_scalbn(double x, int n)
+static double _clib_internal_math_scalbn(double x, int32 n)
 {
     union
     {
@@ -1953,7 +1609,7 @@ float clib__fabsf(float x)
     union
     {
         float f;
-        uint i;
+        uint32 i;
     } u = { x };
 
     u.i &= 0x7fffffff;
@@ -1977,10 +1633,12 @@ float clib__floorf(float x)
     union
     {
         float f;
-        uint i;
+        uint32 i;
     } u = { x };
-    int e = (int)(u.i >> 23 & 0xff) - 0x7f;
-    uint m;
+    int32 e = 0;
+    uint32 m = 0;
+
+    e = (int32)(u.i >> 23 & 0xff) - 0x7f;
 
     // nothing to round
     if (e >= 23)
@@ -2036,7 +1694,9 @@ double clib__floor(double x)
         double f;
         uint64 i;
     } u = { x };
-    int e = u.i >> 52 & 0x7ff;
+    int32 e = 0;
+
+    e = u.i >> 52 & 0x7ff;
     double_t y;
 
     // nothing to round
@@ -2077,10 +1737,12 @@ float clib__ceilf(float x)
     union
     {
         float f;
-        uint i;
+        uint32 i;
     } u = { x };
-    int e = (int)(u.i >> 23 & 0xff) - 0x7f;
-    uint m;
+    int32 e = 0;
+    uint32 m = 0;
+
+    e = (int32)(u.i >> 23 & 0xff) - 0x7f;
 
     // nothing to round
     if (e >= 23)
@@ -2136,7 +1798,9 @@ double clib__ceil(double x)
         double f;
         uint64 i;
     } u = { x };
-    int e = u.i >> 52 & 0x7ff;
+    int32 e = 0;
+
+    e = u.i >> 52 & 0x7ff;
     double_t y;
 
     // nothing to round
@@ -2177,19 +1841,24 @@ float clib__fmodf(float x, float y)
 #ifdef ARCHITECTURE_FAST_DOUBLE
     double ax = 0;
     double ay = 0;
-    uint quotient = 0;
+    uint32 quotient = 0;
 #endif
 
     union
     {
         float f;
-        uint i;
+        uint32 i;
     } ux = { x }, uy = { y };
-    int ex = ux.i >> 23 & 0xff;
-    int ey = uy.i >> 23 & 0xff;
-    uint sx = ux.i & 0x80000000;
-    uint i;
-    uint uxi = ux.i;
+    int32 ex = 0;
+    int32 ey = 0;
+    uint32 sx = 0;
+    uint32 i = 0;
+    uint32 uxi = 0;
+
+    ex = ux.i >> 23 & 0xff;
+    ey = uy.i >> 23 & 0xff;
+    sx = ux.i & 0x80000000;
+    uxi = ux.i;
 
     // invalid arguments give NaN
     if (uy.i << 1 == 0 || isnan(y) || ex == 0xff)
@@ -2217,7 +1886,7 @@ float clib__fmodf(float x, float y)
         uy.i &= 0x7fffffff;
         ax = ux.f;
         ay = uy.f;
-        quotient = (uint)(ax / ay);
+        quotient = (uint32)(ax / ay);
         ux.f = (float)(ax - (double)quotient * ay);
         ux.i |= sx;
         return ux.f;
@@ -2284,7 +1953,7 @@ float clib__fmodf(float x, float y)
     if (ex > 0)
     {
         uxi -= 1U << 23;
-        uxi |= (uint)ex << 23;
+        uxi |= (uint32)ex << 23;
     }
     else
     {
@@ -2304,14 +1973,20 @@ double clib__fmod(double x, double y)
         double f;
         uint64 i;
     } ux = { x }, uy = { y };
-    int ex = ux.i >> 52 & 0x7ff;
-    int ey = uy.i >> 52 & 0x7ff;
-    int sx = ux.i >> 63;
-    uint64 i;
+    int32 ex = 0;
+    int32 ey = 0;
+    int32 sx = 0;
+    uint64 i = 0;
+
+    ex = ux.i >> 52 & 0x7ff;
+    ey = uy.i >> 52 & 0x7ff;
+    sx = ux.i >> 63;
 
     /* in the followings uxi should be ux.i, but then gcc wrongly adds */
     /* float load/store to inner loops ruining performance and code size */
-    uint64 uxi = ux.i;
+    uint64 uxi = 0;
+
+    uxi = ux.i;
 
     // invalid arguments give NaN
     if (uy.i << 1 == 0 || isnan(y) || ex == 0x7ff)
@@ -2494,7 +2169,7 @@ static const double T[] = {
     0x1362b9bf971bcd.0p-59, /* 0.00946564784943673166728 */
 };
 
-static float _clib_internal_math__tandf(double x, int odd)
+static float _clib_internal_math__tandf(double x, int32 odd)
 {
     double_t z, r, w, s, t, u;
 
@@ -2648,7 +2323,7 @@ static float _clib_internal_math__tandf(double x, int odd)
  * to produce the hexadecimal values shown.
  */
 
-static const int init_jk[] = { 3, 4, 4, 6 }; /* initial value for jk */
+static const int32 init_jk[] = { 3, 4, 4, 6 }; /* initial value for jk */
 
 /*
  * Table of constants for 2/pi, 396 Hex digits (476 decimal) of 2/pi
@@ -2662,7 +2337,7 @@ static const int init_jk[] = { 3, 4, 4, 6 }; /* initial value for jk */
  * NB: This table must have at least (e0-3)/24 + jk terms.
  *     For quad precision (e0 <= 16360, jk = 6), this is 686.
  */
-static const int ipio2[] = {
+static const int32 ipio2[] = {
     0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163, 0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129, 0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C, 0x7026B4, 0x5F7E41, 0x3991D6, 0x398353, 0x39F49C, 0x845F8B, 0xBDF928, 0x3B1FF8, 0x97FFDE, 0x05980F, 0xEF2F11, 0x8B5A0A, 0x6D1F6D, 0x367ECF, 0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7, 0x8A5292, 0xEA6BFB, 0x5FB11F, 0x8D5D08, 0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20, 0x9AF436, 0x1DA9E3, 0x91615E, 0xE61B08, 0x659985, 0x5F14A0, 0x68408D, 0xFFD880, 0x4D7327, 0x310606, 0x1556CA, 0x73A8C9, 0x60E27B, 0xC08C6B,
 
 #if LDBL_MAX_EXP > 1024
@@ -2684,9 +2359,9 @@ static const double PIo2[] = {
     2.16741683877804819444e-51, /* 0x3569F31D, 0x00000000 */
 };
 
-static int _clib_internal_math__rem_pio2_large(double *x, double *y, int e0, int nx, int prec)
+static int32 _clib_internal_math__rem_pio2_large(double *x, double *y, int32 e0, int32 nx, int32 prec)
 {
-    int jz, jx, jv, jp, jk, carry, n, iq[20], i, j, k, m, q0, ih;
+    int32 jz, jx, jv, jp, jk, carry, n, iq[20], i, j, k, m, q0, ih;
     double z, fw, f[20], fq[20], q[20];
 
     /* initialize jk*/
@@ -2727,15 +2402,15 @@ recompute:
     /* distill q[] into iq[] reversingly */
     for (i = 0, j = jz, z = q[jz]; j > 0; i++, j--)
     {
-        fw = (double)(int)(0x1p-24 * z);
-        iq[i] = (int)(z - 0x1p24 * fw);
+        fw = (double)(int32)(0x1p-24 * z);
+        iq[i] = (int32)(z - 0x1p24 * fw);
         z = q[j - 1] + fw;
     }
 
     /* compute n */
     z = _clib_internal_math_scalbn(z, q0); /* actual value of z */
     z -= 8.0 * clib__floor(z * 0.125); /* trim off integer >= 8 */
-    n = (int)z;
+    n = (int32)z;
     z -= (double)n;
 
     // compare fraction with half
@@ -2854,15 +2529,15 @@ recompute:
         z = _clib_internal_math_scalbn(z, -q0);
         if (z >= 0x1p24)
         {
-            fw = (double)(int)(0x1p-24 * z);
-            iq[jz] = (int)(z - 0x1p24 * fw);
+            fw = (double)(int32)(0x1p-24 * z);
+            iq[jz] = (int32)(z - 0x1p24 * fw);
             jz += 1;
             q0 += 24;
-            iq[jz] = (int)fw;
+            iq[jz] = (int32)fw;
         }
         else
         {
-            iq[jz] = (int)z;
+            iq[jz] = (int32)z;
         }
     }
 
@@ -2993,17 +2668,17 @@ static const double _clib_internal_math___rem_pio2f_toint = 1.5 / EPS, pio4 = 0x
     pio2_1 = 1.57079631090164184570e+00, /* 0x3FF921FB, 0x50000000 */
     pio2_1t = 1.58932547735281966916e-08; /* 0x3E5110b4, 0x611A6263 */
 
-static int _clib_internal_math__rem_pio2f(float x, double *y)
+static int32 _clib_internal_math__rem_pio2f(float x, double *y)
 {
     union
     {
         float f;
-        uint i;
+        uint32 i;
     } u = { x };
     double tx[1], ty[1];
     double_t fn;
-    uint ix;
-    int n, sign, e0;
+    uint32 ix;
+    int32 n, sign, e0;
 
     // clear the sign bit
     ix = u.i & 0x7fffffff;
@@ -3014,7 +2689,7 @@ static int _clib_internal_math__rem_pio2f(float x, double *y)
 
         /* Use a specialized rint() to get fn. */
         fn = (double_t)x * invpio2 + _clib_internal_math___rem_pio2f_toint - _clib_internal_math___rem_pio2f_toint;
-        n = (int)fn;
+        n = (int32)fn;
         *y = x - fn * pio2_1 - fn * pio2_1t;
 
         /* Matters with directed rounding. */
@@ -3082,9 +2757,9 @@ static const double s1pio2 = 1 * M_PI_2, /* 0x3FF921FB, 0x54442D18 */
 
 float clib__sinf(float x)
 {
-    double y;
-    uint ix;
-    int n, sign;
+    double y = 0;
+    uint32 ix = 0;
+    int32 n, sign;
 
     // split sign and magnitude
     GET_FLOAT_WORD(ix, x);
@@ -3183,9 +2858,9 @@ static const double c1pio2 = 1 * M_PI_2, /* 0x3FF921FB, 0x54442D18 */
 
 float clib__cosf(float x)
 {
-    double y;
-    uint ix;
-    uint n, sign;
+    double y = 0;
+    uint32 ix = 0;
+    uint32 n, sign;
 
     // split sign and magnitude
     GET_FLOAT_WORD(ix, x);
@@ -3290,9 +2965,9 @@ static const double t1pio2 = 1 * M_PI_2, /* 0x3FF921FB, 0x54442D18 */
 
 float clib__tanf(float x)
 {
-    double y;
-    uint ix;
-    uint n, sign;
+    double y = 0;
+    uint32 ix = 0;
+    uint32 n, sign;
 
     // split sign and magnitude
     GET_FLOAT_WORD(ix, x);
@@ -3385,8 +3060,8 @@ static const float aT[] = {
 float clib__atanf(float x)
 {
     float_t w, s1, s2, z;
-    uint ix, sign;
-    int id;
+    uint32 ix, sign;
+    int32 id = 0;
 
     // split sign and magnitude
     GET_FLOAT_WORD(ix, x);
@@ -3491,8 +3166,8 @@ static const float pi = 3.1415927410e+00, /* 0x40490fdb */
 
 float clib__atan2f(float y, float x)
 {
-    float z;
-    uint m, ix, iy;
+    float z = 0;
+    uint32 m, ix, iy;
 
     // check for NaN
     if (isnan(x) || isnan(y))
@@ -3631,7 +3306,7 @@ static float R(float z)
 float clib__acosf(float x)
 {
     float z, w, s, c, df;
-    uint hx, ix;
+    uint32 hx, ix;
 
     // read the float bits
     GET_FLOAT_WORD(hx, x);
@@ -3702,14 +3377,14 @@ Non-nearest ULP error: 1 (rounded ULP error)
 #define T _clib_internal_math__exp2f_data.tab
 #define C _clib_internal_math__exp2f_data.poly_scaled
 
-static inline uint top12(float x)
+static inline uint32 top12(float x)
 {
     return asuint(x) >> 20;
 }
 
 float clib__expf(float x)
 {
-    uint abstop;
+    uint32 abstop = 0;
     uint64 ki, t;
     double_t kd, xd, z, r, r2, y, s;
 
@@ -3803,8 +3478,8 @@ Relative error: 1.957 * 2^-26 (before rounding.)
 float clib__logf(float x)
 {
     double_t z, r, r2, y, y0, invc, logc;
-    uint ix, iz, tmp;
-    int k, i;
+    uint32 ix, iz, tmp;
+    int32 k, i;
 
     // read the float bits
     ix = asuint(x);
@@ -3846,7 +3521,7 @@ float clib__logf(float x)
        The ith subinterval contains z and c is near its center.  */
     tmp = ix - OFF;
     i = (tmp >> (23 - LOGF_TABLE_BITS)) % N;
-    k = (int)tmp >> 23; /* arithmetic shift */
+    k = (int32)tmp >> 23; /* arithmetic shift */
     iz = ix - (tmp & 0xff800000);
     invc = T[i].invc;
     logc = T[i].logc;
@@ -3891,11 +3566,11 @@ relerr_exp2: 1.69 * 2^-34 (Relative error of exp2(ylogx).)
 
 /* Subnormal input is normalized so ix has negative biased exponent.
    Output is multiplied by N (POWF_SCALE) if TOINT_INTRINICS is set.  */
-static inline double_t log2_inline(uint ix)
+static inline double_t log2_inline(uint32 ix)
 {
     double_t z, r, r2, r4, p, q, y, y0, invc, logc;
-    uint iz, top, tmp;
-    int k, i;
+    uint32 iz, top, tmp;
+    int32 k, i;
 
     /* x = 2^k z; where z is in range [OFF,2*OFF] and exact.
        The range is split into N subintervals.
@@ -3904,7 +3579,7 @@ static inline double_t log2_inline(uint ix)
     i = (tmp >> (23 - POWF_LOG2_TABLE_BITS)) % N;
     top = tmp & 0xff800000;
     iz = ix - top;
-    k = (int)top >> (23 - POWF_SCALE_BITS); /* arithmetic shift */
+    k = (int32)top >> (23 - POWF_SCALE_BITS); /* arithmetic shift */
     invc = T[i].invc;
     logc = T[i].logc;
     z = (double_t)asfloat(iz);
@@ -3933,7 +3608,7 @@ static inline double_t log2_inline(uint ix)
 /* The output of log2 and thus the input of exp2 is either scaled by N
    (in case of fast _clib_internal_math_powf_toint intrinsics) or not.  The unscaled xd must be
    in [-1021,1023], sign_bias sets the sign of the result.  */
-static inline float exp2_inline(double_t xd, uint sign_bias)
+static inline float exp2_inline(double_t xd, uint32 sign_bias)
 {
     uint64 ki, ski, t;
     double_t kd, z, r, r2, y, s;
@@ -3970,9 +3645,9 @@ static inline float exp2_inline(double_t xd, uint sign_bias)
 
 /* Returns 0 if not int, 1 if odd int, 2 if even int.  The argument is
    the bit representation of a non-zero finite floating-point value.  */
-static inline int checkint(uint iy)
+static inline int32 checkint(uint32 iy)
 {
-    int e = iy >> 23 & 0xff;
+    int32 e = iy >> 23 & 0xff;
 
     // magnitude below one
     if (e < 0x7f)
@@ -4000,7 +3675,7 @@ static inline int checkint(uint iy)
     return 2;
 }
 
-static inline int zeroinfnan(uint ix)
+static inline int32 zeroinfnan(uint32 ix)
 {
     return 2 * ix - 1 >= 2u * 0x7f800000 - 1;
 }
@@ -4008,11 +3683,11 @@ static inline int zeroinfnan(uint ix)
 float clib__powf(float x, float y)
 {
     float_t x2 = 0;
-    int yint = 0;
+    int32 yint = 0;
     double_t logx = 0;
     double_t ylogx = 0;
-    uint sign_bias = 0;
-    uint ix, iy;
+    uint32 sign_bias = 0;
+    uint32 ix, iy;
 
     // check for special values
     ix = asuint(x);
@@ -4138,13 +3813,13 @@ double clib__sqrt(double x)
 #elif CLIB_ENABLE_ASSEMBLY_OPTIMIZATIONS && CLIB_USE_HARDWARE_SQRT && defined(ARCHITECTURE_ARM64_SQRT_ASM)
 float clib__sqrtf(float x)
 {
-    float y;
+    float y = 0;
     __asm__("fsqrt %s0, %s1" : "=w"(y) : "w"(x));
     return y;
 }
 double clib__sqrt(double x)
 {
-    double y;
+    double y = 0;
     __asm__("fsqrt %d0, %d1" : "=w"(y) : "w"(x));
     return y;
 }
@@ -4152,7 +3827,7 @@ double clib__sqrt(double x)
 
 #define FENV_SUPPORT 1
 
-static inline uint _clib_internal_math_sqrtf_mul32(uint a, uint b)
+static inline uint32 _clib_internal_math_sqrtf_mul32(uint32 a, uint32 b)
 {
     return (uint64)a * b >> 32;
 }
@@ -4161,7 +3836,7 @@ static inline uint _clib_internal_math_sqrtf_mul32(uint a, uint b)
 
 float clib__sqrtf(float x)
 {
-    uint ix, m, m1, m0, even, ey;
+    uint32 ix, m, m1, m0, even, ey;
 
     // check for special values
     ix = asuint(x);
@@ -4202,10 +3877,10 @@ float clib__sqrtf(float x)
     ey &= 0x7f800000;
 
     /* compute r ~ 1/clib__sqrt(m), s ~ clib__sqrt(m) with 2 goldschmidt iterations.  */
-    static const uint three = 0xc0000000;
-    uint r, s, d, u, i;
+    static const uint32 three = 0xc0000000;
+    uint32 r, s, d, u, i;
     i = (ix >> 17) % 128;
-    r = (uint)_clib_internal_math__rsqrt_tab[i] << 16;
+    r = (uint32)_clib_internal_math__rsqrt_tab[i] << 16;
 
     /* |r*clib__sqrt(m) - 1| < 0x1p-8 */
     s = _clib_internal_math_sqrtf_mul32(m, r);
@@ -4229,7 +3904,7 @@ float clib__sqrtf(float x)
     /* s < clib__sqrt(m) < s + 0x1.08p-23 */
 
     /* compute nearest rounded result.  */
-    uint d0, d1, d2;
+    uint32 d0, d1, d2;
     float y, t;
     d0 = (m << 16) - s * s;
     d1 = s - d0;
@@ -4241,7 +3916,7 @@ float clib__sqrtf(float x)
     if (FENV_SUPPORT)
     {
         /* handle rounding and inexact exception. */
-        uint tiny = predict_false(d2 == 0) ? 0 : 0x01000000;
+        uint32 tiny = predict_false(d2 == 0) ? 0 : 0x01000000;
         tiny |= (d1 ^ d2) & 0x80000000;
         t = asfloat(tiny);
         y = eval_as_float(y + t);
@@ -4254,7 +3929,7 @@ float clib__sqrtf(float x)
 #define FENV_SUPPORT 1
 
 /* returns a*b*2^-32 - e, with error 0 <= e < 1.  */
-static inline uint mul32(uint a, uint b)
+static inline uint32 mul32(uint32 a, uint32 b)
 {
     return (uint64)a * b >> 32;
 }
@@ -4306,7 +3981,9 @@ double clib__sqrt(double x)
        x = 4^e m; with integer e, and m in [1, 4)
        m: fixed point representation [2.62]
        2^e is the exponent part of the result.  */
-    int even = top & 1;
+    int32 even = 0;
+
+    even = top & 1;
     m = (ix << 11) | 0x8000000000000000;
     if (even)
     {
@@ -4373,7 +4050,7 @@ double clib__sqrt(double x)
 
     // read the table estimate
     i = (ix >> 46) % 128;
-    r = (uint)_clib_internal_math__rsqrt_tab[i] << 16;
+    r = (uint32)_clib_internal_math__rsqrt_tab[i] << 16;
 
     /* |r clib__sqrt(m) - 1| < 0x1.fdp-9 */
     s = mul32(m >> 32, r);
@@ -4443,69 +4120,14 @@ double clib__sqrt(double x)
 // accurate to float32, which is all the parsers need.
 
 /**
- * @brief appends src to the string in dst, never writing past dst_cap bytes and always leaving dst
- *        terminated
- *
- * @param char* dst -> terminated destination string
- * @param int64 dst_cap -> capacity of dst in bytes, terminator included
- * @param const char* src -> string to append
- *
- * @return int64 -> the length the joined string would have without truncation; a value >= dst_cap means it was cut
- */
-static int64 clib__strcat_safe(char *dst, int64 dst_cap, const char *src)
-{
-    int64 dst_len = 0;
-    int64 src_len = clib__strlen(src);
-    int64 room = 0;
-    int64 copy_len = 0;
-    int64 i = 0;
-
-    // check the destination
-    if (dst == NULL_POINTER || dst_cap <= 0)
-    {
-        return src_len;
-    }
-
-    // find the destination end
-    while (dst_len < dst_cap && dst[dst_len] != 0)
-    {
-        dst_len = dst_len + 1;
-    }
-
-    // check the terminator
-    if (dst_len >= dst_cap)
-    {
-        // dst is not terminated within its capacity; terminate it and report the overflow
-        dst[dst_cap - 1] = 0;
-        return dst_cap + src_len;
-    }
-
-    // limit the copy length
-    room = dst_cap - 1 - dst_len;
-    copy_len = (src_len < room) ? src_len : room;
-
-    // copy the characters
-    for (i = 0; i < copy_len; i++)
-    {
-        dst[dst_len + i] = src[i];
-    }
-
-    // terminate the string
-    dst[dst_len + copy_len] = 0;
-
-    // return the full length
-    return dst_len + src_len;
-}
-
-/**
  * @brief finds the last matching character, including the string terminator
  *
  * @param const char* s -> string to search
- * @param int ch -> character value to find
+ * @param int32 ch -> character value to find
  *
  * @return int64 -> last match, or NULL if absent or the string is NULL
  */
-const char *clib__strrchr(const char *s, int ch)
+const char *clib__strrchr(const char *s, int32 ch)
 {
     const char *found = NULL_POINTER;
 
@@ -4537,16 +4159,18 @@ const char *clib__strrchr(const char *s, int ch)
 /**
  * @brief finds the first matching byte within a bounded range
  *
- * @param const void * block -> memory to search
- * @param int ch -> value whose low byte is matched
+ * @param const void* block -> memory to search
+ * @param int32 ch -> value whose low byte is matched
  * @param int64 count -> maximum bytes to inspect
  *
- * @return const void * -> matching address or NULL_POINTER when absent or invalid
+ * @return const void* -> matching address or NULL_POINTER when absent or invalid
  */
-const void *clib__memchr(const void *block, int ch, int64 count)
+const void *clib__memchr(const void *block, int32 ch, int64 count)
 {
-    const ubyte *bytes = (const ubyte *)block;
+    const uint8 *bytes = NULL_POINTER;
     int64 i = 0;
+
+    bytes = (const uint8 *)block;
 
     // check arguments
     if (block == NULL_POINTER || count <= 0)
@@ -4557,7 +4181,7 @@ const void *clib__memchr(const void *block, int ch, int64 count)
     // find the byte
     for (i = 0; i < count; i++)
     {
-        if (bytes[i] == (ubyte)ch)
+        if (bytes[i] == (uint8)ch)
         {
             return (const void *)(bytes + i);
         }
@@ -4565,965 +4189,16 @@ const void *clib__memchr(const void *block, int ch, int64 count)
     return NULL_POINTER;
 }
 
-/**
- * @brief copies a bounded string prefix and adds a terminator
- *
- * @param char * dst -> destination buffer
- * @param int64 dst_cap -> destination capacity including the terminator
- * @param const char * src -> source string or NULL_POINTER for empty
- * @param int64 count -> maximum source bytes to copy
- *
- * @return int64 -> bytes copied, excluding the terminator
- */
-static int64 clib__strncpy_safe(char *dst, int64 dst_cap, const char *src, int64 count)
-{
-    int64 written = 0;
-
-    // check the destination
-    if (dst == NULL_POINTER || dst_cap <= 0)
-    {
-        return 0;
-    }
-
-    // copy the characters
-    if (src != NULL_POINTER)
-    {
-        while (written < count && written < dst_cap - 1 && src[written] != 0)
-        {
-            dst[written] = src[written];
-            written++;
-        }
-    }
-
-    // terminate the string
-    dst[written] = 0;
-    return written;
-}
-
-// Project-local formatter; no runtime or external formatter dependency.
-// Project-local formatting. Included by stdlib.c, with no external library.
-// Supported conversions and limits are documented in stdlib.h.
-typedef struct _clib_internal_format_output
-{
-    char *dst;
-    int64 cap;
-    int64 at;
-} _clib_internal_format_output;
-
-/**
- * @brief appends repeated characters while counting the full requested length
- *
- * @param _clib_internal_format_output * out -> output buffer and logical position
- * @param char c -> character to repeat
- * @param int64 n -> repetition count
- *
- * @return void
- */
-static void _clib_internal_format_repeat(_clib_internal_format_output *out, char c, int64 n)
-{
-    int64 available = 0;
-    int64 written = 0;
-
-    // nothing to write
-    if (n <= 0)
-    {
-        return;
-    }
-
-    // write only what fits
-    available = out->dst && out->cap > out->at + 1 ? out->cap - out->at - 1 : 0;
-    written = n < available ? n : available;
-    if (written)
-    {
-        clib__memset(out->dst + out->at, c, written);
-    }
-
-    // advance by full length
-    out->at += n;
-}
-/**
- * @brief appends bounded text while counting the full requested length
- *
- * @param _clib_internal_format_output * out -> output buffer and logical position
- * @param const char * s -> source bytes
- * @param int64 n -> source byte count
- *
- * @return void
- */
-static void _clib_internal_format_text(_clib_internal_format_output *out, const char *s, int64 n)
-{
-    int64 available = 0;
-    int64 written = 0;
-
-    // nothing to write
-    if (n <= 0)
-    {
-        return;
-    }
-
-    // copy only what fits
-    available = out->dst && out->cap > out->at + 1 ? out->cap - out->at - 1 : 0;
-    written = n < available ? n : available;
-    if (written)
-    {
-        clib__memcpy(out->dst + out->at, s, written);
-    }
-
-    // advance by full length
-    out->at += n;
-}
-/**
- * @brief formats an integer with its sign, prefix and padding
- *
- * @param _clib_internal_format_output * out -> output buffer and logical position
- * @param uint64 value -> unsigned magnitude
- * @param int64 base -> output radix
- * @param boole upper -> whether hexadecimal digits use uppercase
- * @param char sign -> sign character or zero
- * @param boole alternate -> whether to include the radix prefix
- * @param int64 width -> minimum field width
- * @param int64 precision -> minimum digits, or negative for the default
- * @param boole left -> whether to align the field left
- * @param boole zero -> whether to pad with zeros
- *
- * @return void
- */
-static void _clib_internal_format_number(_clib_internal_format_output *out, uint64 value, int64 base, boole upper, char sign, boole alternate, int64 width, int64 precision, boole left, boole zero)
-{
-    uint64 digit = 0;
-    int64 leading = 0;
-    int64 padding = 0;
-    char digits[64] = { 0 };
-    char prefix[3] = { 0 };
-    int64 n = 0;
-    int64 prefix_n = 0;
-    const char *alphabet = upper ? "0123456789ABCDEF" : "0123456789abcdef";
-    uint64 original = value;
-
-    // build digits in reverse
-    if (value || precision != 0)
-    {
-        do
-        {
-            value = clib__udivmod64(value, (uint64)base, &digit);
-            digits[n++] = alphabet[digit];
-        } while (value);
-    }
-
-    // build the prefix
-    if (sign)
-    {
-        prefix[prefix_n++] = sign;
-    }
-    if (alternate && base == 16 && original)
-    {
-        prefix[prefix_n++] = '0';
-        prefix[prefix_n++] = upper ? 'X' : 'x';
-    }
-
-    // add octal leading zero
-    if (alternate && base == 8 && (n == 0 || digits[n - 1] != '0') && precision <= n)
-    {
-        precision = n + 1;
-    }
-
-    // compute zeros and padding
-    leading = precision > n ? precision - n : 0;
-    padding = width - prefix_n - leading - n;
-    if (padding < 0)
-    {
-        padding = 0;
-    }
-
-    // pad with spaces before
-    if (!left && (!zero || precision >= 0))
-    {
-        _clib_internal_format_repeat(out, ' ', padding);
-    }
-
-    // write prefix and zeros
-    _clib_internal_format_text(out, prefix, prefix_n);
-    if (!left && zero && precision < 0)
-    {
-        _clib_internal_format_repeat(out, '0', padding);
-    }
-    _clib_internal_format_repeat(out, '0', leading);
-
-    // write the digits
-    while (n)
-    {
-        _clib_internal_format_text(out, &digits[--n], 1);
-    }
-
-    // pad with spaces after
-    if (left)
-    {
-        _clib_internal_format_repeat(out, ' ', padding);
-    }
-}
-
 // Convert the exact binary64 rational to decimal using base-1e9 limbs. A
 // binary64 needs at most 767 significant decimal digits, including subnormals.
 // Multiplication by 2 or 5 never overflows uint64. Typical UI numbers need only
 // a few limbs; no heap and no float-to-integer conversion of an unchecked value.
-/**
- * @brief expands a finite positive magnitude into decimal digits
- *
- * @param double value -> finite magnitude with its sign cleared
- * @param char * digits -> output buffer for up to 800 digits
- * @param int64 * point -> receives the decimal point position relative to the first digit
- *
- * @return int64 -> digit count without a terminator
- */
-static int64 _clib_internal_format_decimal(double value, char *digits, int64 *point)
-{
-    uint64 limbs[96] = { 0 };
-    int64 count = 0;
-    uint64 mantissa_digit = 0;
-    int64 scale = 0;
-    uint64 factor = 0;
-    int64 steps = 0;
-    int64 i = 0;
-    uint64 carry = 0;
-    int64 limb_index = 0;
-    uint64 next = 0;
-    uint64 digit = 0;
-    int64 n = 0;
-    int64 j = 0;
-    uint64 divisor = 0;
-    union
-    {
-        double d;
-        uint64 u;
-    } bits = { value };
-    uint64 mantissa = bits.u & 0xfffffffffffffULL;
-    int64 exponent = (int64)((bits.u >> 52) & 2047);
-
-    // adjust mantissa and exponent
-    if (exponent)
-    {
-        mantissa |= 1ULL << 52;
-        exponent -= 1075;
-    }
-    else
-    {
-        exponent = -1074;
-    }
-
-    // zero is one digit
-    if (!mantissa)
-    {
-        digits[0] = '0';
-        *point = 1;
-        return 1;
-    }
-
-    // split mantissa into limbs
-    do
-    {
-        mantissa = clib__udivmod64(mantissa, 1000000000u, &mantissa_digit);
-        limbs[count++] = (uint64)mantissa_digit;
-    } while (mantissa);
-
-    // choose factor and steps
-    scale = exponent < 0 ? -exponent : 0;
-    factor = exponent < 0 ? 5 : 2;
-    steps = exponent < 0 ? -exponent : exponent;
-
-    // multiply by the factor
-    for (i = 0; i < steps; i++)
-    {
-        carry = 0;
-        for (limb_index = 0; limb_index < count; limb_index++)
-        {
-            next = (uint64)limbs[limb_index] * factor + carry;
-            carry = clib__udivmod64(next, 1000000000u, &digit);
-            limbs[limb_index] = (uint64)digit;
-        }
-
-        // add limb for carry
-        if (carry)
-        {
-            limbs[count++] = (uint64)carry;
-        }
-    }
-
-    // write the decimal digits
-    for (j = count - 1; j >= 0; j--)
-    {
-        // skip leading zeros
-        divisor = 100000000;
-        if (j == count - 1)
-        {
-            while (divisor > 1 && limbs[j] < divisor)
-            {
-                divisor /= 10;
-            }
-        }
-
-        // write the limb digits
-        while (divisor)
-        {
-            digits[n++] = (char)('0' + limbs[j] / divisor % 10);
-            divisor /= 10;
-        }
-    }
-
-    // store the point position
-    *point = n - scale;
-    return n;
-}
-/**
- * @brief formats a floating value with decimal rounding and padding
- *
- * @param _clib_internal_format_output * out -> output buffer and logical position
- * @param double value -> value to format
- * @param boole upper -> whether NaN and infinity use uppercase
- * @param char positive_sign -> sign for a nonnegative value, or zero
- * @param boole alternate -> whether to keep the decimal point
- * @param int64 width -> minimum field width
- * @param int64 precision -> fractional digits, or negative for six
- * @param boole left -> whether to align the field left
- * @param boole zero -> whether to pad with zeros
- *
- * @return void
- */
-static void _clib_internal_format_float(_clib_internal_format_output *out, double value, boole upper, char positive_sign, boole alternate, int64 width, int64 precision, boole left, boole zero)
-{
-    const char *text = NULL_POINTER;
-    int64 special_padding = 0;
-    char digits[800] = { 0 };
-    int64 point = 0;
-    int64 n = 0;
-    int64 keep = 0;
-    boole up = FALSE;
-    int64 next = 0;
-    boole sticky = FALSE;
-    int64 rounding_index = 0;
-    int64 i = 0;
-    int64 integers = 0;
-    boole dot = FALSE;
-    int64 pad = 0;
-    int64 integer_digits = 0;
-    int64 remaining = 0;
-    int64 zeros = 0;
-    int64 start = 0;
-    int64 take = 0;
-    union
-    {
-        double d;
-        uint64 u;
-    } bits = { value };
-    char sign = (bits.u >> 63) ? '-' : positive_sign;
-
-    // clear the sign bit
-    bits.u &= 0x7fffffffffffffffULL;
-
-    // write infinity or NaN
-    if ((bits.u >> 52) == 2047)
-    {
-        // choose text and padding
-        text = (bits.u & 0xfffffffffffffULL) ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
-        special_padding = width - 3 - (sign != 0);
-
-        // write the padded text
-        if (!left)
-        {
-            _clib_internal_format_repeat(out, ' ', special_padding);
-        }
-        if (sign)
-        {
-            _clib_internal_format_text(out, &sign, 1);
-        }
-        _clib_internal_format_text(out, text, 3);
-        if (left)
-        {
-            _clib_internal_format_repeat(out, ' ', special_padding);
-        }
-        return;
-    }
-
-    // use the default precision
-    if (precision < 0)
-    {
-        precision = 6;
-    }
-
-    // convert to decimal digits
-    n = _clib_internal_format_decimal(bits.d, digits, &point);
-    keep = point + precision;
-
-    // round to the precision
-    if (keep < n)
-    {
-        // choose the rounding direction
-        up = FALSE;
-        if (keep >= 0)
-        {
-            next = digits[keep] - '0';
-            sticky = FALSE;
-            for (rounding_index = keep + 1; rounding_index < n; rounding_index++)
-            {
-                sticky |= digits[rounding_index] != '0';
-            }
-            up = next > 5 || (next == 5 && (sticky || (keep && ((digits[keep - 1] - '0') & 1))));
-        }
-
-        // apply the rounding
-        if (keep <= 0)
-        {
-            digits[0] = up ? '1' : '0';
-            n = 1;
-            point = up ? 1 - precision : 1;
-        }
-        else
-        {
-            // replace trailing nines
-            n = keep;
-            i = n - 1;
-            while (up && i >= 0 && digits[i] == '9')
-            {
-                digits[i--] = '0';
-            }
-
-            // increase the next digit
-            if (up && i >= 0)
-            {
-                digits[i]++;
-            }
-            else if (up)
-            {
-                digits[0] = '1';
-                for (i = 1; i <= n; i++)
-                {
-                    digits[i] = '0';
-                }
-                n++;
-                point++;
-            }
-        }
-    }
-
-    // compute the padding
-    integers = point > 0 ? point : 1;
-    dot = precision > 0 || alternate;
-    pad = width - integers - precision - dot - (sign != 0);
-
-    // write padding and sign
-    if (!left && !zero)
-    {
-        _clib_internal_format_repeat(out, ' ', pad);
-    }
-    if (sign)
-    {
-        _clib_internal_format_text(out, &sign, 1);
-    }
-    if (!left && zero)
-    {
-        _clib_internal_format_repeat(out, '0', pad);
-    }
-
-    // write the integer part
-    if (point <= 0)
-    {
-        _clib_internal_format_repeat(out, '0', 1);
-    }
-    else
-    {
-        integer_digits = point < n ? point : n;
-        _clib_internal_format_text(out, digits, integer_digits);
-        _clib_internal_format_repeat(out, '0', point - integer_digits);
-    }
-
-    // write the decimal point
-    if (dot)
-    {
-        _clib_internal_format_text(out, ".", 1);
-    }
-
-    // write zeros after point
-    remaining = precision;
-    if (point < 0)
-    {
-        zeros = -point < remaining ? -point : remaining;
-        _clib_internal_format_repeat(out, '0', zeros);
-        remaining -= zeros;
-    }
-
-    // write the fraction digits
-    start = point > 0 ? point : 0;
-    take = start < n ? n - start : 0;
-    if (take > remaining)
-    {
-        take = remaining;
-    }
-    if (take)
-    {
-        _clib_internal_format_text(out, digits + start, take);
-    }
-
-    // fill precision with zeros
-    _clib_internal_format_repeat(out, '0', remaining - take);
-
-    // pad with spaces after
-    if (left)
-    {
-        _clib_internal_format_repeat(out, ' ', pad);
-    }
-}
 
 /**
- * @brief formats text into the available buffer and measures its full length
- *
- * @param char * dst -> destination or NULL_POINTER to measure only
- * @param int64 cap -> destination capacity including the terminator
- * @param const char * fmt -> format string or NULL_POINTER for empty
- * @param va_list args -> format arguments
- *
- * @return int64 -> required bytes excluding the terminator, even when truncated
- */
-static int64 clib__vformat(char *dst, int64 cap, const char *fmt, va_list args)
-{
-    boole left = FALSE;
-    boole zero = FALSE;
-    boole alternate = FALSE;
-    char sign = 0;
-    int64 width = 0;
-    int64 precision = 0;
-    char length = 0;
-    char conversion = 0;
-    char c = 0;
-    const char *text = NULL_POINTER;
-    int64 n = 0;
-    uint64 value = 0;
-    boole is_signed = FALSE;
-    int64 signed_value = 0;
-    int i = 0;
-    uint v = 0;
-    uint64 base = 0;
-    _clib_internal_format_output out = { dst, cap > 0 ? cap : 0, 0 };
-
-    // replace missing format
-    if (!fmt)
-    {
-        fmt = "";
-    }
-
-    // read the format string
-    while (*fmt)
-    {
-        // copy plain characters
-        if (*fmt != '%')
-        {
-            _clib_internal_format_text(&out, fmt++, 1);
-            continue;
-        }
-
-        // read the flags
-        fmt++;
-        left = FALSE;
-        zero = FALSE;
-        alternate = FALSE;
-        sign = 0;
-        for (;;)
-        {
-            if (*fmt == '-')
-            {
-                left = TRUE;
-            }
-            else if (*fmt == '0')
-            {
-                zero = TRUE;
-            }
-            else if (*fmt == '+')
-            {
-                sign = '+';
-            }
-            else if (*fmt == ' ')
-            {
-                if (!sign)
-                {
-                    sign = ' ';
-                }
-            }
-            else if (*fmt == '#')
-            {
-                alternate = TRUE;
-            }
-            else
-            {
-                break;
-            }
-            fmt++;
-        }
-
-        // read the width
-        width = 0;
-        precision = -1;
-        if (*fmt == '*')
-        {
-            width = va_arg(args, int);
-            fmt++;
-            if (width < 0)
-            {
-                left = TRUE;
-                width = -width;
-            }
-        }
-        else
-        {
-            while (*fmt >= '0' && *fmt <= '9')
-            {
-                if (width < INT_MAX)
-                {
-                    width = width * 10 + (*fmt - '0');
-                }
-                fmt++;
-            }
-        }
-        if (width > INT_MAX)
-        {
-            width = INT_MAX;
-        }
-
-        // read the precision
-        if (*fmt == '.')
-        {
-            fmt++;
-            precision = 0;
-            if (*fmt == '*')
-            {
-                precision = va_arg(args, int);
-                fmt++;
-                if (precision < 0)
-                {
-                    precision = -1;
-                }
-            }
-            else
-            {
-                while (*fmt >= '0' && *fmt <= '9')
-                {
-                    if (precision < INT_MAX)
-                    {
-                        precision = precision * 10 + (*fmt - '0');
-                    }
-                    fmt++;
-                }
-            }
-            if (precision > INT_MAX)
-            {
-                precision = INT_MAX;
-            }
-        }
-
-        // read the length modifier
-        length = 0;
-        if (*fmt == 'l' || *fmt == 'h' || *fmt == 'j' || *fmt == 'z' || *fmt == 't')
-        {
-            length = *fmt++;
-            if (length == 'l' && *fmt == 'l')
-            {
-                length = 'q';
-                fmt++;
-            }
-            if (length == 'h' && *fmt == 'h')
-            {
-                length = 'b';
-                fmt++;
-            }
-        }
-
-        // read the conversion character
-        conversion = *fmt;
-        if (!conversion)
-        {
-            break;
-        }
-        fmt++;
-
-        // write the converted value
-        if (conversion == 's' || conversion == 'c' || conversion == '%')
-        {
-            // find text and length
-            n = 0;
-            if (conversion == 's')
-            {
-                text = va_arg(args, const char *);
-                if (!text)
-                {
-                    text = "(null)";
-                }
-                while ((precision < 0 || n < precision) && text[n])
-                {
-                    n++;
-                }
-            }
-            else
-            {
-                c = conversion == '%' ? '%' : (char)va_arg(args, int);
-                text = &c;
-                n = 1;
-            }
-
-            // write the padded text
-            if (!left)
-            {
-                _clib_internal_format_repeat(&out, ' ', width - n);
-            }
-            _clib_internal_format_text(&out, text, n);
-            if (left)
-            {
-                _clib_internal_format_repeat(&out, ' ', width - n);
-            }
-        }
-        else if (conversion == 'f' || conversion == 'F')
-        {
-            _clib_internal_format_float(&out, va_arg(args, double), conversion == 'F', sign, alternate, width, precision, left, zero);
-        }
-        else if (conversion == 'd' || conversion == 'i' || conversion == 'u' || conversion == 'x' || conversion == 'X' || conversion == 'o' || conversion == 'p')
-        {
-            // read the integer argument
-            is_signed = conversion == 'd' || conversion == 'i';
-            if (conversion == 'p')
-            {
-                value = (nuint)va_arg(args, void *);
-                alternate = TRUE;
-            }
-            else if (is_signed)
-            {
-                // read the signed value
-                if (length == 'q' || length == 'j')
-                {
-                    signed_value = va_arg(args, int64);
-                }
-                else if (length == 'l')
-                {
-                    signed_value = va_arg(args, long);
-                }
-                else if (length == 'z' || length == 't')
-                {
-                    signed_value = va_arg(args, nint);
-                }
-                else
-                {
-                    i = va_arg(args, int);
-                    signed_value = length == 'h' ? (short)i : length == 'b' ? (signed char)i : i;
-                }
-
-                // split sign and magnitude
-                value = signed_value < 0 ? 0ULL - (uint64)signed_value : (uint64)signed_value;
-                if (signed_value < 0)
-                {
-                    sign = '-';
-                }
-            }
-            else
-            {
-                // read the unsigned value
-                sign = 0;
-                if (length == 'q' || length == 'j')
-                {
-                    value = va_arg(args, uint64);
-                }
-                else if (length == 'l')
-                {
-                    value = va_arg(args, unsigned long);
-                }
-                else if (length == 'z' || length == 't')
-                {
-                    value = va_arg(args, nuint);
-                }
-                else
-                {
-                    v = va_arg(args, uint);
-                    value = length == 'h' ? (ushort)v : length == 'b' ? (ubyte)v : v;
-                }
-            }
-
-            // write the number
-            base = conversion == 'o' ? 8 : (conversion == 'x' || conversion == 'X' || conversion == 'p') ? 16 : 10;
-            _clib_internal_format_number(&out, value, base, conversion == 'X', sign, alternate, width, precision, left, zero);
-        }
-        else
-        {
-            // copy unknown conversion
-            _clib_internal_format_text(&out, "%", 1);
-            _clib_internal_format_text(&out, &conversion, 1);
-        }
-    }
-
-    // terminate the output
-    if (dst && cap > 0)
-    {
-        dst[out.at < cap ? out.at : cap - 1] = 0;
-    }
-    return out.at;
-}
-
-/**
- * @brief formats variable arguments into a bounded buffer
- *
- * @param char * dst -> destination or NULL_POINTER to measure only
- * @param int64 dst_cap -> destination capacity including the terminator
- * @param const char * fmt -> format string
- *
- * @return int64 -> required bytes excluding the terminator, even when truncated
- */
-static int64 clib__format(char *dst, int64 dst_cap, const char *fmt, ...)
-{
-    va_list args;
-    int64 written = 0;
-
-    // format with argument list
-    va_start(args, fmt);
-    written = clib__vformat(dst, dst_cap, fmt, args);
-    va_end(args);
-    return written;
-}
-
-/**
- * @brief writes an unsigned integer as lowercase hexadecimal
- *
- * @param char * dst -> destination buffer
- * @param int64 dst_cap -> destination capacity including the terminator
- * @param uint64 value -> value to format
- *
- * @return int64 -> digits written or zero when the buffer cannot hold the result
- */
-static int64 clib__u64toa_hex(char *dst, int64 dst_cap, uint64 value)
-{
-    char digits[17] = { 0 };
-    int64 length = 0;
-    int64 i = 0;
-
-    // clear the digit buffer
-    clib__null_memory(digits, sizeof(digits));
-
-    // check the destination
-    if (dst == NULL_POINTER || dst_cap <= 0)
-    {
-        return 0;
-    }
-
-    // write an empty string
-    dst[0] = 0;
-    if (dst_cap == 1)
-    {
-        return 0;
-    }
-
-    // the digits come out backwards, so they are collected and reversed
-    do
-    {
-        digits[length] = "0123456789abcdef"[(int)(value & 0xFull)];
-        value >>= 4;
-        length++;
-    } while (value != 0 && length < 16);
-
-    // refuse a short buffer
-    if (length + 1 > dst_cap)
-    {
-        return 0;
-    }
-
-    // copy digits in reverse
-    for (i = 0; i < length; i++)
-    {
-        dst[i] = digits[length - 1 - i];
-    }
-    dst[length] = 0;
-    return length;
-}
-
-/**
- * @brief keeps environment lookup disabled for this library
- *
- * @param const char * name -> unused variable name
- *
- * @return const char * -> NULL_POINTER
- */
-static const char *clib__getenv(const char *name)
-{
-    (void)name;
-    return NULL_POINTER;
-}
-
-/**
- * @brief writes a signed decimal integer and measures its full length
- *
- * @param char * dst -> destination or NULL_POINTER to measure only
- * @param int64 dst_cap -> destination capacity including the terminator
- * @param int64 value -> value to format
- *
- * @return int64 -> required bytes excluding the terminator, even when truncated
- */
-static int64 clib__i64toa(char *dst, int64 dst_cap, int64 value)
-{
-    uint64 digit = 0;
-    char reversed[24] = { 0 };
-    uint64 magnitude = 0;
-    int64 n = 0;
-    int64 copy_len = 0;
-    int64 i = 0;
-    boole negative = FALSE;
-
-    // read sign and magnitude
-    if (value < 0)
-    {
-        negative = TRUE;
-
-        // two steps so the most negative value does not overflow on negation
-        magnitude = (uint64)(-(value + 1)) + 1ull;
-    }
-    else
-    {
-        magnitude = (uint64)value;
-    }
-
-    // build digits in reverse
-    do
-    {
-        magnitude = clib__udivmod64(magnitude, 10, &digit);
-        reversed[n] = (char)('0' + (int)digit);
-        n = n + 1;
-    } while (magnitude != 0ull);
-
-    // add the minus sign
-    if (negative == TRUE)
-    {
-        reversed[n] = '-';
-        n = n + 1;
-    }
-
-    // check the destination
-    if (dst == NULL_POINTER || dst_cap <= 0)
-    {
-        return n;
-    }
-
-    // limit the copy length
-    copy_len = (n < dst_cap - 1) ? n : dst_cap - 1;
-
-    // copy digits in reverse
-    for (i = 0; i < copy_len; i++)
-    {
-        dst[i] = reversed[n - 1 - i];
-    }
-
-    // terminate the string
-    dst[copy_len] = 0;
-
-    // return the full length
-    return n;
-}
-
-/**
- * @brief parses a decimal floating point number: leading whitespace, optional sign, digits,
- *        optional fraction, optional e/E exponent
+ * @brief parses a decimal number
  *
  * @param const char* s -> text to parse
- * @param char** endptr -> receives the first character not consumed, or s itself when nothing was parsed; may be NULL_POINTER
+ * @param char** endptr -> receives the first character not consumed, or s itself when nothing was parsed. May be NULL_POINTER
  *
  * @return double -> the value, 0.0 when nothing was parsed
  */
@@ -5540,7 +4215,7 @@ double clib__strtod(const char *s, char **endptr)
     } infinity = { 0 };
     uint64 magnitude = 0;
     int64 i = 0;
-    const char *p = s;
+    const char *p = NULL_POINTER;
     uint64 mantissa = 0;
     int64 exponent = 0;
     int64 explicit_exponent = 0;
@@ -5551,6 +4226,8 @@ double clib__strtod(const char *s, char **endptr)
     int64 first_dropped = -1;
     boole sticky = FALSE;
     boole exponent_negative = FALSE;
+
+    p = s;
     static const double powers[] = { 1e1, 1e2, 1e4, 1e8, 1e16, 1e32, 1e64, 1e128, 1e256 };
 
     // reset the end pointer
@@ -5566,7 +4243,7 @@ double clib__strtod(const char *s, char **endptr)
     }
 
     // skip leading whitespace
-    while (clib__isspace((ubyte)*p))
+    while (clib__isspace((uint8)*p))
     {
         p++;
     }
@@ -5714,7 +4391,7 @@ double clib__strtod(const char *s, char **endptr)
  * @brief single precision clib__strtod
  *
  * @param const char* s -> text to parse
- * @param char** endptr -> receives the first character not consumed, or s when nothing was parsed; may be NULL_POINTER
+ * @param char** endptr -> receives the first character not consumed, or s when nothing was parsed. May be NULL_POINTER
  *
  * @return float -> the value, 0.0f when nothing was parsed
  */
@@ -5724,8 +4401,7 @@ float clib__strtof(const char *s, char **endptr)
 }
 
 /**
- * @brief parses a decimal floating point number with atof semantics: garbage gives 0.0 and cannot
- *        be told apart from a parsed zero, so prefer clib__strtod where that matters
+ * @brief reads a decimal number
  *
  * @param const char* s -> text to parse
  *
@@ -5736,20 +4412,14 @@ double clib__atof(const char *s)
     return clib__strtod(s, NULL_POINTER);
 }
 
-typedef union clib_double_bits_t
-{
-    double value;
-    uint64 bits;
-} clib_double_bits_t;
-
 /**
  * @brief checks the exponent bits for infinity or NaN
  *
  * @param double x -> value to inspect
  *
- * @return int -> nonzero for a finite value
+ * @return int32 -> nonzero for a finite value
  */
-int clib__isfinite(double x)
+int32 clib__isfinite(double x)
 {
     clib_double_bits_t v;
 
@@ -5768,19 +4438,6 @@ double clib__nan(void)
 
     v.bits = 0x7ff8000000000000ULL;
     return v.value;
-}
-
-/**
- * @brief selects the greater double value
- *
- * @param double x -> first value
- * @param double y -> second value
- *
- * @return double -> first value when greater, otherwise the second
- */
-static double _clib_internal_double_max(double x, double y)
-{
-    return x > y ? x : y;
 }
 
 /**
@@ -6063,7 +4720,7 @@ double clib__cos_bounded(double x)
 /**
  * @brief finds a string terminator within the supplied capacity
  *
- * @param const char * string -> string to inspect
+ * @param const char* string -> string to inspect
  * @param uint64 capacity -> maximum readable bytes
  *
  * @return int64 -> byte length or -1 when invalid or unterminated
@@ -6092,9 +4749,9 @@ int64 clib__string_length(const char *string, uint64 capacity)
 /**
  * @brief copies an exact byte count and appends a terminator
  *
- * @param char * destination -> destination buffer
+ * @param char* destination -> destination buffer
  * @param uint64 capacity -> destination capacity including the terminator
- * @param const char * source -> source bytes, which may overlap the destination
+ * @param const char* source -> source bytes, which may overlap the destination
  * @param uint64 length -> bytes to copy
  *
  * @return boole -> TRUE when copied, otherwise FALSE with a valid destination cleared
@@ -6124,7 +4781,7 @@ boole clib__string_copy_n(char *destination, uint64 capacity, const char *source
 /**
  * @brief copies a string only when it fits with its terminator
  *
- * @param char * destination -> destination buffer
+ * @param char* destination -> destination buffer
  * @param uint64 capacity -> destination capacity including the terminator
  * @param cstring source -> source string or NULL_POINTER for empty
  *
@@ -6157,7 +4814,7 @@ boole clib__string_copy(char *destination, uint64 capacity, cstring source)
 /**
  * @brief appends a string only when the complete result fits
  *
- * @param char * destination -> terminated destination string
+ * @param char* destination -> terminated destination string
  * @param uint64 capacity -> total destination capacity
  * @param cstring source -> source string to append
  *
@@ -6165,9 +4822,11 @@ boole clib__string_copy(char *destination, uint64 capacity, cstring source)
  */
 boole clib__string_append(char *destination, uint64 capacity, cstring source)
 {
-    int64 length = clib__string_length(destination, capacity);
+    int64 length = 0;
     uint64 added = 0;
     uint64 remaining = 0;
+
+    length = clib__string_length(destination, capacity);
 
     // check both strings
     if (length < 0 || !source)
@@ -6195,10 +4854,9 @@ boole clib__string_append(char *destination, uint64 capacity, cstring source)
 }
 
 /**
- * @brief measures formatted text and writes it only when it fits
- * an undersized destination is cleared instead of receiving truncated text
+ * @brief writes formatted text when it fits
  *
- * @param char * destination -> destination or NULL_POINTER when capacity is zero
+ * @param char* destination -> destination or NULL_POINTER when capacity is zero
  * @param uint64 capacity -> destination capacity including the terminator
  * @param cstring format -> format string
  * @param va_list arguments -> format arguments
@@ -6240,7 +4898,7 @@ int64 clib__string_vformat(char *destination, uint64 capacity, cstring format, v
 /**
  * @brief formats variable arguments without leaving a truncated string
  *
- * @param char * destination -> destination or NULL_POINTER when capacity is zero
+ * @param char* destination -> destination or NULL_POINTER when capacity is zero
  * @param uint64 capacity -> destination capacity including the terminator
  * @param cstring format -> format string
  *
@@ -6261,14 +4919,16 @@ int64 clib__string_format(char *destination, uint64 capacity, cstring format, ..
 /**
  * @brief removes a final LF and its optional preceding CR
  *
- * @param char * string -> string to trim in place
+ * @param char* string -> string to trim in place
  * @param uint64 capacity -> maximum readable bytes
  *
  * @return void
  */
 void clib__string_trim_newline(char *string, uint64 capacity)
 {
-    int64 length = clib__string_length(string, capacity);
+    int64 length = 0;
+
+    length = clib__string_length(string, capacity);
 
     // remove the line ending
     if (length > 0 && string[length - 1] == '\n')
@@ -6283,11 +4943,10 @@ void clib__string_trim_newline(char *string, uint64 capacity)
 
 /* Compatibility for existing byte-oriented application code, with zero-capacity handling. */
 /**
- * @brief copies at most the destination capacity while allowing overlap
- * null pointers or counts beyond the supported address size leave memory unchanged
+ * @brief copies text within the destination limit
  *
- * @param const void * source -> source bytes
- * @param void * destination -> destination buffer
+ * @param const void* source -> source bytes
+ * @param void* destination -> destination buffer
  * @param uint64 length -> requested byte count
  * @param uint64 capacity -> writable destination bytes
  *
@@ -6317,13 +4976,13 @@ void clib__copy_memory(const void *source, void *destination, uint64 length, uin
 /**
  * @brief fills a positive byte count when a destination exists
  *
- * @param void * destination -> destination buffer
+ * @param void* destination -> destination buffer
  * @param int64 length -> number of bytes
- * @param ubyte value -> byte value to repeat
+ * @param uint8 value -> byte value to repeat
  *
  * @return void
  */
-void clib__set_memory(void *destination, int64 length, ubyte value)
+void clib__set_memory(void *destination, int64 length, uint8 value)
 {
     if (destination)
     {
@@ -6391,16 +5050,18 @@ int64 clib__utf8_string_length_check_max_length(cstring string, int64 maximum)
  * @brief parses an unsigned long with radix detection and overflow clamping
  *
  * @param cstring string -> input text
- * @param char ** end -> receives the first unparsed character, or NULL_POINTER
- * @param int base -> radix from 2 to 36, or zero to detect it
+ * @param char** end -> receives the first unparsed character, or NULL_POINTER
+ * @param int32 base -> radix from 2 to 36, or zero to detect it
  *
  * @return unsigned long -> parsed unsigned value, ULONG_MAX on overflow, or zero without conversion
  */
-unsigned long clib__strtoul(cstring string, char **end, int base)
+unsigned long clib__strtoul(cstring string, char **end, int32 base)
 {
-    int c = 0;
-    int digit = 0;
-    cstring start = string;
+    int32 c = 0;
+    int32 digit = 0;
+    cstring start = NULL_POINTER;
+
+    start = string;
     unsigned long value = 0;
     boole negative = FALSE;
     boole any = FALSE;
@@ -6419,7 +5080,7 @@ unsigned long clib__strtoul(cstring string, char **end, int base)
     }
 
     // skip leading whitespace
-    while (clib__isspace((ubyte)*string))
+    while (clib__isspace((uint8)*string))
     {
         string++;
     }
@@ -6431,7 +5092,7 @@ unsigned long clib__strtoul(cstring string, char **end, int base)
     }
 
     // skip the hex prefix
-    if ((base == 0 || base == 16) && string[0] == '0' && (string[1] == 'x' || string[1] == 'X') && clib__isxdigit((ubyte)string[2]))
+    if ((base == 0 || base == 16) && string[0] == '0' && (string[1] == 'x' || string[1] == 'X') && clib__isxdigit((uint8)string[2]))
     {
         string += 2;
         base = 16;
@@ -6447,7 +5108,7 @@ unsigned long clib__strtoul(cstring string, char **end, int base)
     for (;; string++)
     {
         // convert character to digit
-        c = clib__tolower((ubyte)*string);
+        c = clib__tolower((uint8)*string);
         digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'z' ? c - 'a' + 10 : -1;
         if (digit < 0 || digit >= base)
         {
@@ -6474,4 +5135,1421 @@ unsigned long clib__strtoul(cstring string, char **end, int base)
 
     // apply overflow and sign
     return overflow ? ULONG_MAX : negative ? 0ul - value : value;
+}
+
+/**
+ * @brief copies bytes between separate ranges
+ *
+ * @param void* dst -> destination buffer
+ * @param const void* src -> source buffer
+ * @param nuint n -> number of bytes
+ *
+ * @return void* -> destination pointer
+ */
+static CLIB_NO_LIBCALL void *clib__copy_bytes(void *dst, const void *src, nuint n)
+{
+#if CLIB_HAS_VECTOR
+    _clib_internal_vector a = { 0 };
+    _clib_internal_vector b = { 0 };
+    _clib_internal_vector c = { 0 };
+    _clib_internal_vector e = { 0 };
+#endif
+
+    uint8 *d = NULL_POINTER;
+    const uint8 *s = NULL_POINTER;
+
+    d = (uint8 *)dst;
+    s = (const uint8 *)src;
+
+    // nothing to copy
+    if (!d || !s || !n)
+    {
+        return dst;
+    }
+#if CLIB_HAS_VECTOR
+    // copy 64-byte blocks
+    while (n >= 64)
+    {
+        a = CLIB_VECTOR_LOAD(s);
+        b = CLIB_VECTOR_LOAD(s + 16);
+        c = CLIB_VECTOR_LOAD(s + 32);
+        e = CLIB_VECTOR_LOAD(s + 48);
+        CLIB_VECTOR_STORE(d, a);
+        CLIB_VECTOR_STORE(d + 16, b);
+        CLIB_VECTOR_STORE(d + 32, c);
+        CLIB_VECTOR_STORE(d + 48, e);
+        s += 64;
+        d += 64;
+        n -= 64;
+    }
+
+    // copy 16-byte blocks
+    while (n >= 16)
+    {
+        CLIB_VECTOR_STORE(d, CLIB_VECTOR_LOAD(s));
+        s += 16;
+        d += 16;
+        n -= 16;
+    }
+#endif
+    // MSVC has no per-function no_builtin equivalent. volatile byte accesses
+    // keep its scalar fallback from being rewritten to an external call
+#if defined(COMPILER_MSVC)
+    volatile uint8 *tail = d;
+    while (n--)
+    {
+        *tail++ = *s++;
+    }
+#else
+    // copy the remaining bytes
+    while (n--)
+    {
+        *d++ = *s++;
+    }
+#endif
+    return dst;
+}
+
+/**
+ * @brief fills a byte range with the low byte of a value
+ *
+ * @param void* dst -> destination buffer
+ * @param int32 value -> value whose low byte is repeated
+ * @param nuint n -> number of bytes
+ *
+ * @return void* -> destination pointer
+ */
+static CLIB_NO_LIBCALL void *clib__fill_bytes(void *dst, int32 value, nuint n)
+{
+#if CLIB_HAS_VECTOR
+    _clib_internal_vector v = { 0 };
+#endif
+
+    uint8 *d = NULL_POINTER;
+
+    d = (uint8 *)dst;
+
+    // nothing to fill
+    if (!d || !n)
+    {
+        return dst;
+    }
+#if CLIB_HAS_VECTOR
+    // fill 64-byte blocks
+    v = CLIB_VECTOR_FILL(value);
+    while (n >= 64)
+    {
+        CLIB_VECTOR_STORE(d, v);
+        CLIB_VECTOR_STORE(d + 16, v);
+        CLIB_VECTOR_STORE(d + 32, v);
+        CLIB_VECTOR_STORE(d + 48, v);
+        d += 64;
+        n -= 64;
+    }
+
+    // fill 16-byte blocks
+    while (n >= 16)
+    {
+        CLIB_VECTOR_STORE(d, v);
+        d += 16;
+        n -= 16;
+    }
+#endif
+#if defined(COMPILER_MSVC)
+    // fill the remaining bytes
+    volatile uint8 *tail = d;
+    while (n--)
+    {
+        *tail++ = (uint8)value;
+    }
+#else
+    // fill the remaining bytes
+    while (n--)
+    {
+        *d++ = (uint8)value;
+    }
+#endif
+    return dst;
+}
+
+/**
+ * @brief copies bytes between possibly overlapping ranges
+ *
+ * @param void* dst -> destination buffer
+ * @param const void* src -> source buffer
+ * @param nuint n -> number of bytes
+ *
+ * @return void* -> destination pointer
+ */
+static CLIB_NO_LIBCALL void *clib__move_bytes(void *dst, const void *src, nuint n)
+{
+    uint8 *d = NULL_POINTER;
+    const uint8 *s = NULL_POINTER;
+
+    d = (uint8 *)dst;
+    s = (const uint8 *)src;
+
+    // nothing to move
+    if (!d || !s || d == s || !n)
+    {
+        return dst;
+    }
+
+    // integer addresses avoid relational comparisons of unrelated pointers
+    if ((nuint)d < (nuint)s || (nuint)d - (nuint)s >= n)
+    {
+        return clib__copy_bytes(dst, src, n);
+    }
+
+    // start from the end
+    d += n;
+    s += n;
+#if CLIB_HAS_VECTOR
+    // copy 16-byte blocks backward
+    while (n >= 16)
+    {
+        d -= 16;
+        s -= 16;
+        CLIB_VECTOR_STORE(d, CLIB_VECTOR_LOAD(s));
+        n -= 16;
+    }
+#endif
+
+    // copy remaining bytes backward
+    while (n--)
+    {
+        *--d = *--s;
+    }
+    return dst;
+}
+
+/**
+ * @brief swaps two array elements byte by byte
+ *
+ * @param uint8* a -> first element
+ * @param uint8* b -> second element
+ * @param nuint size -> element size in bytes
+ *
+ * @return void
+ */
+static void _clib_internal_sort_swap(uint8 *a, uint8 *b, nuint size)
+{
+    uint8 v = 0;
+
+    // swap each byte
+    while (size--)
+    {
+        v = *a;
+        *a++ = *b;
+        *b++ = v;
+    }
+}
+
+/**
+ * @brief restores the maximum heap below one parent
+ *
+ * @param uint8* base -> array storage
+ * @param nuint parent -> parent index to sift
+ * @param nuint count -> elements in the heap
+ * @param nuint size -> bytes per element
+ * @param int32 (*)(const void *, const void *) compare -> comparison callback with negative, zero and positive ordering
+ *
+ * @return void
+ */
+static void _clib_internal_sort_sift(uint8 *base, nuint parent, nuint count, nuint size, int32 (*compare)(const void *, const void *))
+{
+    nuint child = 0;
+
+    // parent < count/2 also keeps parent*2+1 from overflowing
+    while (parent < count / 2)
+    {
+        // choose the larger child
+        child = parent * 2 + 1;
+        if (child + 1 < count && compare(base + child * size, base + (child + 1) * size) < 0)
+        {
+            child++;
+        }
+
+        // stop when ordered
+        if (compare(base + parent * size, base + child * size) >= 0)
+        {
+            break;
+        }
+
+        // swap parent and child
+        _clib_internal_sort_swap(base + parent * size, base + child * size, size);
+        parent = child;
+    }
+}
+
+/**
+ * @brief copies a string within the destination capacity and adds a terminator
+ *
+ * @param char* dst -> destination buffer, or NULL to measure only
+ * @param int64 dst_cap -> buffer capacity including the terminator
+ * @param const char* src -> source string
+ *
+ * @return int64 -> full source length. A result at least dst_cap indicates truncation
+ */
+static int64 clib__strcpy_safe(char *dst, int64 dst_cap, const char *src)
+{
+    int64 copy_len = 0;
+    int64 i = 0;
+
+    // always returns strlen(src) (so the caller can detect truncation
+    // via the result). even if dst_cap is 0 we still walk src to get
+    // that length; fast paths are available if the caller doesn't
+    // care about detecting truncation
+    int64 src_len = 0;
+
+    src_len = clib__strlen(src);
+
+    // check the destination
+    if (dst == NULL_POINTER || dst_cap <= 0)
+    {
+        return src_len;
+    }
+
+    // limit the copy length
+    copy_len = src_len;
+    if (copy_len > dst_cap - 1)
+    {
+        copy_len = dst_cap - 1;
+    }
+
+    // copy and terminate
+    for (i = 0; i < copy_len; i++)
+    {
+        dst[i] = src[i];
+    }
+    dst[copy_len] = 0;
+    return src_len;
+}
+
+/**
+ * @brief parses a signed integer and clamps overflow to the selected range
+ *
+ * @param const char* s -> input text
+ * @param char** endptr -> receives the first unparsed character, or NULL_POINTER
+ * @param int64 base -> radix from 2 to 36, or zero to detect it
+ * @param uint64 maximum -> largest positive result
+ *
+ * @return int64 -> parsed value, clamped on overflow, or zero when no conversion is possible
+ */
+static int64 _clib_internal__parse_integer(const char *s, char **endptr, int64 base, uint64 maximum)
+{
+    int64 c = 0;
+    int64 digit = 0;
+    const char *p = s;
+    uint64 value = 0;
+    uint64 limit = 0;
+    uint64 cutoff = 0;
+    uint64 cutlim = 0;
+    boole negative = FALSE;
+    boole any = FALSE;
+    boole overflow = FALSE;
+
+    // reset the end pointer
+    if (endptr)
+    {
+        *endptr = (char *)s;
+    }
+
+    // check arguments
+    if (!s || (base != 0 && (base < 2 || base > 36)))
+    {
+        return 0;
+    }
+
+    // skip leading whitespace
+    while (clib__isspace((uint8)*p))
+    {
+        p++;
+    }
+
+    // read the sign
+    if (*p == '-' || *p == '+')
+    {
+        negative = *p++ == '-';
+    }
+
+    // skip the hex prefix
+    if ((base == 0 || base == 16) && p[0] == '0' && (p[1] == 'x' || p[1] == 'X') && clib__isxdigit((uint8)p[2]))
+    {
+        p += 2;
+        base = 16;
+    }
+
+    // choose the base
+    if (base == 0)
+    {
+        base = *p == '0' ? 8 : 10;
+    }
+
+    // compute the overflow limits
+    limit = maximum + (uint64)negative;
+    cutoff = clib__udivmod64(limit, (uint64)base, &cutlim);
+
+    // read the digits
+    for (;; p++)
+    {
+        // convert character to digit
+        c = (uint8)*p;
+        digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'z' ? c - 'a' + 10 : c >= 'A' && c <= 'Z' ? c - 'A' + 10 : 36;
+        if (digit >= base)
+        {
+            break;
+        }
+
+        // add digit unless overflow
+        any = TRUE;
+        if (value > cutoff || (value == cutoff && (uint64)digit > cutlim))
+        {
+            overflow = TRUE;
+        }
+        else if (!overflow)
+        {
+            value = value * (uint64)base + (uint64)digit;
+        }
+    }
+
+    // no digits found
+    if (!any)
+    {
+        return 0;
+    }
+
+    // store the end pointer
+    if (endptr)
+    {
+        *endptr = (char *)p;
+    }
+
+    // use limit on overflow
+    if (overflow)
+    {
+        value = limit;
+    }
+
+    // -(magnitude - 1) - 1 also handles the most negative signed value
+    return negative && value ? -(int64)(value - 1) - 1 : (int64)value;
+}
+
+/**
+ * @brief appends text within the destination limit
+ *
+ * @param char* dst -> terminated destination string
+ * @param int64 dst_cap -> capacity of dst in bytes, terminator included
+ * @param const char* src -> string to append
+ *
+ * @return int64 -> the length the joined string would have without truncation. A value >= dst_cap means it was cut
+ */
+static int64 clib__strcat_safe(char *dst, int64 dst_cap, const char *src)
+{
+    int64 dst_len = 0;
+    int64 src_len = 0;
+    int64 room = 0;
+    int64 copy_len = 0;
+    int64 i = 0;
+
+    src_len = clib__strlen(src);
+
+    // check the destination
+    if (dst == NULL_POINTER || dst_cap <= 0)
+    {
+        return src_len;
+    }
+
+    // find the destination end
+    while (dst_len < dst_cap && dst[dst_len] != 0)
+    {
+        dst_len = dst_len + 1;
+    }
+
+    // check the terminator
+    if (dst_len >= dst_cap)
+    {
+        // dst is not terminated within its capacity; terminate it and report the overflow
+        dst[dst_cap - 1] = 0;
+        return dst_cap + src_len;
+    }
+
+    // limit the copy length
+    room = dst_cap - 1 - dst_len;
+    copy_len = (src_len < room) ? src_len : room;
+
+    // copy the characters
+    for (i = 0; i < copy_len; i++)
+    {
+        dst[dst_len + i] = src[i];
+    }
+
+    // terminate the string
+    dst[dst_len + copy_len] = 0;
+
+    // return the full length
+    return dst_len + src_len;
+}
+
+/**
+ * @brief copies a bounded string prefix and adds a terminator
+ *
+ * @param char* dst -> destination buffer
+ * @param int64 dst_cap -> destination capacity including the terminator
+ * @param const char* src -> source string or NULL_POINTER for empty
+ * @param int64 count -> maximum source bytes to copy
+ *
+ * @return int64 -> bytes copied, excluding the terminator
+ */
+static int64 clib__strncpy_safe(char *dst, int64 dst_cap, const char *src, int64 count)
+{
+    int64 written = 0;
+
+    // check the destination
+    if (dst == NULL_POINTER || dst_cap <= 0)
+    {
+        return 0;
+    }
+
+    // copy the characters
+    if (src != NULL_POINTER)
+    {
+        while (written < count && written < dst_cap - 1 && src[written] != 0)
+        {
+            dst[written] = src[written];
+            written++;
+        }
+    }
+
+    // terminate the string
+    dst[written] = 0;
+    return written;
+}
+
+/**
+ * @brief appends repeated characters while counting the full requested length
+ *
+ * @param _clib_internal_format_output* out -> output buffer and logical position
+ * @param char c -> character to repeat
+ * @param int64 n -> repetition count
+ *
+ * @return void
+ */
+static void _clib_internal_format_repeat(_clib_internal_format_output *out, char c, int64 n)
+{
+    int64 available = 0;
+    int64 written = 0;
+
+    // nothing to write
+    if (n <= 0)
+    {
+        return;
+    }
+
+    // write only what fits
+    available = out->dst && out->cap > out->at + 1 ? out->cap - out->at - 1 : 0;
+    written = n < available ? n : available;
+    if (written)
+    {
+        clib__memset(out->dst + out->at, c, written);
+    }
+
+    // advance by full length
+    out->at += n;
+}
+
+/**
+ * @brief appends bounded text while counting the full requested length
+ *
+ * @param _clib_internal_format_output* out -> output buffer and logical position
+ * @param const char* s -> source bytes
+ * @param int64 n -> source byte count
+ *
+ * @return void
+ */
+static void _clib_internal_format_text(_clib_internal_format_output *out, const char *s, int64 n)
+{
+    int64 available = 0;
+    int64 written = 0;
+
+    // nothing to write
+    if (n <= 0)
+    {
+        return;
+    }
+
+    // copy only what fits
+    available = out->dst && out->cap > out->at + 1 ? out->cap - out->at - 1 : 0;
+    written = n < available ? n : available;
+    if (written)
+    {
+        clib__memcpy(out->dst + out->at, s, written);
+    }
+
+    // advance by full length
+    out->at += n;
+}
+
+/**
+ * @brief formats an integer with its sign, prefix and padding
+ *
+ * @param _clib_internal_format_output* out -> output buffer and logical position
+ * @param uint64 value -> unsigned magnitude
+ * @param int64 base -> output radix
+ * @param boole upper -> whether hexadecimal digits use uppercase
+ * @param char sign -> sign character or zero
+ * @param boole alternate -> whether to include the radix prefix
+ * @param int64 width -> minimum field width
+ * @param int64 precision -> minimum digits, or negative for the default
+ * @param boole left -> whether to align the field left
+ * @param boole zero -> whether to pad with zeros
+ *
+ * @return void
+ */
+static void _clib_internal_format_number(_clib_internal_format_output *out, uint64 value, int64 base, boole upper, char sign, boole alternate, int64 width, int64 precision, boole left, boole zero)
+{
+    uint64 digit = 0;
+    int64 leading = 0;
+    int64 padding = 0;
+    char digits[64] = { 0 };
+    char prefix[3] = { 0 };
+    int64 n = 0;
+    int64 prefix_n = 0;
+    const char *alphabet = NULL_POINTER;
+    uint64 original = 0;
+
+    alphabet = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    original = value;
+
+    // build digits in reverse
+    if (value || precision != 0)
+    {
+        do
+        {
+            value = clib__udivmod64(value, (uint64)base, &digit);
+            digits[n++] = alphabet[digit];
+        } while (value);
+    }
+
+    // build the prefix
+    if (sign)
+    {
+        prefix[prefix_n++] = sign;
+    }
+    if (alternate && base == 16 && original)
+    {
+        prefix[prefix_n++] = '0';
+        prefix[prefix_n++] = upper ? 'X' : 'x';
+    }
+
+    // add octal leading zero
+    if (alternate && base == 8 && (n == 0 || digits[n - 1] != '0') && precision <= n)
+    {
+        precision = n + 1;
+    }
+
+    // compute zeros and padding
+    leading = precision > n ? precision - n : 0;
+    padding = width - prefix_n - leading - n;
+    if (padding < 0)
+    {
+        padding = 0;
+    }
+
+    // pad with spaces before
+    if (!left && (!zero || precision >= 0))
+    {
+        _clib_internal_format_repeat(out, ' ', padding);
+    }
+
+    // write prefix and zeros
+    _clib_internal_format_text(out, prefix, prefix_n);
+    if (!left && zero && precision < 0)
+    {
+        _clib_internal_format_repeat(out, '0', padding);
+    }
+    _clib_internal_format_repeat(out, '0', leading);
+
+    // write the digits
+    while (n)
+    {
+        _clib_internal_format_text(out, &digits[--n], 1);
+    }
+
+    // pad with spaces after
+    if (left)
+    {
+        _clib_internal_format_repeat(out, ' ', padding);
+    }
+}
+
+/**
+ * @brief expands a finite positive magnitude into decimal digits
+ *
+ * @param double value -> finite magnitude with its sign cleared
+ * @param char* digits -> output buffer for up to 800 digits
+ * @param int64* point -> receives the decimal point position relative to the first digit
+ *
+ * @return int64 -> digit count without a terminator
+ */
+static int64 _clib_internal_format_decimal(double value, char *digits, int64 *point)
+{
+    uint64 limbs[96] = { 0 };
+    int64 count = 0;
+    uint64 mantissa_digit = 0;
+    int64 scale = 0;
+    uint64 factor = 0;
+    int64 steps = 0;
+    int64 i = 0;
+    uint64 carry = 0;
+    int64 limb_index = 0;
+    uint64 next = 0;
+    uint64 digit = 0;
+    int64 n = 0;
+    int64 j = 0;
+    uint64 divisor = 0;
+    union
+    {
+        double d;
+        uint64 u;
+    } bits = { value };
+    uint64 mantissa = 0;
+    int64 exponent = 0;
+
+    mantissa = bits.u & 0xfffffffffffffULL;
+    exponent = (int64)((bits.u >> 52) & 2047);
+
+    // adjust mantissa and exponent
+    if (exponent)
+    {
+        mantissa |= 1ULL << 52;
+        exponent -= 1075;
+    }
+    else
+    {
+        exponent = -1074;
+    }
+
+    // zero is one digit
+    if (!mantissa)
+    {
+        digits[0] = '0';
+        *point = 1;
+        return 1;
+    }
+
+    // split mantissa into limbs
+    do
+    {
+        mantissa = clib__udivmod64(mantissa, 1000000000u, &mantissa_digit);
+        limbs[count++] = (uint64)mantissa_digit;
+    } while (mantissa);
+
+    // choose factor and steps
+    scale = exponent < 0 ? -exponent : 0;
+    factor = exponent < 0 ? 5 : 2;
+    steps = exponent < 0 ? -exponent : exponent;
+
+    // multiply by the factor
+    for (i = 0; i < steps; i++)
+    {
+        carry = 0;
+        for (limb_index = 0; limb_index < count; limb_index++)
+        {
+            next = (uint64)limbs[limb_index] * factor + carry;
+            carry = clib__udivmod64(next, 1000000000u, &digit);
+            limbs[limb_index] = (uint64)digit;
+        }
+
+        // add limb for carry
+        if (carry)
+        {
+            limbs[count++] = (uint64)carry;
+        }
+    }
+
+    // write the decimal digits
+    for (j = count - 1; j >= 0; j--)
+    {
+        // skip leading zeros
+        divisor = 100000000;
+        if (j == count - 1)
+        {
+            while (divisor > 1 && limbs[j] < divisor)
+            {
+                divisor /= 10;
+            }
+        }
+
+        // write the limb digits
+        while (divisor)
+        {
+            digits[n++] = (char)('0' + limbs[j] / divisor % 10);
+            divisor /= 10;
+        }
+    }
+
+    // store the point position
+    *point = n - scale;
+    return n;
+}
+
+/**
+ * @brief formats a floating value with decimal rounding and padding
+ *
+ * @param _clib_internal_format_output* out -> output buffer and logical position
+ * @param double value -> value to format
+ * @param boole upper -> whether NaN and infinity use uppercase
+ * @param char positive_sign -> sign for a nonnegative value, or zero
+ * @param boole alternate -> whether to keep the decimal point
+ * @param int64 width -> minimum field width
+ * @param int64 precision -> fractional digits, or negative for six
+ * @param boole left -> whether to align the field left
+ * @param boole zero -> whether to pad with zeros
+ *
+ * @return void
+ */
+static void _clib_internal_format_float(_clib_internal_format_output *out, double value, boole upper, char positive_sign, boole alternate, int64 width, int64 precision, boole left, boole zero)
+{
+    const char *text = NULL_POINTER;
+    int64 special_padding = 0;
+    char digits[800] = { 0 };
+    int64 point = 0;
+    int64 n = 0;
+    int64 keep = 0;
+    boole up = FALSE;
+    int64 next = 0;
+    boole sticky = FALSE;
+    int64 rounding_index = 0;
+    int64 i = 0;
+    int64 integers = 0;
+    boole dot = FALSE;
+    int64 pad = 0;
+    int64 integer_digits = 0;
+    int64 remaining = 0;
+    int64 zeros = 0;
+    int64 start = 0;
+    int64 take = 0;
+    union
+    {
+        double d;
+        uint64 u;
+    } bits = { value };
+    char sign = 0;
+
+    sign = (bits.u >> 63) ? '-' : positive_sign;
+
+    // clear the sign bit
+    bits.u &= 0x7fffffffffffffffULL;
+
+    // write infinity or NaN
+    if ((bits.u >> 52) == 2047)
+    {
+        // choose text and padding
+        text = (bits.u & 0xfffffffffffffULL) ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
+        special_padding = width - 3 - (sign != 0);
+
+        // write the padded text
+        if (!left)
+        {
+            _clib_internal_format_repeat(out, ' ', special_padding);
+        }
+        if (sign)
+        {
+            _clib_internal_format_text(out, &sign, 1);
+        }
+        _clib_internal_format_text(out, text, 3);
+        if (left)
+        {
+            _clib_internal_format_repeat(out, ' ', special_padding);
+        }
+        return;
+    }
+
+    // use the default precision
+    if (precision < 0)
+    {
+        precision = 6;
+    }
+
+    // convert to decimal digits
+    n = _clib_internal_format_decimal(bits.d, digits, &point);
+    keep = point + precision;
+
+    // round to the precision
+    if (keep < n)
+    {
+        // choose the rounding direction
+        up = FALSE;
+        if (keep >= 0)
+        {
+            next = digits[keep] - '0';
+            sticky = FALSE;
+            for (rounding_index = keep + 1; rounding_index < n; rounding_index++)
+            {
+                sticky |= digits[rounding_index] != '0';
+            }
+            up = next > 5 || (next == 5 && (sticky || (keep && ((digits[keep - 1] - '0') & 1))));
+        }
+
+        // apply the rounding
+        if (keep <= 0)
+        {
+            digits[0] = up ? '1' : '0';
+            n = 1;
+            point = up ? 1 - precision : 1;
+        }
+        else
+        {
+            // replace trailing nines
+            n = keep;
+            i = n - 1;
+            while (up && i >= 0 && digits[i] == '9')
+            {
+                digits[i--] = '0';
+            }
+
+            // increase the next digit
+            if (up && i >= 0)
+            {
+                digits[i]++;
+            }
+            else if (up)
+            {
+                digits[0] = '1';
+                for (i = 1; i <= n; i++)
+                {
+                    digits[i] = '0';
+                }
+                n++;
+                point++;
+            }
+        }
+    }
+
+    // compute the padding
+    integers = point > 0 ? point : 1;
+    dot = precision > 0 || alternate;
+    pad = width - integers - precision - dot - (sign != 0);
+
+    // write padding and sign
+    if (!left && !zero)
+    {
+        _clib_internal_format_repeat(out, ' ', pad);
+    }
+    if (sign)
+    {
+        _clib_internal_format_text(out, &sign, 1);
+    }
+    if (!left && zero)
+    {
+        _clib_internal_format_repeat(out, '0', pad);
+    }
+
+    // write the integer part
+    if (point <= 0)
+    {
+        _clib_internal_format_repeat(out, '0', 1);
+    }
+    else
+    {
+        integer_digits = point < n ? point : n;
+        _clib_internal_format_text(out, digits, integer_digits);
+        _clib_internal_format_repeat(out, '0', point - integer_digits);
+    }
+
+    // write the decimal point
+    if (dot)
+    {
+        _clib_internal_format_text(out, ".", 1);
+    }
+
+    // write zeros after point
+    remaining = precision;
+    if (point < 0)
+    {
+        zeros = -point < remaining ? -point : remaining;
+        _clib_internal_format_repeat(out, '0', zeros);
+        remaining -= zeros;
+    }
+
+    // write the fraction digits
+    start = point > 0 ? point : 0;
+    take = start < n ? n - start : 0;
+    if (take > remaining)
+    {
+        take = remaining;
+    }
+    if (take)
+    {
+        _clib_internal_format_text(out, digits + start, take);
+    }
+
+    // fill precision with zeros
+    _clib_internal_format_repeat(out, '0', remaining - take);
+
+    // pad with spaces after
+    if (left)
+    {
+        _clib_internal_format_repeat(out, ' ', pad);
+    }
+}
+
+/**
+ * @brief formats text into the available buffer and measures its full length
+ *
+ * @param char* dst -> destination or NULL_POINTER to measure only
+ * @param int64 cap -> destination capacity including the terminator
+ * @param const char* fmt -> format string or NULL_POINTER for empty
+ * @param va_list args -> format arguments
+ *
+ * @return int64 -> required bytes excluding the terminator, even when truncated
+ */
+static int64 clib__vformat(char *dst, int64 cap, const char *fmt, va_list args)
+{
+    boole left = FALSE;
+    boole zero = FALSE;
+    boole alternate = FALSE;
+    char sign = 0;
+    int64 width = 0;
+    int64 precision = 0;
+    char length = 0;
+    char conversion = 0;
+    char c = 0;
+    const char *text = NULL_POINTER;
+    int64 n = 0;
+    uint64 value = 0;
+    boole is_signed = FALSE;
+    int64 signed_value = 0;
+    int32 i = 0;
+    uint32 v = 0;
+    uint64 base = 0;
+    _clib_internal_format_output out = { dst, cap > 0 ? cap : 0, 0 };
+
+    // replace missing format
+    if (!fmt)
+    {
+        fmt = "";
+    }
+
+    // read the format string
+    while (*fmt)
+    {
+        // copy plain characters
+        if (*fmt != '%')
+        {
+            _clib_internal_format_text(&out, fmt++, 1);
+            continue;
+        }
+
+        // read the flags
+        fmt++;
+        left = FALSE;
+        zero = FALSE;
+        alternate = FALSE;
+        sign = 0;
+        for (;;)
+        {
+            if (*fmt == '-')
+            {
+                left = TRUE;
+            }
+            else if (*fmt == '0')
+            {
+                zero = TRUE;
+            }
+            else if (*fmt == '+')
+            {
+                sign = '+';
+            }
+            else if (*fmt == ' ')
+            {
+                if (!sign)
+                {
+                    sign = ' ';
+                }
+            }
+            else if (*fmt == '#')
+            {
+                alternate = TRUE;
+            }
+            else
+            {
+                break;
+            }
+            fmt++;
+        }
+
+        // read the width
+        width = 0;
+        precision = -1;
+        if (*fmt == '*')
+        {
+            width = va_arg(args, int32);
+            fmt++;
+            if (width < 0)
+            {
+                left = TRUE;
+                width = -width;
+            }
+        }
+        else
+        {
+            while (*fmt >= '0' && *fmt <= '9')
+            {
+                if (width < INT_MAX)
+                {
+                    width = width * 10 + (*fmt - '0');
+                }
+                fmt++;
+            }
+        }
+        if (width > INT_MAX)
+        {
+            width = INT_MAX;
+        }
+
+        // read the precision
+        if (*fmt == '.')
+        {
+            fmt++;
+            precision = 0;
+            if (*fmt == '*')
+            {
+                precision = va_arg(args, int32);
+                fmt++;
+                if (precision < 0)
+                {
+                    precision = -1;
+                }
+            }
+            else
+            {
+                while (*fmt >= '0' && *fmt <= '9')
+                {
+                    if (precision < INT_MAX)
+                    {
+                        precision = precision * 10 + (*fmt - '0');
+                    }
+                    fmt++;
+                }
+            }
+            if (precision > INT_MAX)
+            {
+                precision = INT_MAX;
+            }
+        }
+
+        // read the length modifier
+        length = 0;
+        if (*fmt == 'l' || *fmt == 'h' || *fmt == 'j' || *fmt == 'z' || *fmt == 't')
+        {
+            length = *fmt++;
+            if (length == 'l' && *fmt == 'l')
+            {
+                length = 'q';
+                fmt++;
+            }
+            if (length == 'h' && *fmt == 'h')
+            {
+                length = 'b';
+                fmt++;
+            }
+        }
+
+        // read the conversion character
+        conversion = *fmt;
+        if (!conversion)
+        {
+            break;
+        }
+        fmt++;
+
+        // write the converted value
+        if (conversion == 's' || conversion == 'c' || conversion == '%')
+        {
+            // find text and length
+            n = 0;
+            if (conversion == 's')
+            {
+                text = va_arg(args, const char *);
+                if (!text)
+                {
+                    text = "(null)";
+                }
+                while ((precision < 0 || n < precision) && text[n])
+                {
+                    n++;
+                }
+            }
+            else
+            {
+                c = conversion == '%' ? '%' : (char)va_arg(args, int32);
+                text = &c;
+                n = 1;
+            }
+
+            // write the padded text
+            if (!left)
+            {
+                _clib_internal_format_repeat(&out, ' ', width - n);
+            }
+            _clib_internal_format_text(&out, text, n);
+            if (left)
+            {
+                _clib_internal_format_repeat(&out, ' ', width - n);
+            }
+        }
+        else if (conversion == 'f' || conversion == 'F')
+        {
+            _clib_internal_format_float(&out, va_arg(args, double), conversion == 'F', sign, alternate, width, precision, left, zero);
+        }
+        else if (conversion == 'd' || conversion == 'i' || conversion == 'u' || conversion == 'x' || conversion == 'X' || conversion == 'o' || conversion == 'p')
+        {
+            // read the integer argument
+            is_signed = conversion == 'd' || conversion == 'i';
+            if (conversion == 'p')
+            {
+                value = (nuint)va_arg(args, void *);
+                alternate = TRUE;
+            }
+            else if (is_signed)
+            {
+                // read the signed value
+                if (length == 'q' || length == 'j')
+                {
+                    signed_value = va_arg(args, int64);
+                }
+                else if (length == 'l')
+                {
+                    signed_value = va_arg(args, long);
+                }
+                else if (length == 'z' || length == 't')
+                {
+                    signed_value = va_arg(args, nint);
+                }
+                else
+                {
+                    i = va_arg(args, int32);
+                    signed_value = length == 'h' ? (int16)i : length == 'b' ? (int8)i : i;
+                }
+
+                // split sign and magnitude
+                value = signed_value < 0 ? 0ULL - (uint64)signed_value : (uint64)signed_value;
+                if (signed_value < 0)
+                {
+                    sign = '-';
+                }
+            }
+            else
+            {
+                // read the unsigned value
+                sign = 0;
+                if (length == 'q' || length == 'j')
+                {
+                    value = va_arg(args, uint64);
+                }
+                else if (length == 'l')
+                {
+                    value = va_arg(args, unsigned long);
+                }
+                else if (length == 'z' || length == 't')
+                {
+                    value = va_arg(args, nuint);
+                }
+                else
+                {
+                    v = va_arg(args, uint32);
+                    value = length == 'h' ? (uint16)v : length == 'b' ? (uint8)v : v;
+                }
+            }
+
+            // write the number
+            base = conversion == 'o' ? 8 : (conversion == 'x' || conversion == 'X' || conversion == 'p') ? 16 : 10;
+            _clib_internal_format_number(&out, value, base, conversion == 'X', sign, alternate, width, precision, left, zero);
+        }
+        else
+        {
+            // copy unknown conversion
+            _clib_internal_format_text(&out, "%", 1);
+            _clib_internal_format_text(&out, &conversion, 1);
+        }
+    }
+
+    // terminate the output
+    if (dst && cap > 0)
+    {
+        dst[out.at < cap ? out.at : cap - 1] = 0;
+    }
+    return out.at;
+}
+
+/**
+ * @brief formats variable arguments into a bounded buffer
+ *
+ * @param char* dst -> destination or NULL_POINTER to measure only
+ * @param int64 dst_cap -> destination capacity including the terminator
+ * @param const char* fmt -> format string
+ *
+ * @return int64 -> required bytes excluding the terminator, even when truncated
+ */
+static int64 clib__format(char *dst, int64 dst_cap, const char *fmt, ...)
+{
+    va_list args;
+    int64 written = 0;
+
+    // format with argument list
+    va_start(args, fmt);
+    written = clib__vformat(dst, dst_cap, fmt, args);
+    va_end(args);
+    return written;
+}
+
+/**
+ * @brief writes an unsigned integer as lowercase hexadecimal
+ *
+ * @param char* dst -> destination buffer
+ * @param int64 dst_cap -> destination capacity including the terminator
+ * @param uint64 value -> value to format
+ *
+ * @return int64 -> digits written or zero when the buffer cannot hold the result
+ */
+static int64 clib__u64toa_hex(char *dst, int64 dst_cap, uint64 value)
+{
+    char digits[17] = { 0 };
+    int64 length = 0;
+    int64 i = 0;
+
+    // clear the digit buffer
+    clib__null_memory(digits, sizeof(digits));
+
+    // check the destination
+    if (dst == NULL_POINTER || dst_cap <= 0)
+    {
+        return 0;
+    }
+
+    // write an empty string
+    dst[0] = 0;
+    if (dst_cap == 1)
+    {
+        return 0;
+    }
+
+    // the digits come out backwards, so they are collected and reversed
+    do
+    {
+        digits[length] = "0123456789abcdef"[(int32)(value & 0xFull)];
+        value >>= 4;
+        length++;
+    } while (value != 0 && length < 16);
+
+    // refuse a short buffer
+    if (length + 1 > dst_cap)
+    {
+        return 0;
+    }
+
+    // copy digits in reverse
+    for (i = 0; i < length; i++)
+    {
+        dst[i] = digits[length - 1 - i];
+    }
+    dst[length] = 0;
+    return length;
+}
+
+/**
+ * @brief keeps environment lookup disabled for this library
+ *
+ * @param const char* name -> unused variable name
+ *
+ * @return const char* -> NULL_POINTER
+ */
+static const char *clib__getenv(const char *name)
+{
+    (void)name;
+    return NULL_POINTER;
+}
+
+/**
+ * @brief writes a signed decimal integer and measures its full length
+ *
+ * @param char* dst -> destination or NULL_POINTER to measure only
+ * @param int64 dst_cap -> destination capacity including the terminator
+ * @param int64 value -> value to format
+ *
+ * @return int64 -> required bytes excluding the terminator, even when truncated
+ */
+static int64 clib__i64toa(char *dst, int64 dst_cap, int64 value)
+{
+    uint64 digit = 0;
+    char reversed[24] = { 0 };
+    uint64 magnitude = 0;
+    int64 n = 0;
+    int64 copy_len = 0;
+    int64 i = 0;
+    boole negative = FALSE;
+
+    // read sign and magnitude
+    if (value < 0)
+    {
+        negative = TRUE;
+
+        // two steps so the most negative value does not overflow on negation
+        magnitude = (uint64)(-(value + 1)) + 1ull;
+    }
+    else
+    {
+        magnitude = (uint64)value;
+    }
+
+    // build digits in reverse
+    do
+    {
+        magnitude = clib__udivmod64(magnitude, 10, &digit);
+        reversed[n] = (char)('0' + (int32)digit);
+        n = n + 1;
+    } while (magnitude != 0ull);
+
+    // add the minus sign
+    if (negative == TRUE)
+    {
+        reversed[n] = '-';
+        n = n + 1;
+    }
+
+    // check the destination
+    if (dst == NULL_POINTER || dst_cap <= 0)
+    {
+        return n;
+    }
+
+    // limit the copy length
+    copy_len = (n < dst_cap - 1) ? n : dst_cap - 1;
+
+    // copy digits in reverse
+    for (i = 0; i < copy_len; i++)
+    {
+        dst[i] = reversed[n - 1 - i];
+    }
+
+    // terminate the string
+    dst[copy_len] = 0;
+
+    // return the full length
+    return n;
+}
+
+/**
+ * @brief selects the greater double value
+ *
+ * @param double x -> first value
+ * @param double y -> second value
+ *
+ * @return double -> first value when greater, otherwise the second
+ */
+static double _clib_internal_double_max(double x, double y)
+{
+    return x > y ? x : y;
 }

@@ -1,15 +1,16 @@
-#include "../../clib/clib.h"
-#include "../../crypto/ciphers.h"
 // this file sends server settings, public server information, banners and changes to server rules
 
+#include "../../clib/clib.h"
+#include "../../crypto/ciphers.h"
 #include "server_msg.h"
 #include "../../core/musicbot_store.h"
 #include "../../core/permissions.h"
 #include "../../base.h"
 #include "../../util.h"
 #include "../../core/audio_channel.h"
+#include "../../../third-party/rxi-log/log.h"
 
-// declarations
+// static function declarations
 static void _server_msg_server_settings_internal__add_server_info(cJSON *message, boole include_banner, boole banner_changed);
 
 /**
@@ -29,8 +30,7 @@ void server_msg__server_settings__add_attachment_receive_policy(cJSON *message)
 }
 
 /**
- * @brief replies to a single client with the current general-settings toggle values, so the client
- *        can reflect the live server state (used when an admin opens the general-settings tab)
+ * @brief sends live server settings to the administrator viewing the settings panel
  *
  * @param client_t* receiver -> authenticated administrator receiving the reply
  * @param boole memory_only -> TRUE refreshes RAM, slots and uptime without replacing edited settings
@@ -53,6 +53,24 @@ void server_msg__server_settings__send_to_single_client(client_t *receiver, bool
 
     // create settings values message
     root = server_msg__delivery__new_message("server_settings_values", &message);
+
+    // limit delegated settings
+    if (!memory_only)
+    {
+        cJSON_AddBoolToObject(message, "is_admin_password_login_enabled", g_server_settings.is_admin_password_login_enabled);
+        cJSON_AddBoolToObject(message, "can_restore_admin_identity", g_server_settings.is_permission_system_enabled && g_server_settings.is_identity_storage_enabled);
+        cJSON_AddBoolToObject(message, "can_change_admin_password", permissions__is_allowed(receiver, PERMISSION_CHANGE_ADMIN_PASSWORD));
+        cJSON_AddBoolToObject(message, "can_manage_admin_password_login", permissions__is_allowed(receiver, PERMISSION_MANAGE_ADMIN_PASSWORD_LOGIN));
+    }
+    if (!receiver->is_admin)
+    {
+        if (!memory_only && cJSON_AddBoolToObject(message, "admin_access_only", TRUE))
+        {
+            server_msg__delivery__send_json_to_client(receiver, root);
+        }
+        cJSON_Delete(root);
+        return;
+    }
 
     // add the byte counters
     base__get_webrtc_bytes(&webrtc_received, &webrtc_sent);
@@ -169,6 +187,7 @@ void server_msg__server_settings__send_to_single_client(client_t *receiver, bool
     cJSON_AddNumberToObject(message, "file_upload_max_size_mb", (double)(g_server_settings.file_upload_max_size_bytes / (1024 * 1024)));
     cJSON_AddNumberToObject(message, "chat_picture_max_size_mb", (double)(g_server_settings.chat_picture_max_size_bytes / (1024 * 1024)));
     util__json_add_owned_object(message, "is_chat_picture_allowed", cJSON_CreateBool(g_server_settings.is_chat_picture_allowed == TRUE));
+    cJSON_AddStringToObject(message, "chat_picture_scope", g_server_settings.chat_picture_scope);
 
     // add the blocked countries
     util__json_add_owned_object(message, "is_country_blocking_active", cJSON_CreateBool(g_server_settings.is_country_blocking_active == TRUE));
@@ -221,11 +240,235 @@ void server_msg__server_settings__send_to_single_client(client_t *receiver, bool
 }
 
 /**
+ * @brief sends public server information to an authenticated client
+ *
+ * @param client_t* receiver -> client that requested the information
+ * @param boole include_banner -> include the saved banner when TRUE
+ * @param boole banner_changed -> tell the client its cached banner needs refreshing
+ *
+ * @attention the caller holds the clients lock
+ *
+ * @return void
+ */
+void server_msg__server_settings__send_info_to_single_client(client_t *receiver, boole include_banner, boole banner_changed)
+{
+    cJSON *root = NULL_POINTER;
+    cJSON *message = NULL_POINTER;
+
+    // create server info message
+    root = server_msg__delivery__new_message("server_info", &message);
+
+    // add info if allowed
+    if (permissions__is_allowed(receiver, PERMISSION_VIEW_SERVER_INFO) == TRUE)
+    {
+        _server_msg_server_settings_internal__add_server_info(message, include_banner, banner_changed);
+    }
+    else
+    {
+        util__json_add_owned_object(message, "visibility", cJSON_CreateObject());
+    }
+
+    // send to the receiver
+    server_msg__delivery__send_json_to_client(receiver, root);
+    cJSON_Delete(root);
+}
+
+/**
+ * @brief updates every client's public server information, including users in idle mode
+ *
+ * @param boole banner_changed -> ask clients to refresh the banner when it is published
+ *
+ * @attention the caller holds the clients lock
+ *
+ * @return void
+ */
+void server_msg__server_settings__send_info_to_all_clients(boole banner_changed)
+{
+    cJSON *root = NULL_POINTER;
+    cJSON *message = NULL_POINTER;
+    server_msg_shared_text_t *shared = NULL_POINTER;
+    uint64 i = 0;
+
+    // build server info message
+    DBG_SETTINGS log_info("Publishing updated server information");
+    root = server_msg__delivery__new_message("server_info", &message);
+    _server_msg_server_settings_internal__add_server_info(message, FALSE, banner_changed);
+
+    shared = server_msg__delivery__prepare_shared_text(root);
+    if (shared == NULL_POINTER)
+    {
+        cJSON_Delete(root);
+        return;
+    }
+
+    // send to allowed clients
+    for (i = 0; i < (uint64)g_server_settings.max_client_count; i++)
+    {
+        if (permissions__is_allowed(&g_clients_array[i], PERMISSION_VIEW_SERVER_INFO) == TRUE)
+        {
+            server_msg__delivery__queue_shared_text(&g_clients_array[i], shared, FALSE);
+        }
+    }
+
+    // free the message
+    server_msg__delivery__release_shared_text(shared);
+    cJSON_Delete(root);
+}
+
+/**
+ * @brief announces a changed banner only when the administrator publishes it
+ *
+ * @attention the caller holds the clients lock
+ *
+ * @return void
+ */
+void server_msg__server_settings__send_banner_changed_to_all_clients(void)
+{
+    if (g_server_settings.is_server_banner_published == TRUE)
+    {
+        server_msg__server_settings__send_info_to_all_clients(TRUE);
+    }
+}
+
+/**
+ * @brief tells an administrator whether saving the banner succeeded
+ *
+ * @param client_t* receiver -> administrator that sent the change
+ * @param boole success -> TRUE when the banner was saved
+ * @param cstring error -> short failure code, or an empty string on success
+ *
+ * @attention the caller holds the clients lock
+ *
+ * @return void
+ */
+void server_msg__server_settings__send_banner_result_to_single_client(client_t *receiver, boole success, cstring error)
+{
+    cJSON *root = NULL_POINTER;
+    cJSON *message = NULL_POINTER;
+
+    // build banner result message
+    root = server_msg__delivery__new_message("server_banner_result", &message);
+    cJSON_AddBoolToObject(message, "success", success);
+    cJSON_AddStringToObject(message, "error", error);
+
+    // send to the receiver
+    server_msg__delivery__send_json_to_client(receiver, root);
+    cJSON_Delete(root);
+}
+
+/**
+ * @brief broadcasts policy changes so connected clients can apply them without reconnecting
+ *
+ * @attention the caller holds the clients read lock
+ *
+ * @return void
+ */
+void server_msg__server_settings__send_policy_update_to_all_clients(void)
+{
+    cJSON *root = NULL_POINTER;
+    cJSON *message = NULL_POINTER;
+
+    // create server policy message
+    root = server_msg__delivery__new_message("server_policy", &message);
+    server_msg__server_settings__add_attachment_receive_policy(message);
+
+    // add the upload rules
+    cJSON_AddBoolToObject(message, "is_private_messaging_allowed", g_server_settings.is_private_messaging_allowed);
+    cJSON_AddBoolToObject(message, "is_file_upload_allowed", g_server_settings.is_file_upload_allowed);
+    cJSON_AddNumberToObject(message, "file_upload_max_size", (double)g_server_settings.file_upload_max_size_bytes);
+    cJSON_AddNumberToObject(message, "chat_picture_max_size", (double)g_server_settings.chat_picture_max_size_bytes);
+    cJSON_AddBoolToObject(message, "is_chat_picture_allowed", g_server_settings.is_chat_picture_allowed);
+    cJSON_AddStringToObject(message, "chat_picture_scope", g_server_settings.chat_picture_scope);
+
+    // add the feature switches
+    cJSON_AddBoolToObject(message, "is_typing_indicator_allowed", g_server_settings.is_typing_indicator_allowed);
+    cJSON_AddBoolToObject(message, "is_client_rename_allowed", g_server_settings.is_client_rename_allowed);
+    cJSON_AddBoolToObject(message, "is_link_preview_allowed", g_server_settings.is_link_preview_allowed);
+    cJSON_AddBoolToObject(message, "is_avatar_upload_allowed", g_server_settings.is_avatar_upload_allowed);
+    cJSON_AddNumberToObject(message, "avatar_max_size", (double)g_server_settings.avatar_max_size_bytes);
+    cJSON_AddNumberToObject(message, "icon_max_size", (double)g_server_settings.icon_max_size_bytes);
+    cJSON_AddBoolToObject(message, "is_fast_reconnect_allowed", g_server_settings.is_fast_reconnect_allowed);
+    cJSON_AddBoolToObject(message, "is_permission_system_enabled", g_server_settings.is_permission_system_enabled);
+    cJSON_AddBoolToObject(message, "is_stored_client_list_allowed", g_server_settings.is_identity_storage_enabled && g_server_settings.is_stored_client_list_allowed);
+    cJSON_AddBoolToObject(message, "is_connection_check_enforced", g_server_settings.is_connection_check_enforced);
+
+    // add channel key reuse
+    cJSON_AddBoolToObject(message, "is_channel_key_reuse_enabled", g_server_settings.is_channel_key_reuse_enabled);
+    cJSON_AddBoolToObject(message, "is_channel_key_reuse_on_join_allowed", g_server_settings.is_channel_key_reuse_on_join_allowed);
+    cJSON_AddBoolToObject(message, "is_channel_key_reuse_on_leave_allowed", g_server_settings.is_channel_key_reuse_on_leave_allowed);
+    cJSON_AddNumberToObject(message, "channel_key_reuse_join_min_clients", (double)g_server_settings.channel_key_reuse_join_min_clients);
+    cJSON_AddNumberToObject(message, "channel_key_reuse_leave_min_clients", (double)g_server_settings.channel_key_reuse_leave_min_clients);
+
+    // add the media switches
+    cJSON_AddBoolToObject(message, "is_music_bot_marquee_visible_to_everyone", g_server_settings.is_music_bot_marquee_visible_to_everyone);
+    cJSON_AddBoolToObject(message, "is_video_streaming_allowed", g_server_settings.is_video_streaming_active);
+    cJSON_AddBoolToObject(message, "is_audio_over_websocket_allowed", g_server_settings.is_audio_over_websocket_allowed);
+    cJSON_AddBoolToObject(message, "is_audio_over_webrtc_allowed", g_server_settings.is_audio_over_webrtc_allowed);
+
+    // the audio switches too: a client whose audio was switched off stops asking for connections
+    cJSON_AddBoolToObject(message, "is_voice_chat_active", g_server_settings.is_voice_chat_active);
+    cJSON_AddBoolToObject(message, "is_music_bot_audio_active", g_server_settings.is_music_bot_audio_active);
+
+    // send to all clients
+    DBG_SETTINGS log_info("Publishing updated server policy");
+    server_msg__delivery__send_json_to_all_clients(root, NULL_POINTER);
+    cJSON_Delete(root);
+}
+
+/**
+ * @brief confirms whether the server settings were written to disk
+ *
+ * @param client_t* receiver -> administrator who requested the save
+ * @param boole success -> TRUE when the settings file was saved
+ *
+ * @return void
+ */
+void server_msg__server_settings__send_saved(client_t *receiver, boole success)
+{
+    server_msg__server_settings__send_save_result(receiver, success, FALSE);
+}
+
+/**
+ * @brief reports the settings save and any directory sync failure
+ *
+ * @param client_t* receiver -> client that requested the change
+ * @param boole success -> TRUE when the new settings took effect
+ * @param boole sync_failed -> TRUE when durability after a power loss is uncertain
+ *
+ * @return void
+ */
+void server_msg__server_settings__send_save_result(client_t *receiver, boole success, boole sync_failed)
+{
+    cJSON *message = NULL_POINTER;
+    cJSON *root = NULL_POINTER;
+
+    root = server_msg__delivery__new_message("server_settings_saved", &message);
+
+    // limit snapshot details
+    if (receiver->is_admin)
+    {
+        musicbot_store__write_status(message);
+    }
+    if (sync_failed)
+    {
+        cJSON_AddBoolToObject(message, "directory_sync_failed", TRUE);
+    }
+
+    // add the success flag
+    cJSON_AddBoolToObject(message, "success", success);
+
+    // send to the receiver
+    server_msg__delivery__send_json_to_client(receiver, root);
+    cJSON_Delete(root);
+}
+
+/**
  * @brief adds only the server information the administrator has chosen to share
  *
  * @param cJSON* message -> message object to fill
  * @param boole include_banner -> include the saved banner when TRUE
  * @param boole banner_changed -> ask visible clients to refresh their banner when TRUE
+ *
  * @attention the caller holds the clients lock while reading settings and slots
  *
  * @return void
@@ -282,8 +525,7 @@ static void _server_msg_server_settings_internal__add_server_info(cJSON *message
         return;
     }
 
-    // only public feature switches belong here. passwords, keys, bans and
-    // administrator-only settings must stay in their existing private replies
+    // publish only the settings intended for every client
     features = cJSON_AddObjectToObject(message, "features");
     cJSON_AddBoolToObject(features, "is_voice_chat_active", g_server_settings.is_voice_chat_active);
     cJSON_AddBoolToObject(features, "is_music_bot_audio_active", g_server_settings.is_music_bot_audio_active);
@@ -300,6 +542,7 @@ static void _server_msg_server_settings_internal__add_server_info(cJSON *message
     cJSON_AddBoolToObject(features, "is_private_messaging_allowed", g_server_settings.is_private_messaging_allowed);
     cJSON_AddBoolToObject(features, "is_file_upload_allowed", g_server_settings.is_file_upload_allowed);
     cJSON_AddBoolToObject(features, "is_chat_picture_allowed", g_server_settings.is_chat_picture_allowed);
+    cJSON_AddStringToObject(features, "chat_picture_scope", g_server_settings.chat_picture_scope);
     cJSON_AddBoolToObject(features, "is_temp_channel_creation_allowed", g_server_settings.is_permission_system_enabled || g_server_settings.is_temp_channel_creation_allowed);
     cJSON_AddBoolToObject(features, "is_identity_storage_enabled", g_server_settings.is_identity_storage_enabled);
     cJSON_AddBoolToObject(features, "is_stored_client_list_allowed", g_server_settings.is_identity_storage_enabled && g_server_settings.is_stored_client_list_allowed);
@@ -309,186 +552,4 @@ static void _server_msg_server_settings_internal__add_server_info(cJSON *message
     cJSON_AddBoolToObject(features, "is_hide_clients_in_password_protected_channels_active", g_server_settings.is_hide_clients_in_password_protected_channels_active);
     cJSON_AddBoolToObject(features, "is_sending_text_to_idle_clients_allowed", g_server_settings.is_sending_text_to_idle_clients_allowed);
     cJSON_AddBoolToObject(features, "is_music_bot_marquee_visible_to_everyone", g_server_settings.is_music_bot_marquee_visible_to_everyone);
-}
-
-/**
- * @brief sends public server information to an authenticated client
- *
- * @param client_t* receiver -> client that requested the information
- * @param boole include_banner -> include the saved banner when TRUE
- * @param boole banner_changed -> tell the client its cached banner needs refreshing
- * @attention the caller holds the clients lock
- *
- * @return void
- */
-void server_msg__server_settings__send_info_to_single_client(client_t *receiver, boole include_banner, boole banner_changed)
-{
-    cJSON *root = NULL_POINTER;
-    cJSON *message = NULL_POINTER;
-
-    // create server info message
-    root = server_msg__delivery__new_message("server_info", &message);
-
-    // add info if allowed
-    if (permissions__is_allowed(receiver, PERMISSION_VIEW_SERVER_INFO) == TRUE)
-    {
-        _server_msg_server_settings_internal__add_server_info(message, include_banner, banner_changed);
-    }
-    else
-    {
-        util__json_add_owned_object(message, "visibility", cJSON_CreateObject());
-    }
-
-    // send to the receiver
-    server_msg__delivery__send_json_to_client(receiver, root);
-    cJSON_Delete(root);
-}
-
-/**
- * @brief updates every client's public server information, including users in idle mode
- *
- * @param boole banner_changed -> ask clients to refresh the banner when it is published
- * @attention the caller holds the clients lock
- *
- * @return void
- */
-void server_msg__server_settings__send_info_to_all_clients(boole banner_changed)
-{
-    cJSON *root = NULL_POINTER;
-    cJSON *message = NULL_POINTER;
-    uint64 i = 0;
-
-    // build server info message
-    root = server_msg__delivery__new_message("server_info", &message);
-    _server_msg_server_settings_internal__add_server_info(message, FALSE, banner_changed);
-
-    // send to allowed clients
-    for (i = 0; i < (uint64)g_server_settings.max_client_count; i++)
-    {
-        if (permissions__is_allowed(&g_clients_array[i], PERMISSION_VIEW_SERVER_INFO) == TRUE)
-        {
-            server_msg__delivery__send_json_to_client(&g_clients_array[i], root);
-        }
-    }
-
-    // free the message
-    cJSON_Delete(root);
-}
-
-/**
- * @brief announces a changed banner only when the administrator publishes it
- * @attention the caller holds the clients lock
- *
- * @return void
- */
-void server_msg__server_settings__send_banner_changed_to_all_clients(void)
-{
-    if (g_server_settings.is_server_banner_published == TRUE)
-    {
-        server_msg__server_settings__send_info_to_all_clients(TRUE);
-    }
-}
-
-/**
- * @brief tells an administrator whether saving the banner succeeded
- *
- * @param client_t* receiver -> administrator that sent the change
- * @param boole success -> TRUE when the banner was saved
- * @param cstring error -> short failure code, or an empty string on success
- * @attention the caller holds the clients lock
- *
- * @return void
- */
-void server_msg__server_settings__send_banner_result_to_single_client(client_t *receiver, boole success, cstring error)
-{
-    cJSON *root = NULL_POINTER;
-    cJSON *message = NULL_POINTER;
-
-    // build banner result message
-    root = server_msg__delivery__new_message("server_banner_result", &message);
-    cJSON_AddBoolToObject(message, "success", success);
-    cJSON_AddStringToObject(message, "error", error);
-
-    // send to the receiver
-    server_msg__delivery__send_json_to_client(receiver, root);
-    cJSON_Delete(root);
-}
-
-/**
- * @brief broadcasts the client-relevant policy values (file/picture limits, avatars, typing, saved
- *        users) to every connected client, so a settings change applies without a reconnect
- *
- * @note the caller must hold the clients read lock
- *
- * @return void
- */
-void server_msg__server_settings__send_policy_update_to_all_clients(void)
-{
-    cJSON *root = NULL_POINTER;
-    cJSON *message = NULL_POINTER;
-
-    // create server policy message
-    root = server_msg__delivery__new_message("server_policy", &message);
-    server_msg__server_settings__add_attachment_receive_policy(message);
-
-    // add the upload rules
-    cJSON_AddBoolToObject(message, "is_file_upload_allowed", g_server_settings.is_file_upload_allowed);
-    cJSON_AddNumberToObject(message, "file_upload_max_size", (double)g_server_settings.file_upload_max_size_bytes);
-    cJSON_AddNumberToObject(message, "chat_picture_max_size", (double)g_server_settings.chat_picture_max_size_bytes);
-    cJSON_AddBoolToObject(message, "is_chat_picture_allowed", g_server_settings.is_chat_picture_allowed);
-
-    // add the feature switches
-    cJSON_AddBoolToObject(message, "is_typing_indicator_allowed", g_server_settings.is_typing_indicator_allowed);
-    cJSON_AddBoolToObject(message, "is_client_rename_allowed", g_server_settings.is_client_rename_allowed);
-    cJSON_AddBoolToObject(message, "is_link_preview_allowed", g_server_settings.is_link_preview_allowed);
-    cJSON_AddBoolToObject(message, "is_avatar_upload_allowed", g_server_settings.is_avatar_upload_allowed);
-    cJSON_AddNumberToObject(message, "avatar_max_size", (double)g_server_settings.avatar_max_size_bytes);
-    cJSON_AddNumberToObject(message, "icon_max_size", (double)g_server_settings.icon_max_size_bytes);
-    cJSON_AddBoolToObject(message, "is_fast_reconnect_allowed", g_server_settings.is_fast_reconnect_allowed);
-    cJSON_AddBoolToObject(message, "is_permission_system_enabled", g_server_settings.is_permission_system_enabled);
-    cJSON_AddBoolToObject(message, "is_stored_client_list_allowed", g_server_settings.is_identity_storage_enabled && g_server_settings.is_stored_client_list_allowed);
-    cJSON_AddBoolToObject(message, "is_connection_check_enforced", g_server_settings.is_connection_check_enforced);
-
-    // add channel key reuse
-    cJSON_AddBoolToObject(message, "is_channel_key_reuse_enabled", g_server_settings.is_channel_key_reuse_enabled);
-    cJSON_AddBoolToObject(message, "is_channel_key_reuse_on_join_allowed", g_server_settings.is_channel_key_reuse_on_join_allowed);
-    cJSON_AddBoolToObject(message, "is_channel_key_reuse_on_leave_allowed", g_server_settings.is_channel_key_reuse_on_leave_allowed);
-    cJSON_AddNumberToObject(message, "channel_key_reuse_join_min_clients", (double)g_server_settings.channel_key_reuse_join_min_clients);
-    cJSON_AddNumberToObject(message, "channel_key_reuse_leave_min_clients", (double)g_server_settings.channel_key_reuse_leave_min_clients);
-
-    // add the media switches
-    cJSON_AddBoolToObject(message, "is_music_bot_marquee_visible_to_everyone", g_server_settings.is_music_bot_marquee_visible_to_everyone);
-    cJSON_AddBoolToObject(message, "is_video_streaming_allowed", g_server_settings.is_video_streaming_active);
-    cJSON_AddBoolToObject(message, "is_audio_over_websocket_allowed", g_server_settings.is_audio_over_websocket_allowed);
-    cJSON_AddBoolToObject(message, "is_audio_over_webrtc_allowed", g_server_settings.is_audio_over_webrtc_allowed);
-
-    // the audio switches too: a client whose audio was switched off stops asking for connections
-    cJSON_AddBoolToObject(message, "is_voice_chat_active", g_server_settings.is_voice_chat_active);
-    cJSON_AddBoolToObject(message, "is_music_bot_audio_active", g_server_settings.is_music_bot_audio_active);
-
-    // send to all clients
-    server_msg__delivery__send_json_to_all_clients(root, NULL_POINTER);
-    cJSON_Delete(root);
-}
-
-/**
- * @brief confirms whether the server settings were written to disk
- *
- * @param receiver Administrator who requested the save
- * @param success TRUE when the settings file was saved
- */
-void server_msg__server_settings__send_saved(client_t *receiver, boole success)
-{
-    cJSON *message = NULL_POINTER;
-    cJSON *root = server_msg__delivery__new_message("server_settings_saved", &message);
-
-    // add the snapshot status
-    musicbot_store__write_status(message);
-
-    // add the success flag
-    cJSON_AddBoolToObject(message, "success", success);
-
-    // send to the receiver
-    server_msg__delivery__send_json_to_client(receiver, root);
-    cJSON_Delete(root);
 }

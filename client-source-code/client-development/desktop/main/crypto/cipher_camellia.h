@@ -1,3 +1,5 @@
+// this file encrypts and decrypts buffers with Camellia
+
 #ifndef LEMON_CIPHER_CAMELLIA_H
 #define LEMON_CIPHER_CAMELLIA_H
 

@@ -8,7 +8,7 @@ Source workspace for the chat client. The shipped client is a single
 
 ```text
 client-development/browser/
-    build.cjs                  # compiles/tests wasm, then assembles ../../client.html
+    build.cjs                  # assembles buildresult/browser/client.html
     build-windows.bat / build-linux.sh / build-mac.sh   # build launchers
     client-webassemblies/      # independent WebAssembly source projects
         connection-crypto/     # symmetric ciphers and session key derivation
@@ -18,7 +18,7 @@ client-development/browser/
     main/
         template.html          # ordered source includes
         styles/                # CSS themes and layout
-        wasm/                  # compiled modules embedded during page assembly
+        wasm/                  # prebuilt modules for checks without a compiler
         scripts/
             vendor/            # third-party JavaScript
             app/
@@ -184,17 +184,17 @@ For example, run `build-windows.bat --unminified` after editing the chat label:
 
 1. Locate the required tools, offering downloads when running interactively.
 2. Compile Opus/Speex, minimp3, RSA and connection crypto into a temporary
-   directory below `client-webassemblies/build`. Each project uses only its own
+   directory below `buildresult/intermediate/browser`. Each project uses only its own
    sources and third-party libraries. Every module must have zero host imports.
-3. Run the codec, cipher and RSA tests. Opus encodes a tone and decodes its own
+3. With `--wasm-tests`, run the codec, cipher and RSA tests. Opus encodes a tone and decodes its own
    packets, including packet-loss recovery and resampling. MP3 decoding must give
    audible output and the same samples when a file is decoded again. RSA must
    reproduce every recorded identity vector exactly, and cipher outputs must match
    their reference vectors and OpenSSL counterparts.
-4. Only after every test passes, publish the complete set into `main/wasm`.
+4. Publish the complete set into `buildresult/intermediate/browser/wasm`.
    Compiler or test failure keeps the previous set. Builds use a lock so two
    processes cannot publish competing sets. After an interrupted build, remove
-   `client-webassemblies/build/build.lock` only after confirming its builder has
+   `buildresult/intermediate/browser/build.lock` only after confirming its builder has
    stopped, then rebuild.
 5. Read `main/template.html`, insert its ordered source includes, and replace each
    WebAssembly marker with Base64 from the newly compiled modules. Check script
@@ -202,9 +202,9 @@ For example, run `build-windows.bat --unminified` after editing the chat label:
 6. For minified output, optimize CSS/assets and run Terser on inline JavaScript.
    Names, license notices, the worker patch target and headless export seam stay
    intact; code compression and dead-code removal stay disabled.
-7. Replace `../../client.html` and, when present, the project-root
-   `buildresult/client.html`. HTML replacement is atomic per output file. A
-   compile, test, syntax or minifier failure leaves the previous HTML intact.
+7. Write `buildresult/browser/client.html` and refresh the browser page in each
+   existing server package. Each replacement is atomic. A failed compilation,
+   test, syntax check or minification leaves the previous HTML intact.
 
 Reload the served page to see the changed label. Editing sources without
 rebuilding leaves the existing HTML unchanged. The completion output reports
@@ -232,11 +232,10 @@ node build.cjs --check-minifier
 
 Without `--download-tools`, an unattended build never downloads anything. Missing
 required tools cause a clear failure. `--no-download-tools` also disables prompts
-in an interactive terminal. `--output` writes a separate HTML file without
-updating either default HTML destination; a normal build still compiles and
-publishes tested modules into `main/wasm`. `--no-server-copy` suppresses the
-`buildresult` copy. `LEMON_CLIENT_BUILD_MODE=minified` or `unminified` chooses a
-mode without prompting; command-line mode takes precedence.
+in an interactive terminal. `--output` writes only to the requested HTML path.
+Use `--no-server-copy` to skip refreshing existing server packages.
+`LEMON_CLIENT_BUILD_MODE=minified` or `unminified` chooses a mode without
+prompting. The command line takes precedence.
 
 `--no-minify-js` optimizes CSS/assets while leaving JavaScript readable.
 `--minify-js` and `--no-optimize` remain aliases for `--minified` and
@@ -245,11 +244,10 @@ mode environment variable, and preserves the build's exit code.
 
 ### Server and Android builds
 
-The server scripts call this same builder with downloads disabled. A missing
-Node.js, missing Zig, failed module test or any other client build failure is a
-warning: **the server still builds**. Its package uses the existing `client.html`
-when available and warns if that page is missing or may be outdated. Neither
-Node.js, Zig nor a successful browser build is a server requirement.
+The server scripts disable tool downloads. If the browser build fails,
+Windows requires prior approval to use an existing page. Linux and macOS
+warn before using the latest available page. All three look in
+`buildresult/browser` first and then in `client-source-code`.
 
 Both Android Gradle projects also invoke the browser builder and therefore need
 its tools when rebuilding this page; their native and headless build tools keep
@@ -303,7 +301,7 @@ mid-string-literal, because that is where the base64 sits in the library code:
   devtools says `undefined` for everything, which is normal, not breakage. Also
   never brace-balance-check one file alone; only the whole assembled script
   element parses.
-- To replace a wasm binary: drop the new `.wasm` into `main/wasm/` and rebuild.
+- To change a WebAssembly module, edit its sources and rebuild the browser client.
 
 ## Key configuration & state (`scripts/app/globals.js`)
 
@@ -342,7 +340,7 @@ keys or as locals elsewhere (`local_username`, `current_channel_id`, `host`,
 
 - Libraries split across source files are concatenated in template order.
 - `client-webassemblies/` holds WebAssembly sources and rebuild instructions.
-  The browser build embeds binaries from `main/wasm/` automatically; no separate
+  The browser build embeds the compiled modules automatically. No separate
   base64 conversion script is needed.
 
 ## Shared conversation-list features

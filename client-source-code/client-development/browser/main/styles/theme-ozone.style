@@ -8,8 +8,7 @@
     --chat-tab-close-radius: 5px;
 }
 
-/* Ozone gives Lemon Chat dark glass panels, warm light and moving reflections.
-   The shared theme helper supplies the mouse position; the lighting is drawn here. */
+/* Ozone uses translucent panels with light along the edge nearest the pointer. */
 
 :root
 {
@@ -17,7 +16,7 @@
     --theme-pointer-light: 1;
     --theme-pointer-surfaces: #space-devider1, #space-devider2, #space-devider-42, #space-devider4,
         #choose-theme-button-list, .channel-list-context-menu, .add-group-context-menu,
-        .chat-message-context-menu, .chat-input-container-context-menu, .chat-context-selector,
+        .chat-message-context-menu, .chat-input-container-context-menu,
         #local-settings-container, #server-settings-tab, #server-info-dialog, #container-2,
         #channel-properties-edit, #channel-password-enter, #musicbot-management-dialog, #admin-password-enter,
         #poke-client-enter, #adjust-volume-card, #set-new-username-enter,
@@ -26,11 +25,23 @@
         #communication-system-head-menu > input[type="button"], #head-menu-left-group .head-menu-dropdown-button;
     --context-menu-icon-display: none;
     --context-menu-text-padding: 12px;
-    --ozone-ink: #080f16;
-    --ozone-glass: rgb(13 24 32 / 66%);
-    --ozone-mint: #a2f8d7;
-    --ozone-gold: #f4c895;
-    --ozone-line: rgb(191 228 224 / 14%);
+    --ozone-ink: #081316;
+    --window-surface: linear-gradient(150deg, #193635, #0d2127 70%);
+    --window-trim: var(--ozone-facet);
+    --window-header:
+        var(--ozone-sweep) center bottom -2px / 100% 14px no-repeat,
+        linear-gradient(125deg, #4c746654, transparent 80%);
+    --window-radius: 18px 10px;
+    --tab-surface: linear-gradient(160deg, #375950, #1d3938);
+    --tab-radius: 12px 4px;
+    --ozone-facet: linear-gradient(130deg, #f8deb4 0%, #947961 5%, #4b736e 16%, #1c393d 26%, #355c5b 41%, #a6e7d4 54%, #385e60 61%, #223d40 74%, #b29670 91%, #ffe5b6);
+    --ozone-edge: linear-gradient(104deg, #a68a62, #ffebc5 14%, #a58666 30%, #375f59 65%, #73c9af);
+    --ozone-inset: inset 0 0 0 2px #091a1d, inset 0 0 0 3px #a0e3c326, inset 0 9px 16px -12px #020708, 0 2px 6px #0007;
+    --ozone-arch: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 24' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='g'%3E%3Cstop stop-color='%23936b45'/%3E%3Cstop offset='.12' stop-color='%23fce4b5'/%3E%3Cstop offset='.27' stop-color='%23b39c74'/%3E%3Cstop offset='.55' stop-color='%236b9084'/%3E%3Cstop offset='.79' stop-color='%238dd4c1'/%3E%3Cstop offset='1' stop-color='%23486863'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 13C86 13 103 20 154 12S207 2 240 2V4C209 4 187 10 154 15S83 15 0 15Z' fill='url(%23g)'/%3E%3Cpath d='M0 9C83 9 104 17 154 9S207 1 240 1C207 2 192 6 154 10S86 11 0 9Z' fill='%23d7fff1' opacity='.45'/%3E%3Cpath d='M0 16C87 16 103 23 154 15S207 5 240 5V6C209 6 187 15 154 18S83 17 0 17Z' fill='%23020d15' opacity='.8'/%3E%3C/svg%3E");
+    --ozone-sweep: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 960 24' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='g'%3E%3Cstop stop-color='%23936b45'/%3E%3Cstop offset='.12' stop-color='%23fce4b5'/%3E%3Cstop offset='.27' stop-color='%23b39c74'/%3E%3Cstop offset='.55' stop-color='%236b9084'/%3E%3Cstop offset='.79' stop-color='%238dd4c1'/%3E%3Cstop offset='1' stop-color='%23486863'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 10C201 10 304 19 478 12S742 3 960 3C715 4 640 9 478 14S200 13 0 13Z' fill='url(%23g)'/%3E%3Cpath d='M0 14C201 14 304 21 478 15S742 4 960 4C715 6 640 12 478 17S200 17 0 17Z' fill='%23020d15' opacity='.72'/%3E%3Cpath d='M0 4C179 5 293 18 452 10C293 18 162 9 0 6Z' fill='%23e8f7df' opacity='.33'/%3E%3C/svg%3E");
+    --ozone-mint: #8de5cb;
+    --ozone-gold: #f0cca1;
+    --ozone-line: rgb(167 212 205 / 16%);
     --row-rightclick-selection: #28443f;
     --client-self-color: #9cf4cf;
     --client-unread-bg: #214f45;
@@ -38,13 +49,13 @@
     --client-unread-border: #4a9b82;
     --client-unread-radius: 6px;
     --set-font: "Inter", "Segoe UI", sans-serif;
-    --set-panel: #111e27;
-    --set-panel-2: #152631;
+    --set-panel: #112428;
+    --set-panel-2: #172e32;
     --set-text: #e5f0ee;
     --set-muted: #91aaa9;
     --set-line: rgb(172 218 211 / 18%);
     --set-line-soft: rgb(172 218 211 / 8%);
-    --set-accent: #a2f8d7;
+    --set-accent: var(--ozone-mint);
     --set-accent-soft: rgb(162 248 215 / 12%);
     --set-accent-text: #102b25;
     --set-field: rgb(2 10 17 / 45%);
@@ -54,11 +65,11 @@
     --set-selected: rgb(162 248 215 / 12%);
     --set-selected-text: #c4ffe7;
     --set-chip: rgb(164 203 225 / 12%);
-    --set-radius: 10px;
+    --set-radius: 8px;
     --set-danger: #f197a4;
     --set-danger-soft: rgb(241 151 164 / 12%);
     --set-danger-strong: #ffb7c1;
-    --set-button-bg: linear-gradient(120deg, #b2f9dd, #a4d8d9);
+    --set-button-bg: var(--ozone-mint);
     --set-button-text: #12362c;
     --set-button-border: 1px solid rgb(216 255 240 / 40%);
     --set-button-border-active: 1px solid #d4ffed;
@@ -66,7 +77,7 @@
 
 html
 {
-    background: #080f16;
+    background: var(--ozone-ink);
 }
 
 body
@@ -77,44 +88,60 @@ body
     isolation: isolate;
 }
 
-body::before,
-body::after
+body::before
 {
     content: "";
     position: fixed;
+    inset: 0;
     pointer-events: none;
     z-index: -1;
-}
-
-body::before
-{
-    inset: 0;
     background:
-        radial-gradient(ellipse at var(--theme-pointer-x, 50%) var(--theme-pointer-y, 50%), rgb(100 232 186 / 26%), transparent 55%),
-        radial-gradient(ellipse at 93% 0%, rgb(231 169 112 / 23%), transparent 48%),
-        radial-gradient(ellipse at 3% 100%, rgb(68 126 177 / 27%), transparent 55%),
-        repeating-linear-gradient(120deg, transparent 0 119px, rgb(204 255 235 / 2%) 120px, transparent 121px);
+        radial-gradient(ellipse at 87% -12%, #87644385, transparent 47%),
+        radial-gradient(ellipse at 10% 110%, #1f8d7e9c, transparent 55%),
+        radial-gradient(ellipse at 105% 91%, #37596f91, transparent 50%),
+        linear-gradient(135deg, #132f30, #071014);
 }
 
-body::after
+/* Move only the light behind the glass. */
+@media (prefers-reduced-motion: no-preference)
 {
-    inset: -35%;
-    opacity: 0.65;
-    background:
-        conic-gradient(from 35deg at 50% 50%, transparent 0deg 72deg, rgb(99 221 189 / 14%) 90deg, transparent 112deg 240deg, rgb(238 180 122 / 13%) 265deg, transparent 290deg);
-    filter: blur(60px);
-    animation: ozone-drift 32s ease-in-out infinite alternate;
+    body::before
+    {
+        inset: -8%;
+        animation: ozone-light-drift calc(64s / 3) ease-in-out infinite alternate;
+    }
+
+    :is(#space-devider1, #space-devider2, #space-devider-42, #space-devider4)::after
+    {
+        animation: ozone-edge-tint 40s ease-in-out infinite alternate;
+    }
 }
 
-@keyframes ozone-drift
+@keyframes ozone-light-drift
 {
     from
     {
-        transform: translate3d(-3%, -2%, 0) rotate(-8deg);
+        transform: translate(-5%, -3%);
+    }
+    50%
+    {
+        transform: translate(0, 5%);
     }
     to
     {
-        transform: translate3d(3%, 2%, 0) rotate(14deg);
+        transform: translate(5%, -4%);
+    }
+}
+
+@keyframes ozone-edge-tint
+{
+    from
+    {
+        filter: hue-rotate(-12deg);
+    }
+    to
+    {
+        filter: hue-rotate(20deg);
     }
 }
 
@@ -135,38 +162,14 @@ html::after
     position: fixed;
     left: 0;
     top: 0;
-    width: 160px;
-    height: 160px;
+    width: 96px;
+    height: 96px;
     pointer-events: none;
     z-index: 2147483000;
-    transform: translate3d(calc(var(--theme-pointer-raw-x, -1000px) - 80px), calc(var(--theme-pointer-raw-y, -1000px) - 80px), 0);
-    background:
-        radial-gradient(circle at 50% 50%, rgb(236 255 246 / 95%) 0, rgb(205 255 232 / 70%) 3px, rgb(162 248 215 / 36%) 9px,
-            rgb(162 248 215 / 14%) 26px, rgb(162 248 215 / 5%) 50px, transparent 80px);
-    mix-blend-mode: screen;
+    transform: translate3d(calc(var(--theme-pointer-raw-x, -1000px) - 48px), calc(var(--theme-pointer-raw-y, -1000px) - 48px), 0);
+    background: radial-gradient(circle, rgb(163 247 219 / 12%), transparent 70%);
     opacity: var(--theme-pointer-active, 0);
-    transition: opacity 180ms ease;
-    animation: ozone-cursor-pulse 2.2s ease-in-out infinite;
-}
-
-@keyframes ozone-cursor-pulse
-{
-    from, to
-    {
-        filter: brightness(1);
-    }
-    50%
-    {
-        filter: brightness(1.35);
-    }
-}
-
-@media (prefers-reduced-motion: reduce)
-{
-    html::after
-    {
-        animation: none;
-    }
+    transition: opacity 140ms ease;
 }
 
 /* The local setting "theme cursor" switched off: main.js puts the class custom-cursor-off on the root
@@ -195,11 +198,33 @@ html.custom-cursor-off::after
     justify-content: flex-end;
     gap: 5px;
     box-sizing: border-box;
-    height: 68px;
-    padding: 0 24px;
+    height: 50px;
+    padding: 0 16px;
     background: transparent;
     border: 0;
     z-index: 1;
+}
+
+#communication-system-container > #communication-system-head-menu
+{
+    margin-block: 6px 1px;
+    min-height: 38px;
+    border-radius: 22px 10px 22px 10px;
+    background:
+        radial-gradient(ellipse 32% 170% at 91% -90%, #d2ae7b88, transparent),
+        linear-gradient(178deg, #1a3538e6 10%, #0b1c22ed 72%);
+    box-shadow: inset 0 1px #eadebc66, inset 0 -1px #78d6c754, 0 2px 6px #020c11a3;
+}
+
+#communication-system-container > #communication-system-head-menu[data-layout-toolbar="bottom"]
+{
+    margin-block: 0;
+}
+
+#communication-system-head-menu #head-menu-left-group
+{
+    top: 50%;
+    transform: translateY(-50%);
 }
 
 #communication-system-head-menu > input[type="button"]
@@ -214,36 +239,32 @@ html.custom-cursor-off::after
     margin: 0;
     padding: 0;
     float: none;
-    border: 1px solid transparent;
-    border-radius: 11px;
-    background-color: rgb(178 225 211 / 4%) !important;
+    border: 0;
+    border-radius: 6px;
+    background-color: transparent !important;
     background-position: center;
     background-size: 19px 19px;
     background-repeat: no-repeat;
     color: #d6ece5;
-    box-shadow: inset 0 1px rgb(240 255 250 / 4%);
-    transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+    transition: background-color 140ms ease;
 }
 
 #communication-system-head-menu > input[type="button"]:hover
 {
-    transform: translateY(-2px);
-    background-color: rgb(162 248 215 / 12%) !important;
-    border-color: rgb(162 248 215 / 32%);
-    box-shadow: 0 6px 20px rgb(0 0 0 / 20%), 0 0 18px rgb(162 248 215 / 9%);
+    background-color: rgb(155 231 211 / 10%) !important;
 }
 
 #communication-system-container
 {
     box-sizing: border-box;
     width: 100%;
-    height: calc(calc(100vh / var(--ui-display-scale, 1)) - 68px);
-    gap: 14px;
-    padding: 0 18px 10px;
+    height: calc(calc(100vh / var(--ui-display-scale, 1)) - 50px);
+    gap: 10px;
+    padding: 0 12px 12px;
     background: transparent;
 }
 
-/* There are four glass surfaces, rather than a blur on every message or user. */
+/* Polished edges around the four panes */
 #space-devider1,
 #space-devider2,
 #space-devider-42,
@@ -251,15 +272,16 @@ html.custom-cursor-off::after
 {
     box-sizing: border-box;
     min-height: 0;
-    border: 1px solid var(--ozone-line);
-    border-radius: 22px;
-    background: linear-gradient(140deg, rgb(195 232 220 / 4%), transparent 55%), var(--ozone-glass);
-    box-shadow: inset 0 1px rgb(227 255 240 / 5%), 0 14px 45px rgb(0 0 0 / 20%);
-    backdrop-filter: blur(24px) saturate(145%);
-    -webkit-backdrop-filter: blur(24px) saturate(145%);
-    transition: box-shadow 400ms ease;
+    background:
+        radial-gradient(ellipse 90% 130px at 5% -12px, #4a817954, transparent),
+        linear-gradient(137deg, #1c3435d9, #0d2125ed 48%, #0b1b20dd);
+    border: 1px solid transparent;
+    box-shadow: var(--ozone-inset);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
 }
-/* Only the part of an edge near the mouse lights up, even from outside the panel. */
+
+/* Follow the pointer along the edge. */
 :is(#space-devider1,
 #space-devider2,
 #space-devider-42,
@@ -269,7 +291,6 @@ html.custom-cursor-off::after
 .add-group-context-menu,
 .chat-message-context-menu,
 .chat-input-container-context-menu,
-.chat-context-selector,
 #local-settings-container,
 #server-settings-tab,
 #server-info-dialog,
@@ -297,9 +318,7 @@ html.custom-cursor-off::after
     border-radius: inherit;
     pointer-events: none;
     z-index: 3;
-    background:
-        radial-gradient(85px circle at var(--theme-pointer-local-x, -1000px) var(--theme-pointer-local-y, -1000px), #e4fff2, rgb(183 255 223 / 82%) 24%, transparent 100%),
-        radial-gradient(210px circle at var(--theme-pointer-local-x, -1000px) var(--theme-pointer-local-y, -1000px), rgb(243 205 157 / 65%), rgb(133 241 210 / 30%) 45%, transparent 100%);
+    background: radial-gradient(165px circle at var(--theme-pointer-local-x, -1000px) var(--theme-pointer-local-y, -1000px), rgb(171 243 222 / 51%), transparent);
     -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
     -webkit-mask-composite: xor;
     mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
@@ -318,26 +337,58 @@ html.custom-cursor-off::after
     border: 0;
 }
 
+:is(#space-devider1, #space-devider2, #space-devider-42, #space-devider4)::after
+{
+    inset: 0;
+    padding: 2px;
+    background:
+        radial-gradient(145px circle at var(--theme-pointer-local-x, -1000px) var(--theme-pointer-local-y, -1000px), rgb(207 255 234 / var(--theme-pointer-active, 0)), transparent),
+        var(--ozone-facet);
+    opacity: 1;
+}
+
+#space-devider2
+{
+    border-radius: 16px 27px 16px 30px;
+}
+
 #space-devider1,
 #space-devider-42
 {
-    padding: 48px 12px 18px;
+    padding: 49px 7px 12px;
 }
 
 #space-devider1
 {
     overflow: hidden;
+    border-radius: 30px 11px 26px 13px;
+}
+
+#space-devider-42
+{
+    border-radius: 11px 30px 13px 26px;
 }
 
 #space-devider1::before,
 #space-devider-42::before
 {
     position: absolute;
-    left: 22px;
-    top: 20px;
-    color: #8da9a8;
-    font: 600 9px/12px var(--set-font);
-    letter-spacing: 2px;
+    box-sizing: border-box;
+    top: 1px;
+    left: 1px;
+    right: 1px;
+    height: 51px;
+    padding: 16px 18px 0;
+    border-radius: inherit;
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+    background:
+        var(--ozone-arch) center bottom / 100% 20px no-repeat,
+        linear-gradient(155deg, #cee7d01a, transparent 65%);
+    color: #e2d4b8;
+    letter-spacing: 0.14em;
+    text-shadow: 0 1px #001318;
+    font: 600 11px/14px var(--set-font);
     pointer-events: none;
 }
 
@@ -348,7 +399,7 @@ html.custom-cursor-off::after
 
 #space-devider-42::before
 {
-    content: "IN THIS SPACE";
+    content: "DETAILS";
 }
 
 #channel-list-container
@@ -371,11 +422,21 @@ html.custom-cursor-off::after
 {
     box-sizing: border-box;
     min-height: 30px;
-    padding-top: 4px;
-    padding-bottom: 4px;
+    padding: 4px 0 4px 6px;
     margin-top: 4px;
-    border-radius: 9px;
+    border-radius: 6px;
     transition: background-color 180ms ease;
+}
+
+#channel-list-container .single-channel > :is(.single-channel-collapse-button, .single-channel-expand-button)
+{
+    width: 18px;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a1c9bd' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") center / 17px no-repeat;
+}
+
+#channel-list-container .single-channel > .single-channel-expand-button
+{
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a1c9bd' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 6l6 6-6 6'/%3E%3C/svg%3E") !important;
 }
 
 .single-channel:hover
@@ -391,7 +452,7 @@ html.custom-cursor-off::after
 
 .single-channel:has(.single-channel-name-p[data-channel-name-id="0"])
 {
-    margin-bottom: 10px;
+    margin-bottom: 4px;
 }
 
 .single-channel:has(.single-channel-name-p[data-channel-name-id="0"]) .single-channel-name-p
@@ -406,33 +467,30 @@ html.custom-cursor-off::after
     box-sizing: border-box;
     min-width: 0;
     min-height: 32px;
-    padding-top: 5px;
-    padding-bottom: 5px;
-    padding-right: 8px;
-    border-radius: 9px;
-    transition: background-color 180ms ease, box-shadow 180ms ease;
+    padding: 5px 4px;
+    border-radius: 6px;
+    transition: background-color 140ms ease;
 }
 
-/* The icons of a channel row and of a client row end 8px before the right edge of the row; layout.style reads the value. */
+/* Align the channel and client icons. */
 #channel-list-container,
 #idle-clients-container
 {
-    --tree-row-inset: 8px;
+    --tree-row-inset: 5px;
 }
 
 .connected-client:hover,
 .connected-local-client:hover
 {
-    background: rgb(162 248 215 / 8%);
-    box-shadow: inset 2px 0 rgb(162 248 215 / 55%);
+    background: rgb(162 248 215 / 7%);
 }
 
 .connected-client-p,
 #idle-clients-container .connected-client-p,
 #connected-local-client-input
 {
-    color: #aebfbe;
-    font: 12px/22px var(--set-font);
+    color: #c6d6d3;
+    font: 450 13px/22px var(--set-font);
 }
 
 #connected-local-client-input
@@ -549,11 +607,15 @@ html.custom-cursor-off::after
 {
     display: flex;
     flex: 0 0 auto;
-    gap: 7px;
-    min-height: 38px;
-    padding: 18px 20px 14px;
-    border-bottom: 1px solid rgb(183 225 212 / 8%);
-    background: transparent;
+    gap: 6px;
+    min-height: 55px;
+    align-items: flex-start;
+    padding: 7px 14px 0;
+    border: 0;
+    border-radius: 16px 27px 0 0;
+    background:
+        var(--ozone-sweep) center bottom / 100% 18px no-repeat,
+        linear-gradient(172deg, #77cab81c, transparent 68%);
     overflow-x: auto;
 }
 
@@ -561,37 +623,53 @@ html.custom-cursor-off::after
 {
     display: inline-flex;
     align-items: center;
-    gap: 12px;
+    gap: 2px;
     flex: 0 0 auto;
     box-sizing: border-box;
-    height: 34px;
-    padding: 0 15px;
     margin: 0;
-    border: 1px solid transparent;
-    border-radius: 11px;
-    background: rgb(193 224 215 / 4%) !important;
-    transition: border-color 180ms ease, background-color 180ms ease;
+    border: 0;
+    height: 33px;
+    padding: 0 14px;
+    border-radius: 18px 6px;
+    background: transparent !important;
+    color: var(--set-muted);
+    transition: color 140ms ease;
 }
 
 #chat-context-selectors-container .chat-context-selector:hover
 {
-    border-color: rgb(162 248 215 / 20%);
-    background: rgb(193 224 215 / 9%) !important;
+    color: var(--set-text);
 }
 
 #chat-context-selectors-container .chat-context-selector[style*="background-color: rgb(54, 57, 63)"],
 #chat-context-selectors-container .chat-context-selector[style*="background-color: #36393f"]
 {
-    border-color: rgb(162 248 215 / 25%);
-    background: linear-gradient(130deg, rgb(162 248 215 / 17%), rgb(162 248 215 / 5%)) !important;
-    box-shadow: inset 0 1px rgb(214 255 236 / 7%), 0 3px 18px rgb(0 0 0 / 10%);
+    border: 1px solid transparent;
+    background:
+        linear-gradient(165deg, #36564f, #122e2f 68%) padding-box,
+        var(--ozone-edge) border-box !important;
+    color: #d6ffed;
+    box-shadow: inset 0 1px #ffffff18, 0 2px 5px #051417ad;
 }
 
-.chat-context-selector .p-container
+#chat-context-selectors-container .chat-context-selector .p-container,
+#chat-context-selectors-container .chat-context-selector .p-container p
 {
-    color: #c5eddf;
-    font: 600 12px/20px var(--set-font);
+    color: inherit;
+    font: 600 14px/20px var(--set-font);
 }
+
+#chat-context-selectors-container .remove-chat-context-selector
+{
+    visibility: visible;
+}
+
+#chat-context-selectors-container [data-chat-context-selector-type="user"] .p-container p::before
+{
+    content: "@ ";
+    font-weight: 400;
+}
+
 
 #chat-context-container
 {
@@ -599,7 +677,7 @@ html.custom-cursor-off::after
     box-sizing: border-box;
     min-height: 0;
     height: auto;
-    padding: 10px 0 12px;
+    padding: 6px 0 12px;
     background: transparent;
     overflow: auto;
 }
@@ -611,24 +689,35 @@ html.custom-cursor-off::after
 
 :root .single-server-message
 {
-    margin: 0 20px 12px;
-    padding: 0 15px;
-    color: #8da9a8;
-    font: 11px/20px var(--set-font);
+    margin: 4px 10px;
+    padding: 4px 12px;
+    color: #a3bbb9;
+    font: 12px/20px var(--set-font);
     font-style: normal;
 }
 
 .single-chat-message
 {
     box-sizing: border-box;
-    margin: 0 20px 6px;
-    padding: 6px 16px;
-    border: 1px solid rgb(185 222 210 / 7%);
-    border-radius: 15px;
-    background: linear-gradient(110deg, rgb(184 228 215 / 5%), rgb(184 228 215 / 1%));
-    box-shadow: 0 2px 10px rgb(0 0 0 / 5%);
-    transition: background-color 220ms ease, border-color 220ms ease, box-shadow 220ms ease;
+    margin: 2px 10px;
+    padding: 7px 12px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
 }
+
+:root .single-chat-message .chat-message-avatar-placeholder
+{
+    background: #224b47;
+    color: #b7ebdb;
+}
+
+:root .single-chat-message .single-chat-message-sender-local-username-container .chat-message-avatar-placeholder
+{
+    background: #493c31;
+    color: #ffdab1;
+}
+
 
 .single-chat-message > .single-message-content
 {
@@ -638,15 +727,7 @@ html.custom-cursor-off::after
 
 .single-chat-message:hover
 {
-    border-color: rgb(162 248 215 / 24%);
-    background-color: rgb(162 248 215 / 3%);
-    box-shadow: inset 3px 0 rgb(162 248 215 / 60%), 0 4px 18px rgb(0 0 0 / 10%);
-}
-
-.single-chat-message:has(.single-chat-message-sender-local-username-container)
-{
-    background: linear-gradient(115deg, rgb(244 200 149 / 7%), rgb(244 200 149 / 1%));
-    border-color: rgb(244 200 149 / 12%);
+    background-color: rgb(162 248 215 / 4%);
 }
 
 .single-chat-message-sender-username-container
@@ -678,8 +759,8 @@ html.custom-cursor-off::after
     max-width: none;
     left: auto;
     padding: 2px 0 0;
-    color: #dae7e4;
-    font: 14px/1.6 var(--set-font);
+    color: #e0ebe9;
+    font: 14px/1.55 var(--set-font);
     word-break: normal;
     overflow-wrap: anywhere;
 }
@@ -705,6 +786,11 @@ html.custom-cursor-off::after
 {
     padding: 14px 16px 62px;
     container-type: inline-size;
+    border-radius: 26px 13px 29px 16px;
+    background:
+        radial-gradient(ellipse 58% 100% at 115% 100%, #b9935f36, transparent),
+        radial-gradient(ellipse 73% 80% at 15% 101%, #26504c85, transparent),
+        linear-gradient(155deg, #071a1eeb, #162e2ee8);
 }
 
 #space-devider4 > div:first-child,
@@ -725,6 +811,18 @@ html.custom-cursor-off::after
     border-radius: 0;
     background: transparent;
     box-shadow: none;
+}
+
+#space-devider4 #chat-input-file-input-container::before
+{
+    position: absolute;
+    content: "";
+    inset: auto -10px -11px;
+    height: 18px;
+    background: var(--ozone-sweep) center / 100% 100% no-repeat;
+    transform: scaleX(-1);
+    pointer-events: none;
+    opacity: .7;
 }
 
 #space-devider4 #chat-input-container-text-input
@@ -748,10 +846,9 @@ html.custom-cursor-off::after
     color: #8daaa6;
 }
 
-#space-devider4:focus-within
+#space-devider4:focus-within::after
 {
-    background-color: rgb(15 35 38 / 82%);
-    box-shadow: 0 0 35px rgb(162 248 215 / 6%), 0 14px 45px rgb(0 0 0 / 20%);
+    background: linear-gradient(120deg, #d4ffde, #5cb4bc 36%, #a5eacf, #ffe2aa);
 }
 
 #space-devider4 .chat-controls-container
@@ -796,21 +893,19 @@ html.custom-cursor-off::after
     height: 34px;
     margin: 0;
     padding: 0;
-    border: 1px solid rgb(195 235 220 / 10%);
-    border-radius: 10px;
-    background-color: rgb(195 235 220 / 5%);
+    border: 0;
+    border-radius: 6px;
+    background-color: transparent;
     background-position: center;
     background-size: 18px 18px;
     background-repeat: no-repeat;
-    transition: border-color 180ms ease, background-color 180ms ease, transform 180ms ease;
+    transition: background-color 140ms ease;
 }
 
 #space-devider4 .custom-file-upload-button:hover,
 #space-devider4 #stop-song:hover
 {
-    background-color: rgb(162 248 215 / 12%);
-    border-color: rgb(162 248 215 / 40%);
-    transform: translateY(-2px);
+    background-color: rgb(162 248 215 / 10%);
 }
 
 #space-devider4 #custom-file-upload-button-image
@@ -837,22 +932,24 @@ html.custom-cursor-off::after
     height: 34px;
     margin: 0 0 0 4px;
     padding: 0 18px;
-    border: 1px solid rgb(222 255 239 / 55%);
-    border-radius: 10px;
-    background: linear-gradient(120deg, #b7ffda, #90ddcf, #f5d7a8);
-    background-size: 200% 100%;
-    color: #103b30;
-    font: 700 12px var(--set-font);
-    letter-spacing: 0.4px;
-    box-shadow: 0 3px 16px rgb(162 248 215 / 12%);
-    transition: background-position 450ms ease, box-shadow 300ms ease, transform 180ms ease;
+    font: 600 14px var(--set-font);
+    transition: background-color 140ms ease;
 }
 
-#space-devider4 #chat-input-container-send-chat-input:hover
+:root #space-devider4 #chat-input-container-send-chat-input,
+:root #container-2 #connect-button
 {
-    background-position: 100% 50%;
-    box-shadow: 0 3px 24px rgb(162 248 215 / 26%);
-    transform: translateY(-1px);
+    border: 1px solid #d5fced;
+    border-radius: 19px 7px;
+    color: #0c302c;
+    background: linear-gradient(157deg, #d2ffe3, #91dfc6 54%, #75c4b1);
+    box-shadow: inset 0 -2px #499f8d, 0 1px 3px 1px #061518;
+}
+
+:root #space-devider4 #chat-input-container-send-chat-input:hover,
+:root #container-2 #connect-button:hover
+{
+    background: linear-gradient(157deg, #f1ffe5, #9aecce);
 }
 
 #space-devider4 #color-picker-selector-div
@@ -885,7 +982,7 @@ html.custom-cursor-off::after
 {
     box-sizing: border-box;
     color: #afc6c0;
-    font: 12px/1.75 var(--set-font);
+    font: 13px/1.6 var(--set-font);
     font-style: normal;
     text-align: left;
     padding: 4px 8px 16px;
@@ -898,7 +995,7 @@ html.custom-cursor-off::after
 {
     margin-bottom: 14px;
     color: #e0f1e8;
-    font: 500 20px/1.3 "Raleway", var(--set-font);
+    font: 600 16px/1.4 var(--set-font);
 }
 
 .server-info-banner
@@ -923,14 +1020,10 @@ html.custom-cursor-off::after
 .chat-input-container-context-menu,
 #choose-theme-button-list
 {
-    background:
-        radial-gradient(ellipse at 0 0, rgb(131 236 197 / 13%), transparent 65%),
-        linear-gradient(135deg, rgb(24 43 48 / 94%), rgb(9 19 29 / 96%));
-    border: 1px solid rgb(188 243 215 / 20%);
-    border-radius: 15px;
-    box-shadow: 0 18px 50px rgb(0 0 0 / 48%), 0 4px 12px rgb(0 0 0 / 24%), inset 0 1px rgb(225 255 235 / 10%);
-    backdrop-filter: blur(28px) saturate(150%);
-    -webkit-backdrop-filter: blur(28px) saturate(150%);
+    background: rgb(16 34 39 / 98%);
+    border: 1px solid var(--ozone-line);
+    border-radius: 10px;
+    box-shadow: 0 10px 24px rgb(0 0 0 / 28%);
     overflow: hidden;
     transform-origin: top left;
     animation: ozone-menu-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -963,13 +1056,12 @@ html.custom-cursor-off::after
 .chat-input-container-context-menu-items label
 {
     box-sizing: border-box;
-    margin: 1px 0;
-    padding: 8px 12px;
-    border-radius: 8px;
+    margin: 0;
+    padding: 7px 12px;
+    border-radius: 6px;
     color: #d6ebe2;
-    font: 12px/18px var(--set-font);
-    border: 1px solid transparent;
-    transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+    font: 400 13px/18px var(--set-font);
+    border: 0;
 }
 
 .channel-list-context-menu-items .context-menu-item:not(.context-menu-item-disabled):hover,
@@ -979,10 +1071,8 @@ html.custom-cursor-off::after
 .chat-input-container-context-menu-items p:hover,
 .chat-input-container-context-menu-items label:hover
 {
-    background: linear-gradient(110deg, rgb(162 248 215 / 16%), rgb(162 248 215 / 4%)) !important;
-    border-color: rgb(188 255 223 / 13%);
+    background: rgb(162 248 215 / 11%) !important;
     color: #e5fff2;
-    box-shadow: inset 2px 0 #a2f8d7, 0 2px 8px rgb(0 0 0 / 12%);
 }
 
 .context-menu-item-disabled
@@ -1058,16 +1148,14 @@ html.custom-cursor-off::after
 a-toast)
 {
     border: 1px solid rgb(184 235 215 / 21%);
-    border-radius: 20px;
-    background:
-        radial-gradient(ellipse at 0 0, rgb(140 243 201 / 11%), transparent 65%),
-        linear-gradient(145deg, rgb(21 39 46 / 96%), rgb(10 20 30 / 97%));
+    border-radius: 14px;
+    background: linear-gradient(150deg, rgb(24 48 51 / 97%), rgb(12 27 33 / 98%));
     color: var(--set-text);
     font-family: var(--set-font);
-    box-shadow: 0 32px 100px rgb(0 0 0 / 58%), 0 8px 24px rgb(0 0 0 / 28%), inset 0 1px rgb(234 255 240 / 12%);
-    backdrop-filter: blur(30px) saturate(150%);
-    -webkit-backdrop-filter: blur(30px) saturate(150%);
-    animation: ozone-popup-in 280ms cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow: 0 18px 56px rgb(0 0 0 / 34%);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    animation: ozone-popup-in 180ms ease-out;
 }
 
 @keyframes ozone-popup-in
@@ -1123,7 +1211,7 @@ a-toast)
     height: auto;
     padding: 6px 18px;
     border-bottom: 1px solid rgb(183 234 211 / 13%);
-    border-radius: 19px 19px 0 0;
+    border-radius: 13px 13px 0 0;
     background: linear-gradient(115deg, rgb(181 255 222 / 7%), transparent 65%);
 }
 
@@ -1278,8 +1366,9 @@ a-toast)
 #show-hide-log-button
 {
     z-index: 1;
-    right: 28px;
-    bottom: 28px;
+    left: 80px;
+    right: auto;
+    bottom: 35px;
     padding: 5px 9px;
     border: 1px solid rgb(184 235 215 / 15%);
     border-radius: 8px;
@@ -1327,7 +1416,7 @@ a-toast)
 }
 
 /* Narrow windows keep the same controls with less space around them. */
-@media (max-width: 1000px)
+@media (max-width: 1100px)
 {
     #communication-system-head-menu
     {
@@ -1345,8 +1434,16 @@ a-toast)
     #space-devider1,
     #space-devider-42
     {
-        padding-left: 6px;
-        padding-right: 6px;
+        padding-inline: 4px;
+    }
+    #channel-list-container .single-channel
+    {
+        padding-left: 2px;
+    }
+    #channel-list-container .single-channel-name-p
+    {
+        font-size: 12px;
+        padding-left: 1px;
     }
     .single-chat-message,
     :root .single-server-message
@@ -1443,23 +1540,23 @@ a-toast)
     }
 }
 
-/* the connect window: the title bar sits on the top edge of the glass card; the "Lemon Chat" heading of the old page is gone */
-:root #container-2 {
+/* Connection title bar */
+:root #container-2
+{
     position: relative;
     padding-top: 48px;
 }
 
-:root #container-2::before {
+:root #container-2::before
+{
     display: none;
 }
 
-:root #container-2 > #menu-bar-container {
+:root #container-2 > #menu-bar-container
+{
     position: absolute;
-    left: 0;
-    right: 0;
-    top: 0;
+    inset: 0 0 auto;
     margin: 0;
-    border-radius: 19px 19px 0 0;
 }
 
 :root
@@ -1478,10 +1575,10 @@ a-toast)
     --chat-meta-font: "Inter", system-ui, sans-serif;
     --chat-meta-size: 11px;
     --chat-edited-color: #a9b6aa;
-    --chat-author-size: 13px;
-    --chat-author-color: #b0dcca;
-    --chat-local-author-color: #dfc5a7;
-    --chat-meta-color: #9aafad;
+    --chat-author-size: 14px;
+    --chat-author-color: var(--ozone-mint);
+    --chat-local-author-color: var(--ozone-gold);
+    --chat-meta-color: #9cb4b0;
 }
 
 :root :is(.chat-message-tools, .chat-message-menu, .chat-reaction-picker)

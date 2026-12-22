@@ -2,9 +2,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
-const file = process.argv[2] || path.join(__dirname, '../build/mp3_decoder.wasm');
+const file = process.argv[2] || require('../../compiler.cjs').moduleOutput('mp3_decoder.wasm');
 const wrapper = fs.readFileSync(path.join(__dirname, '../../../main/scripts/vendor/minimp3.js'), 'utf8');
-const Decoder = vm.runInNewContext(wrapper + '\nDecoder;', {Int16Array, Uint8Array});
+const Decoder = vm.runInNewContext(wrapper + '\nDecoder;', { Int16Array, Uint8Array });
 const mp3 = Buffer.from(fs.readFileSync(path.join(__dirname, 'tone.mp3.base64'), 'utf8'), 'base64');
 
 function decoder(fileName)
@@ -16,7 +16,7 @@ const current = decoder(file);
 // The first decoding is the reference: every later decoding of the same file must give the same samples.
 // The samples are copied, because the decoder may write the next result into the same memory.
 const first = current.decode(mp3);
-const expected = {numSamples: first.numSamples, pcm: first.pcm.slice()};
+const expected = { numSamples: first.numSamples, pcm: first.pcm.slice() };
 assert.ok(expected.pcm.some(sample => Math.abs(sample) > 0.01 * (expected.pcm instanceof Float32Array ? 1 : 32768)), 'Decoded audio must not be silent');
 for (let attempt = 0; attempt < 3; attempt++)
 {

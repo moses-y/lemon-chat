@@ -61,20 +61,21 @@ function video__send_buffer_limit()
 
 // private state. shared stream state is stored in g_video_stream
 
-var video_source_media_stream = null;      // the getDisplayMedia stream while sharing the screen
-var video_source_object_url = null;        // the blob url of the file while streaming a file
+var video_source_media_stream = null; // the getDisplayMedia stream while sharing the screen
+var video_source_object_url = null; // the blob url of the file while streaming a file
 var video_encoder = null;
 var video_encoder_config = null;
-var video_scale_canvas = null;             // a file larger than the cap is drawn down through this
+var video_scale_canvas = null; // a file larger than the cap is drawn down through this
 var video_scale_context = null;
 var video_frame_number = 0;
 var video_last_keyframe_ms = 0;
 var video_force_keyframe = false;
 var video_last_encoded_ms = 0;
 var video_last_source_time = null;
-var video_quality_window = {started: 0, frames: 0, skipped: 0, slow: 0, recovery_requests: 0, clean_since: 0};
+var video_quality_window = { started: 0, frames: 0, skipped: 0, slow: 0, recovery_requests: 0, clean_since: 0 };
 var video_last_recovery_request_ms = -Infinity;
 var video_pending_encryption = false;
+var video_waiting_chunk = null;
 var video_pending_picture = null;
 var video_packet_send_timer = null;
 var video_next_packet_send_ms = 0;
@@ -83,13 +84,16 @@ var video_sender_needs_keyframe = true;
 var video_current_bitrate = 0;
 var video_quality_scale = 1;
 var video_adaptive_quality = true;
-var video_settings = {max_edge: 1280, fps: 30, bitrate: 2500000};
-var video_throughput_bytes = 0;
+var video_settings = { max_edge: 1280, fps: 30, bitrate: 2500000 };
+var VIDEO_STALL_MS = 3000;
 var video_throughput_frames = 0;
-var video_throughput_last_bytes = 0;
-var video_throughput_last_frames = 0;
-var video_throughput_last_time = 0;
+var VIDEO_FEEDBACK_INTERVAL_MS = 3000;
 var video_throughput_timer = null;
+var video_measurement = null;
+var video_viewer_reports = new Map();
+var video_viewer_id = undefined;
+var video_watch_generation = 0;
+var video_next_source_ms = 0;
 var video_pump_timer = null;
 var video_pump_is_rvfc = false;
 var video_is_pumping = false;
@@ -102,11 +106,13 @@ var video_last_presented_frames = null;
 var video_next_capture_ms = 0;
 var video_last_keyframe_request_sent_ms = 0;
 var video_is_worker_canvas_transferred = false;
-var video_popup_drag = null;               // { start_x, start_y, left, top } while the header is dragged
-var video_pending_source = "";             // "screen" or "file" while the "stream the sound too?" question is open
-var video_sound_capture = null;            // while the stream has sound: { source_node, capture_node, monitor_gain_node } of the capture graph
+var video_active_viewer_ids = new Map();
+var video_watcher_rows = new Map();
+var video_popup_drag = null; // { start_x, start_y, left, top } while the header is dragged
+var video_pending_source = ""; // "screen" or "file" while the "stream the sound too?" question is open
+var video_sound_capture = null; // while the stream has sound: { source_node, capture_node, monitor_gain_node } of the capture graph
 var video_preview_media_element_source = null; // keep one Web Audio source per preview element, as required by the browser
-var video_sound_sequence_number = 0;       // counts the sound packets this streamer sent, 16 bits
+var video_sound_sequence_number = 0; // counts the sound packets this streamer sent, 16 bits
 
 /**
  * @brief checks for WebCodecs and OffscreenCanvas support
@@ -257,7 +263,7 @@ function video__refresh_tree_icons()
         let icon_client_id = parseInt(icons[i].getAttribute("data-client-id"));
         let show = (is_allowed == true && icon_client_id == g_video_stream.streamer_client_id);
 
-        icons[i].style.display = show ? "inline-block" : "none";
+        icons[i].hidden = !show;
     }
 
     for (let i = 0; i < watching_icons.length; i++)
@@ -265,7 +271,7 @@ function video__refresh_tree_icons()
         let icon_client_id = parseInt(watching_icons[i].getAttribute("data-client-id"));
         let show = (is_allowed == true && is_watching_set_known == true && g_video_stream.watching_client_ids.indexOf(icon_client_id) != -1);
 
-        watching_icons[i].style.display = show ? "inline-block" : "none";
+        watching_icons[i].hidden = !show;
     }
 }
 
@@ -357,6 +363,14 @@ function video__init_ui()
     }
     video__load_sound_settings();
     video__setup_quality_controls();
+
+    document.getElementById("video-stream-viewer-count").onclick = function()
+    {
+        let list = document.getElementById("video-stream-watchers");
+
+        list.hidden = !list.hidden;
+        video__refresh_watchers();
+    };
 
     document.getElementById("video-stream-connect-button").onclick = video__connect;
     document.getElementById("video-stream-disconnect-button").onclick = function()
@@ -574,9 +588,7 @@ function video__start_screen_share(is_sound_included)
         {
             tracks[0].contentHint = preset.content_hint;
         }
-        catch (hint_error)
-        {
-        }
+        catch (hint_error) {}
 
         if (is_sound_included == true && stream.getAudioTracks().length == 0)
         {
@@ -653,6 +665,7 @@ function video__begin_stream(source, media_stream, object_url)
 
     let preview = document.getElementById("video-stream-preview");
     let preset = Object.assign({}, VIDEO_PRESETS[source], video_settings);
+    let generation = ++video_sender_generation;
 
     if (g_video_stream.is_active == true && g_video_stream.streamer_client_id != g_local_client_id)
     {
@@ -689,8 +702,9 @@ function video__begin_stream(source, media_stream, object_url)
 
         if (source_width == 0 || source_height == 0)
         {
-            video__stop_stream(false, "stopped");
-            utils__custom_alert("the browser could not read the video's size");
+            let reason = "the browser could not read the video's size";
+            video__stop_stream(false, reason);
+            utils__custom_alert(reason);
             return;
         }
 
@@ -701,16 +715,16 @@ function video__begin_stream(source, media_stream, object_url)
 
         video__pick_codec(width, height, preset).then(function(config)
         {
-            if (config == null)
+            if (generation !== video_sender_generation || !g_video_stream.is_start_pending)
             {
-                video__stop_stream(false, "stopped");
-                utils__custom_alert("this browser has no video encoder webcodecs can use");
                 return;
             }
-
-            if (g_video_stream.is_start_pending != true)
+            if (config == null)
             {
-                return; // cancelled while probing
+                let reason = "this browser has no video encoder webcodecs can use";
+                video__stop_stream(false, reason);
+                utils__custom_alert(reason);
+                return;
             }
 
             if (!groups__can_send_to_channel("stream", g_current_channel_id))
@@ -726,8 +740,10 @@ function video__begin_stream(source, media_stream, object_url)
             g_video_stream.height = height;
             g_video_stream.fps = preset.fps;
 
-            connection__send_message_object({
-                message: {
+            connection__send_message_object(
+            {
+                message:
+                {
                     type: "video_stream_start",
                     source: source,
                     codec: config.codec,
@@ -749,8 +765,9 @@ function video__begin_stream(source, media_stream, object_url)
 
     preview.onerror = function()
     {
-        video__stop_stream(false, "stopped");
-        utils__custom_alert("the browser cannot play this file");
+        let reason = "the browser cannot play this file";
+        video__stop_stream(false, reason);
+        utils__custom_alert(reason);
     };
 
     preview.onended = function()
@@ -843,9 +860,10 @@ function video__on_stream_confirmed()
     video_last_source_time = null;
     video_last_keyframe_ms = 0;
     video_force_keyframe = true;
-    video_quality_window = {started: performance.now(), frames: 0, skipped: 0, slow: 0, recovery_requests: 0, clean_since: performance.now()};
+    video_quality_window = { started: performance.now(), frames: 0, skipped: 0, slow: 0, recovery_requests: 0, clean_since: performance.now() };
     video_last_recovery_request_ms = -Infinity;
     video_pending_encryption = false;
+    video_waiting_chunk = null;
     video_pending_picture = null;
     clearTimeout(video_packet_send_timer);
     video_packet_send_timer = null;
@@ -853,19 +871,16 @@ function video__on_stream_confirmed()
     video_sender_needs_keyframe = true;
     video_current_bitrate = video_encoder_config.bitrate;
     video_quality_scale = 1;
-    video_throughput_bytes = 0;
+    video_last_encoded_ms = 0;
     video_throughput_frames = 0;
-    video_throughput_last_bytes = 0;
-    video_throughput_last_frames = 0;
-    video_throughput_last_time = performance.now();
-    clearInterval(video_throughput_timer);
-    video_throughput_timer = setInterval(video__update_throughput, 1000);
+    video__start_measurement();
     video__post_transport_keys_to_worker();
     video_transport__tick();
 
     try
     {
-        video_encoder = new VideoEncoder({
+        video_encoder = new VideoEncoder(
+        {
             output: function(chunk, metadata)
             {
                 if (generation === video_sender_generation)
@@ -875,6 +890,10 @@ function video__on_stream_confirmed()
             },
             error: function(error)
             {
+                if (generation !== video_sender_generation)
+                {
+                    return;
+                }
                 console.log("video encoder error: " + error.message);
                 video__stop_stream(true, "stopped");
                 utils__custom_alert("the video encoder failed: " + error.message);
@@ -979,9 +998,7 @@ async function video__start_frame_capture()
             }
             if (reader != null)
             {
-                await reader.cancel().catch(function()
-                {
-                });
+                await reader.cancel().catch(function() {});
                 reader.releaseLock();
             }
             if (generation === video_capture_generation)
@@ -1017,9 +1034,7 @@ function video__stop_frame_capture()
     video_pump_callback = null;
     if (video_capture_reader != null)
     {
-        video_capture_reader.cancel().catch(function()
-        {
-        });
+        video_capture_reader.cancel().catch(function() {});
         video_capture_reader = null;
     }
     if (video_capture_track != null)
@@ -1029,6 +1044,7 @@ function video__stop_frame_capture()
     }
     video_last_presented_frames = null;
     video_next_capture_ms = 0;
+    video_next_source_ms = 0;
 }
 
 /**
@@ -1113,12 +1129,20 @@ function video__pump_frame(now, metadata, source_frame)
         return;
     }
 
-    // track timestamps identify actual source pictures. the preview fallback uses one
-    // clock because currentTime and repaint metadata can describe different pictures
-    if (source_frame != null && metadata && video_last_source_time !== null && metadata.mediaTime >= video_last_source_time && (metadata.mediaTime - video_last_source_time) * 1000 < min_interval_ms - 0.5)
+    // keep the target cadence when adjacent source frames arrive a little early
+    if (source_frame != null && metadata)
     {
-        video__schedule_next_frame();
-        return;
+        let source_ms = metadata.mediaTime * 1000;
+        if (video_last_source_time === null || metadata.mediaTime < video_last_source_time || source_ms > video_next_source_ms + min_interval_ms)
+        {
+            video_next_source_ms = source_ms;
+        }
+        video_last_source_time = metadata.mediaTime;
+        if (source_ms + 2 < video_next_source_ms)
+        {
+            return;
+        }
+        video_next_source_ms += min_interval_ms;
     }
     if (source_frame == null && now + 1 < video_next_capture_ms)
     {
@@ -1131,14 +1155,34 @@ function video__pump_frame(now, metadata, source_frame)
     {
         let quality = preview.getVideoPlaybackQuality();
         presented = quality.totalVideoFrames - quality.droppedVideoFrames;
-        if (presented > 0 && presented === video_last_presented_frames)
+        if (presented > 0 && presented === video_last_presented_frames && !video_force_keyframe)
         {
             video__schedule_next_frame();
             return;
         }
     }
 
-    is_busy = video_transport__buffered_amount() > video__send_buffer_limit() || video_encoder.encodeQueueSize >= 2;
+    let congested = video_transport__buffered_amount() > video__send_buffer_limit();
+    let offline = video_transport__active() === null;
+    is_busy = congested || offline || video_encoder.encodeQueueSize >= 2;
+    if (video_measurement !== null)
+    {
+        video_measurement.last_source_ms = performance.now();
+        if (congested)
+        {
+            video_measurement.blocked++;
+        }
+        if (is_busy || (video_pending_encryption && video_pending_picture === null))
+        {
+            video_measurement.dropped++;
+        }
+    }
+    if (offline)
+    {
+        video_force_keyframe = true;
+        video__schedule_next_frame();
+        return;
+    }
     // waiting between packets of a large keyframe does not mean the connection is too slow
     video__update_adaptive_quality(is_busy || (video_pending_encryption && video_pending_picture === null));
     if (is_busy || video_pending_encryption)
@@ -1190,9 +1234,8 @@ function video__pump_frame(now, metadata, source_frame)
         }
 
         video_last_encoded_ms = now;
-        video_last_source_time = metadata ? metadata.mediaTime : null;
         video_last_presented_frames = presented;
-        video_next_capture_ms = Math.max(video_next_capture_ms + min_interval_ms, now);
+        video_next_capture_ms = Math.max(video_next_capture_ms + min_interval_ms, now + min_interval_ms / 2);
     }
     catch (frame_error)
     {
@@ -1302,7 +1345,7 @@ function video__setup_quality_controls()
         saved = JSON.parse(utils__storage_get("lemon_video_quality") || "null");
         if (saved && [24, 25, 30, 60].includes(saved.fps) && [640, 854, 1280, 1920].includes(saved.max_edge) && Number.isFinite(saved.bitrate) && saved.bitrate >= 200000 && saved.bitrate <= 20000000)
         {
-            video_settings = {fps: saved.fps, max_edge: saved.max_edge, bitrate: saved.bitrate};
+            video_settings = { fps: saved.fps, max_edge: saved.max_edge, bitrate: saved.bitrate };
             video_adaptive_quality = saved.adaptive !== false;
         }
     }
@@ -1335,9 +1378,9 @@ function video__apply_quality_controls()
     {
         return;
     }
-    video_settings = {fps: fps, max_edge: edge, bitrate: bitrate};
+    video_settings = { fps: fps, max_edge: edge, bitrate: bitrate };
     video_adaptive_quality = document.getElementById("video-stream-adaptive").checked;
-    utils__storage_set("lemon_video_quality", JSON.stringify(Object.assign({}, video_settings, {adaptive: video_adaptive_quality})));
+    utils__storage_set("lemon_video_quality", JSON.stringify(Object.assign({}, video_settings, { adaptive: video_adaptive_quality })));
     if (g_video_stream.role !== "streamer" || video_encoder_config === null || !preview.videoWidth || !preview.videoHeight)
     {
         return;
@@ -1348,32 +1391,381 @@ function video__apply_quality_controls()
     video_encoder_config.framerate = fps;
     video_encoder_config.bitrate = bitrate;
     g_video_stream.fps = fps;
+    video_last_source_time = null;
+    video_next_capture_ms = 0;
     video_current_bitrate = bitrate;
     video_quality_scale = 1;
-    video_quality_window = {started: performance.now(), frames: 0, skipped: 0, slow: 0, recovery_requests: 0, clean_since: performance.now()};
+    video_quality_window = { started: performance.now(), frames: 0, skipped: 0, slow: 0, recovery_requests: 0, clean_since: performance.now() };
     video__reconfigure_bitrate(bitrate);
 }
 
 /**
- * @brief shows the actual upload rate and sent frame rate once a second
+ * @brief starts a fresh measurement window for the current sender or viewer
+ *
+ * @return void
+ */
+function video__start_measurement()
+{
+    let now = performance.now();
+
+    video__stop_measurement();
+    video_measurement = {
+        started: now,
+        sampled: now,
+        reported: now,
+        bytes: 0,
+        frames: 0,
+        dropped: 0,
+        blocked: 0,
+        sent_frames: 0,
+        report_bytes: 0,
+        report_frames: 0,
+        report_drops: 0,
+        slow_samples: 0,
+        blocked_samples: 0,
+        last_frame_ms: null,
+        last_source_ms: -Infinity,
+        stats: null
+    };
+    video_throughput_timer = setInterval(video__sample_stream, 1000);
+}
+
+/**
+ * @brief releases the measurement timer and all playback reports for this stream
+ *
+ * @return void
+ */
+function video__stop_measurement()
+{
+    clearInterval(video_throughput_timer);
+    video_throughput_timer = null;
+    video_measurement = null;
+    video_viewer_reports.clear();
+}
+
+/**
+ * @brief returns the most recent complete local sample without changing its counters
+ *
+ * @return object|null -> local frame rate, payload rate and delivery health
+ */
+function video__live_stats()
+{
+    return video_measurement === null ? null : video_measurement.stats;
+}
+
+/**
+ * @brief samples transport bytes and counts only pictures sent or displayed
+ *
+ * @return void
+ */
+function video__sample_stream()
+{
+    let state = video_measurement;
+    let now = performance.now();
+    let sending = g_video_stream.role === "streamer";
+
+    if (state === null || (!sending && !g_video_stream.is_watching))
+    {
+        return;
+    }
+
+    let seconds = (now - state.sampled) / 1000;
+    if (seconds <= 0)
+    {
+        return;
+    }
+
+    if (sending)
+    {
+        state.frames = video_throughput_frames - state.sent_frames;
+        state.sent_frames = video_throughput_frames;
+    }
+
+    // require sustained pressure before attributing problems to the upload
+    let blocked = sending && (video_transport__buffered_amount() > video__send_buffer_limit() || (state.blocked >= 3 && state.blocked > state.frames / 5));
+    let struggling = state.dropped >= 3 && state.dropped > state.frames / 5;
+    state.blocked_samples = blocked ? state.blocked_samples + 1 : 0;
+    state.slow_samples = struggling ? state.slow_samples + 1 : 0;
+
+    // an unchanged desktop may have no new pictures to send
+    let elapsed = now - (state.last_frame_ms === null ? state.started : state.last_frame_ms);
+    let expecting = state.last_frame_ms === null || g_video_stream.source === "file" || state.dropped > 0 || (sending && now - state.last_source_ms < 1500);
+    let stalled = elapsed >= VIDEO_STALL_MS && expecting;
+    let poor = state.slow_samples >= 2 || state.blocked_samples >= 2;
+    state.stats = {
+        fps: state.frames / seconds,
+        bytes_per_second: Math.round(state.bytes / seconds),
+        dropped_frames: state.dropped,
+        stall_ms: Math.max(0, Math.round(elapsed)),
+        upload_limited: state.blocked_samples >= 2,
+        health: stalled ? "stalled" : poor ? "poor" : state.last_frame_ms === null ? "waiting" : "healthy"
+    };
+
+    if (!sending)
+    {
+        video__report_playback(state, now);
+        if (stalled && now - video_last_keyframe_request_sent_ms >= VIDEO_STALL_MS)
+        {
+            video__request_keyframe();
+        }
+    }
+
+    state.sampled = now;
+    state.bytes = 0;
+    state.frames = 0;
+    state.dropped = 0;
+    state.blocked = 0;
+    video__update_throughput();
+
+    // a viewer joining a stationary desktop still needs an initial picture
+    if (sending && video_force_keyframe && video_is_pumping && now - video_last_encoded_ms > 500 && document.getElementById("video-stream-preview").readyState >= 2)
+    {
+        video__pump_frame(now, null, null);
+    }
+}
+
+/**
+ * @brief sends one aggregate playback report per interval for the current viewing grant
+ *
+ * @param object state -> counters belonging to the current viewer
+ * @param number now -> monotonic sample time in milliseconds
+ *
+ * @return void
+ */
+function video__report_playback(state, now)
+{
+    let elapsed = now - state.reported;
+
+    if (video_viewer_id === undefined || !g_is_authenticated)
+    {
+        return;
+    }
+    state.report_bytes += state.bytes;
+    state.report_frames += state.frames;
+    state.report_drops += state.dropped;
+    if (elapsed < VIDEO_FEEDBACK_INTERVAL_MS)
+    {
+        return;
+    }
+
+    connection__send_message_object(
+    {
+        message:
+        {
+            type: "video_stream_viewer_feedback",
+            viewer_id: video_viewer_id,
+            fps: Math.min(240, Math.round(state.report_frames * 1000 / elapsed)),
+            rendered_frames: Math.min(1000000, state.report_frames),
+            dropped_frames: Math.min(1000000, state.report_drops),
+            stall_ms: Math.min(60000, state.stats.stall_ms),
+            bytes_per_second: Math.min(1000000000, Math.round(state.report_bytes * 1000 / elapsed))
+        }
+    });
+    state.reported = now;
+    state.report_bytes = 0;
+    state.report_frames = 0;
+    state.report_drops = 0;
+}
+
+/**
+ * @brief accepts a report only for the viewer currently occupying this client slot
+ *
+ * @param object msg -> server attributed playback measurements
+ *
+ * @return void
+ */
+function video__on_viewer_feedback(msg)
+{
+    let report = msg.message;
+    let now = performance.now();
+
+    if (g_video_stream.role !== "streamer" || !Number.isSafeInteger(report.viewer_id) || report.viewer_id <= 0 || video_active_viewer_ids.get(report.client_id) !== report.viewer_id)
+    {
+        return;
+    }
+    let limits = { fps: 240, dropped_frames: 1000000, stall_ms: 60000, bytes_per_second: 1000000000 };
+    if (report.rendered_frames !== undefined)
+    {
+        limits.rendered_frames = 1000000;
+    }
+    for (let field of Object.keys(limits))
+    {
+        if (!Number.isInteger(report[field]) || report[field] < 0 || report[field] > limits[field])
+        {
+            return;
+        }
+    }
+
+    // compare a quiet viewer with recent sender activity before declaring a stall
+    let sent_recently = video_measurement !== null && video_measurement.last_frame_ms !== null && now - video_measurement.last_frame_ms < VIDEO_STALL_MS / 2;
+    let stalled = report.stall_ms >= VIDEO_STALL_MS && (sent_recently || report.dropped_frames > 0 || g_video_stream.source === "file");
+    // compare counts from the same interval
+    let rendered = report.rendered_frames;
+    if (rendered === undefined)
+    {
+        // estimate for older viewers
+        rendered = report.fps * VIDEO_FEEDBACK_INTERVAL_MS / 1000;
+    }
+    let poor = report.dropped_frames >= 3 && report.dropped_frames > rendered / 5;
+    video_viewer_reports.set(report.client_id,
+    {
+        viewer_id: report.viewer_id,
+        received: now,
+        fps: report.fps,
+        bytes_per_second: report.bytes_per_second,
+        dropped_frames: report.dropped_frames,
+        stall_ms: report.stall_ms,
+        health: stalled ? "stalled" : poor ? "poor" : "healthy"
+    });
+}
+
+/**
+ * @brief returns a recent report for one active watcher
+ *
+ * @param number client_id -> current client slot
+ * @param number viewer_id -> viewing grant for this stream
+ *
+ * @return object|null -> measured playback or null when the viewer has no recent report
+ */
+function video__viewer_stats(client_id, viewer_id)
+{
+    let stats = video_viewer_reports.get(client_id);
+
+    if (!stats || stats.viewer_id !== viewer_id || performance.now() - stats.received >= VIDEO_FEEDBACK_INTERVAL_MS * 3)
+    {
+        return null;
+    }
+    return stats;
+}
+
+/**
+ * @brief discards a watcher's measurements on departure
+ *
+ * @param number client_id -> departing client slot
+ *
+ * @return void
+ */
+function video__forget_viewer_stats(client_id)
+{
+    video_viewer_reports.delete(client_id);
+}
+
+/**
+ * @brief binds a watch request or reconnection to the current viewing grant
+ *
+ * @param boolean watching -> whether to receive the offered stream
+ *
+ * @return void
+ */
+function video__send_watch(watching)
+{
+    connection__send_message_object({ message: { type: "video_stream_watch", viewer_id: video_viewer_id, is_watching: watching } });
+}
+
+/**
+ * @brief formats the measured data rate as decimal bits and bytes per second
+ *
+ * @param number bytes_per_second -> encrypted picture and audio bytes per second
+ *
+ * @return string -> the rate in both units
+ */
+function video__format_rate(bytes_per_second)
+{
+    let mbps = bytes_per_second * 8 / 1000000;
+    let rate = bytes_per_second >= 1000000 ? (bytes_per_second / 1000000).toFixed(2) + " MB/s" : (bytes_per_second / 1000).toFixed(1) + " kB/s";
+
+    return mbps.toFixed(2) + " Mbps (" + rate + ")";
+}
+
+/**
+ * @brief describes recent video smoothness without treating a quiet screen as a fault
+ *
+ * @param object stats -> latest local or viewer measurements
+ *
+ * @return string -> playback state and recent frame loss
+ */
+function video__smoothness(stats)
+{
+    let state = "Smooth";
+
+    if (!stats || stats.health === "waiting")
+    {
+        return "Measuring";
+    }
+    if (stats.health === "stalled")
+    {
+        state = "Stalled";
+    }
+    else if (stats.health === "poor")
+    {
+        state = "Uneven";
+    }
+
+    if (stats.dropped_frames > 0)
+    {
+        state += " · " + stats.dropped_frames + " dropped";
+    }
+    return state;
+}
+
+/**
+ * @brief refreshes the measured send or receive rate and any sustained delivery warning
  *
  * @return void
  */
 function video__update_throughput()
 {
     let output = document.getElementById("video-stream-throughput");
-    let now = performance.now();
-    let seconds = Math.max(0.001, (now - video_throughput_last_time) / 1000);
-    let mbps = (video_throughput_bytes - video_throughput_last_bytes) * 8 / seconds / 1000000;
-    let fps = (video_throughput_frames - video_throughput_last_frames) / seconds;
+    let warning = document.getElementById("video-stream-warning");
+    let sending = g_video_stream.role === "streamer";
+    let receiving = g_video_stream.role === "viewer" && g_video_stream.is_watching;
+    let stats = null;
+    let text = "";
+    let notice = "";
 
-    if (output)
+    if (!output || !warning)
     {
-        output.textContent = "Sending " + fps.toFixed(1) + " FPS · " + mbps.toFixed(2) + " Mbps · " + g_video_stream.width + " × " + g_video_stream.height;
+        return;
     }
-    video_throughput_last_time = now;
-    video_throughput_last_bytes = video_throughput_bytes;
-    video_throughput_last_frames = video_throughput_frames;
+
+    if (sending || receiving)
+    {
+        stats = video__live_stats();
+        text = sending ? "Sending" : "Receiving";
+        if (stats)
+        {
+            text += " · " + stats.fps.toFixed(1) + " FPS · " + video__format_rate(stats.bytes_per_second);
+            if (sending)
+            {
+                text += " · " + g_video_stream.width + " × " + g_video_stream.height;
+            }
+
+            // only report low bandwidth when packets are backing up
+            if (sending && stats.upload_limited)
+            {
+                notice = "Upload bandwidth is low. Try a lower bitrate or resolution in Stream settings.";
+            }
+            else if (stats.health === "stalled")
+            {
+                notice = sending ? "Video sending has stalled. Check the source and your connection." : "Playback has stalled. Waiting for new frames.";
+            }
+            else if (stats.health === "poor")
+            {
+                notice = sending ? "Video is skipping frames. Try a lower frame rate or resolution." : "Playback is uneven. Frames are being dropped.";
+            }
+        }
+        text += " · " + video__smoothness(stats);
+        output.title = (sending ? "Frames sent" : "Frames displayed") + " per second and encrypted video and sound data per second, excluding transport headers.";
+    }
+
+    output.hidden = !text;
+    output.textContent = text;
+    if (warning.textContent !== notice)
+    {
+        warning.textContent = notice;
+    }
+    warning.hidden = !notice;
+    video__refresh_watchers();
 }
 
 /**
@@ -1395,6 +1787,13 @@ function video__on_encoded_chunk(chunk, metadata)
         return;
     }
 
+    // an encoder can finish two pictures together while the worker still has the first
+    if (video_pending_encryption && video_waiting_chunk === null && (!video_sender_needs_keyframe || chunk.type === "key"))
+    {
+        video_waiting_chunk = chunk;
+        return;
+    }
+
     if (performance.now() - chunk.timestamp / 1000 > Math.max(50, 1500 / g_video_stream.fps))
     {
         video_quality_window.slow++;
@@ -1404,6 +1803,11 @@ function video__on_encoded_chunk(chunk, metadata)
     if (performance.now() - chunk.timestamp / 1000 > deadline || video_pending_encryption || (video_sender_needs_keyframe && chunk.type !== "key"))
     {
         video_quality_window.slow++;
+        if (video_measurement !== null)
+        {
+            video_measurement.dropped += video_waiting_chunk === null ? 1 : 2;
+        }
+        video_waiting_chunk = null;
         video_sender_needs_keyframe = true;
         video_force_keyframe = true;
         return;
@@ -1413,7 +1817,8 @@ function video__on_encoded_chunk(chunk, metadata)
     video_pending_encryption = true;
     video_sender_needs_keyframe = false;
 
-    g_video_worker.postMessage({
+    g_video_worker.postMessage(
+    {
         type: "mainthread__video_worker_packetize",
         epoch: g_video_stream.epoch,
         generation: video_sender_generation,
@@ -1451,7 +1856,10 @@ function video__send_packets(packets)
         if (video_transport__send(packets[i]) == true)
         {
             g_session.bytes_sent += packets[i].byteLength;
-            video_throughput_bytes += packets[i].byteLength;
+            if (video_measurement !== null)
+            {
+                video_measurement.bytes += packets[i].byteLength;
+            }
         }
         else
         {
@@ -1482,6 +1890,7 @@ function video__send_next_picture_packet()
     {
         video_pending_picture = null;
         video_pending_encryption = false;
+        video_waiting_chunk = null;
         return;
     }
     if (performance.timeOrigin + now > picture.expires_at || video_transport__active() === null)
@@ -1489,37 +1898,46 @@ function video__send_next_picture_packet()
         video__finish_picture_send(false);
         return;
     }
-    wait = video_next_packet_send_ms - now - VIDEO_PACKET_PACING_MARGIN_MS;
-    if (wait > 1 || video_transport__buffered_amount() > video__send_buffer_limit())
+    // send adjacent packets together only within the existing pacing budget
+    for (let burst = 0; burst < 4; burst++)
     {
-        video_packet_send_timer = setTimeout(video__send_next_picture_packet, Math.max(2, Math.min(20, wait)));
-        return;
+        let buffered = video_transport__buffered_amount();
+        wait = video_next_packet_send_ms - now - VIDEO_PACKET_PACING_MARGIN_MS;
+        if (wait > 0 || buffered > video__send_buffer_limit())
+        {
+            break;
+        }
+        packet = picture.packets[picture.index];
+        if (!video__send_packets([packet]))
+        {
+            video__finish_picture_send(false);
+            return;
+        }
+        video_next_packet_send_ms = Math.max(now, video_next_packet_send_ms) + packet.byteLength * 8000 / Math.max(200000, video_current_bitrate);
+        picture.index++;
+        if (picture.index === picture.packets.length)
+        {
+            video__finish_picture_send(true);
+            return;
+        }
     }
-    packet = picture.packets[picture.index];
-    if (!video__send_packets([packet]))
-    {
-        video__finish_picture_send(false);
-        return;
-    }
-    video_next_packet_send_ms = Math.max(now, video_next_packet_send_ms) + packet.byteLength * 8000 / Math.max(200000, video_current_bitrate);
-    picture.index++;
-    if (picture.index === picture.packets.length)
-    {
-        video__finish_picture_send(true);
-        return;
-    }
-    video_packet_send_timer = setTimeout(video__send_next_picture_packet, Math.max(2, Math.min(20, video_next_packet_send_ms - now - VIDEO_PACKET_PACING_MARGIN_MS)));
+
+    // yield to audio and check again after the browser has had a chance to drain
+    video_packet_send_timer = setTimeout(video__send_next_picture_packet, wait > 0 ? Math.min(20, wait) : 2);
 }
 
 /**
  * @brief releases a sent or discarded picture so the next source picture can be encoded
  *
- * @param boolean sent whether every packet was sent
+ * @param boolean sent -> whether every packet was sent
  *
  * @return void
  */
 function video__finish_picture_send(sent)
 {
+    let waiting = video_waiting_chunk;
+
+    video_waiting_chunk = null;
     clearTimeout(video_packet_send_timer);
     video_packet_send_timer = null;
     video_pending_picture = null;
@@ -1527,12 +1945,26 @@ function video__finish_picture_send(sent)
     if (sent)
     {
         video_throughput_frames++;
+        if (video_measurement !== null)
+        {
+            video_measurement.last_frame_ms = performance.now();
+        }
     }
     else
     {
+        if (video_measurement !== null)
+        {
+            video_measurement.dropped++;
+        }
         video_quality_window.slow++;
         video_sender_needs_keyframe = true;
         video_force_keyframe = true;
+    }
+
+    if (waiting !== null)
+    {
+        // recheck the original capture deadline and reference picture before sending
+        video__on_encoded_chunk(waiting, null);
     }
 }
 
@@ -1552,13 +1984,13 @@ function video__stop_stream(tell_server, reason)
     video__stop_frame_capture();
     video_sender_generation++;
     video_pending_encryption = false;
+    video_waiting_chunk = null;
     video_pending_picture = null;
     clearTimeout(video_packet_send_timer);
     video_packet_send_timer = null;
     video_next_packet_send_ms = 0;
     video_sender_needs_keyframe = true;
-    clearInterval(video_throughput_timer);
-    video_throughput_timer = null;
+    video__stop_measurement();
 
     if (video_pump_timer != null)
     {
@@ -1572,9 +2004,7 @@ function video__stop_stream(tell_server, reason)
         {
             video_encoder.close();
         }
-        catch (close_error)
-        {
-        }
+        catch (close_error) {}
         video_encoder = null;
     }
 
@@ -1598,6 +2028,12 @@ function video__stop_stream(tell_server, reason)
         g_video_stream.pending_viewer_requests = [];
         video__render_pending_requests();
         video__set_popup_status("stream ended (" + reason + ")");
+        video__set_popup_title("stream");
+    }
+    else if (was_streaming)
+    {
+        // startup ended before confirmation
+        video__set_popup_status(reason === "stopped" ? "stream cancelled" : reason);
         video__set_popup_title("stream");
     }
 
@@ -1624,9 +2060,7 @@ function video__release_source()
             {
                 tracks[i].stop();
             }
-            catch (stop_error)
-            {
-            }
+            catch (stop_error) {}
         }
         video_source_media_stream = null;
     }
@@ -1646,18 +2080,14 @@ function video__release_source()
         {
             preview.pause();
         }
-        catch (pause_error)
-        {
-        }
+        catch (pause_error) {}
         preview.srcObject = null;
         preview.removeAttribute("src");
         try
         {
             preview.load();
         }
-        catch (load_error)
-        {
-        }
+        catch (load_error) {}
     }
 }
 
@@ -1728,9 +2158,7 @@ function video__start_sound_capture()
             {
                 capture_node.disconnect();
             }
-            catch (disconnect_error)
-            {
-            }
+            catch (disconnect_error) {}
             return;
         }
 
@@ -1747,9 +2175,7 @@ function video__start_sound_capture()
 
     if (g_audio_context.state == "suspended")
     {
-        g_audio_context.resume().catch(function()
-        {
-        });
+        g_audio_context.resume().catch(function() {});
     }
 }
 
@@ -1780,9 +2206,7 @@ function video__stop_sound_capture()
                 capture.capture_node.disconnect();
             }
         }
-        catch (capture_error)
-        {
-        }
+        catch (capture_error) {}
         try
         {
             if (capture.monitor_gain_node != null)
@@ -1790,9 +2214,7 @@ function video__stop_sound_capture()
                 capture.monitor_gain_node.disconnect();
             }
         }
-        catch (monitor_error)
-        {
-        }
+        catch (monitor_error) {}
         try
         {
             if (capture.source_node != null)
@@ -1800,9 +2222,7 @@ function video__stop_sound_capture()
                 capture.source_node.disconnect();
             }
         }
-        catch (source_error)
-        {
-        }
+        catch (source_error) {}
 
         if (typeof g_opus_encoder_worker !== "undefined" && g_opus_encoder_worker != null)
         {
@@ -1843,7 +2263,8 @@ function video__on_sound_encoded(opus_packets)
 
         video_sound_sequence_number = (video_sound_sequence_number + 1) & 0xffff;
 
-        g_video_worker.postMessage({
+        g_video_worker.postMessage(
+        {
             type: "mainthread__video_worker_packetize",
             epoch: g_video_stream.epoch,
             frame_number: video_sound_sequence_number,
@@ -1873,13 +2294,19 @@ function video__on_offer(msg)
         return;
     }
 
-    let streamer_index =channel_tree__get_client_index_in_array_by_client_id(msg.message.streamer_client_id);
+    let streamer_index = channel_tree__get_client_index_in_array_by_client_id(msg.message.streamer_client_id);
 
     if (streamer_index != -1 && g_client_list[streamer_index].is_ignored_by_local_client == true)
     {
         return;
     }
 
+    if (g_video_stream.is_watching)
+    {
+        video__disconnect(false);
+    }
+    let generation = ++video_watch_generation;
+    video_viewer_id = Number.isSafeInteger(msg.message.viewer_id) && msg.message.viewer_id > 0 ? msg.message.viewer_id : undefined;
     g_video_stream.is_active = true;
     g_video_stream.streamer_client_id = msg.message.streamer_client_id;
     g_video_stream.source = msg.message.source;
@@ -1910,11 +2337,19 @@ function video__on_offer(msg)
 
     VideoDecoder.isConfigSupported({ codec: msg.message.codec, codedWidth: msg.message.width, codedHeight: msg.message.height }).then(function(result)
     {
+        if (generation !== video_watch_generation)
+        {
+            return;
+        }
         g_video_stream.is_decoder_supported = (result != null && result.supported == true);
         video__set_popup_status(g_video_stream.is_decoder_supported ? "press connect to watch" : "this browser cannot decode " + msg.message.codec);
         video__refresh_controls();
     }, function()
     {
+        if (generation !== video_watch_generation)
+        {
+            return;
+        }
         g_video_stream.is_decoder_supported = false;
         video__set_popup_status("this browser cannot decode " + msg.message.codec);
         video__refresh_controls();
@@ -1930,7 +2365,7 @@ function video__on_offer(msg)
  */
 function video__connect()
 {
-    if (g_video_stream.role != "viewer" || g_video_stream.is_offered != true || g_video_stream.is_decoder_supported != true)
+    if (g_video_stream.role != "viewer" || g_video_stream.is_watching || g_video_stream.is_offered != true || g_video_stream.is_decoder_supported != true)
     {
         return;
     }
@@ -1941,8 +2376,10 @@ function video__connect()
         return;
     }
 
-    g_video_worker.postMessage({
+    g_video_worker.postMessage(
+    {
         type: "mainthread__video_worker_decoder_setup",
+        generation: ++video_watch_generation,
         codec: g_video_stream.codec,
         width: g_video_stream.width,
         height: g_video_stream.height,
@@ -1958,9 +2395,10 @@ function video__connect()
         audio__set_client_playback_volume(VIDEO_STREAM_SOUND_SENDER_ID, g_video_stream_sound_volume);
     }
 
-    connection__send_message_object({ message: { type: "video_stream_watch", is_watching: true } });
-
+    video__send_watch(true);
     g_video_stream.is_watching = true;
+    video_last_keyframe_request_sent_ms = -Infinity;
+    video__start_measurement();
     // when video prefers the websocket, the video socket is requested now rather than at the next tick
     video_transport__tick();
     document.getElementById("video-stream-canvas").style.display = "block";
@@ -1980,10 +2418,12 @@ function video__disconnect(tell_server)
 {
     if (g_video_stream.is_watching == true && tell_server == true && g_is_authenticated == true)
     {
-        connection__send_message_object({ message: { type: "video_stream_watch", is_watching: false } });
+        video__send_watch(false);
     }
 
     g_video_stream.is_watching = false;
+    video_watch_generation++;
+    video__stop_measurement();
 
     if (g_video_worker != null)
     {
@@ -2045,7 +2485,10 @@ function video__on_datachannel_received(channel)
  */
 function video__on_datachannel_message(event)
 {
-    video__on_media_frame(event.data);
+    if (event.target === g_video_datachannel)
+    {
+        video__on_media_frame(event.data);
+    }
 }
 
 /**
@@ -2069,8 +2512,16 @@ function video__on_media_frame(frame)
         return;
     }
 
-    g_video_worker.postMessage({ type: "mainthread__video_worker_decode_packet",
-        received_at: performance.timeOrigin + performance.now(), value: frame }, [frame]);
+    if (video_measurement !== null)
+    {
+        video_measurement.bytes += frame.byteLength;
+    }
+    g_video_worker.postMessage(
+    {
+        type: "mainthread__video_worker_decode_packet",
+        received_at: performance.timeOrigin + performance.now(),
+        value: frame
+    }, [frame]);
 }
 
 /**
@@ -2132,6 +2583,19 @@ function video__on_worker_message(data)
             video_pending_picture = data;
             video_next_packet_send_ms = performance.now();
             video__send_next_picture_packet();
+        }
+    }
+    else if (data.type !== "video_worker__log" && (data.generation !== video_watch_generation || !g_video_stream.is_watching))
+    {
+        return;
+    }
+    else if (data.type === "video_worker__playback" && video_measurement !== null)
+    {
+        video_measurement.frames += data.rendered;
+        video_measurement.dropped += data.dropped;
+        if (data.rendered > 0)
+        {
+            video_measurement.last_frame_ms = data.last_draw_ms - performance.timeOrigin;
         }
     }
     else if (data.type == "video_worker__sound_packet")
@@ -2197,7 +2661,8 @@ function video__post_channel_keys_to_worker()
         return;
     }
 
-    g_video_worker.postMessage({
+    g_video_worker.postMessage(
+    {
         type: "mainthread__channel_keys_for_video_worker",
         value: g_current_channel_keys
     });
@@ -2220,7 +2685,8 @@ function video__post_transport_keys_to_worker()
     {
         return;
     }
-    g_video_worker.postMessage({
+    g_video_worker.postMessage(
+    {
         type: "mainthread__transport_keys_for_video_worker",
         session: keys__media_session_layer(),
         server_layers: keys__media_server_key_layers(),
@@ -2275,6 +2741,12 @@ function video__on_state(msg)
                 // we lost the race for the channel's one stream
                 video__stop_stream(false, "somebody else is streaming");
             }
+            if (g_video_stream.is_watching)
+            {
+                video__disconnect(false);
+            }
+            video_watch_generation++;
+            video_viewer_id = undefined;
             g_video_stream.role = "viewer";
             g_video_stream.is_offered = false;
             g_video_stream.is_watching = false;
@@ -2317,6 +2789,8 @@ function video__teardown_viewer(reason)
         video__disconnect(false);
     }
 
+    video_watch_generation++;
+    video_viewer_id = undefined;
     g_video_stream.role = "none";
     g_video_stream.is_offered = false;
     g_video_stream.is_watching = false;
@@ -2364,53 +2838,91 @@ function video__teardown_all(reason)
 }
 
 /**
- * @brief video_stream_viewer_request: somebody joined our streaming channel, the popup asks whether they may watch
+ * @brief remembers a request only for the latest viewer occupying the client slot
  *
- * @param object msg -> the server message (client_id, username)
+ * @param object msg -> server request with a client ID, viewer ID and name
  *
  * @return void
  */
 function video__on_viewer_request(msg)
 {
-    if (typeof document === "undefined" || g_video_stream.role != "streamer")
+    let request = msg.message;
+
+    if (typeof document === "undefined" || g_video_stream.role !== "streamer")
     {
         return;
     }
 
-    for (let i = 0; i < g_video_stream.pending_viewer_requests.length; i++)
+    let pending = g_video_stream.pending_viewer_requests;
+    for (let i = 0; i < pending.length; i++)
     {
-        if (g_video_stream.pending_viewer_requests[i].client_id == msg.message.client_id)
+        let entry = pending[i];
+
+        if (entry.client_id === request.client_id)
         {
+            if (entry.viewer_id !== request.viewer_id)
+            {
+                pending[i] = request;
+                video__render_pending_requests();
+            }
             return;
         }
     }
 
-    g_video_stream.pending_viewer_requests.push({ client_id: msg.message.client_id, username: msg.message.username });
+    g_video_stream.pending_viewer_requests.push(request);
     video__open_popup();
     video__render_pending_requests();
 }
 
 /**
- * @brief the streamer's yes / no for a pending viewer
+ * @brief grants or revokes access for the selected viewer on this stream
  *
- * @param number client_id -> the member
- * @param boolean is_allowed -> the answer
+ * @param number client_id -> current channel member
+ * @param number viewer_id -> server assigned viewer session when available
+ * @param boolean is_allowed -> whether the viewer may watch
  *
  * @return void
  */
-function video__answer_viewer_request(client_id, is_allowed)
+function video__send_viewer_decision(client_id, viewer_id, is_allowed)
 {
-    connection__send_message_object({ message: { type: "video_stream_allow_viewer", client_id: client_id, is_allowed: is_allowed } });
+    let message = {
+        type: "video_stream_allow_viewer",
+        client_id: client_id,
+        is_allowed: is_allowed
+    };
 
-    g_video_stream.pending_viewer_requests = g_video_stream.pending_viewer_requests.filter(function(entry)
+    if (Number.isSafeInteger(viewer_id) && viewer_id > 0)
     {
-        return entry.client_id != client_id;
-    });
+        message.viewer_id = viewer_id;
+    }
+    connection__send_message_object({ message: message });
+}
+
+/**
+ * @brief answers a pending request and removes its controls
+ *
+ * @param object request -> viewer request shown to the streamer
+ * @param boolean is_allowed -> whether to allow viewing
+ *
+ * @return void
+ */
+function video__answer_viewer_request(request, is_allowed)
+{
+    let requests = g_video_stream.pending_viewer_requests;
+    let index = requests.indexOf(request);
+
+    if (g_video_stream.role !== "streamer" || index < 0)
+    {
+        return;
+    }
+
+    video__send_viewer_decision(request.client_id, request.viewer_id, is_allowed);
+    requests.splice(index, 1);
     video__render_pending_requests();
 }
 
 /**
- * @brief draws the "allow x to watch?" row of the streamer's popup from the pending list
+ * @brief creates controls for viewers awaiting approval
  *
  * @return void
  */
@@ -2418,91 +2930,253 @@ function video__render_pending_requests()
 {
     let container = document.getElementById("video-stream-popup-requests");
 
-    if (container == null)
+    if (!container)
     {
         return;
     }
 
-    container.innerHTML = "";
-
-    for (let i = 0; i < g_video_stream.pending_viewer_requests.length; i++)
+    container.replaceChildren();
+    for (let entry of g_video_stream.pending_viewer_requests)
     {
-        let entry = g_video_stream.pending_viewer_requests[i];
         let row = document.createElement("div");
         let text = document.createElement("span");
         let yes = document.createElement("input");
         let no = document.createElement("input");
 
         row.className = "video-stream-request-row";
-        text.textContent = "allow " + entry.username + " to watch?";
+        text.textContent = "Allow " + entry.username + " to watch?";
         yes.type = "button";
-        yes.value = "yes";
-        yes.onclick = (function(id)
+        yes.className = "button-1";
+        yes.value = "Yes";
+        yes.onclick = function()
         {
-            return function()
-            {
-                video__answer_viewer_request(id, true);
-            };
-        })(entry.client_id);
+            video__answer_viewer_request(entry, true);
+        };
         no.type = "button";
-        no.value = "no";
-        no.onclick = (function(id)
+        no.className = "button-1";
+        no.value = "No";
+        no.onclick = function()
         {
-            return function()
-            {
-                video__answer_viewer_request(id, false);
-            };
-        })(entry.client_id);
+            video__answer_viewer_request(entry, false);
+        };
 
-        row.appendChild(text);
-        row.appendChild(yes);
-        row.appendChild(no);
+        row.append(text, yes, no);
         container.appendChild(row);
     }
-
-    container.style.display = (g_video_stream.pending_viewer_requests.length > 0) ? "block" : "none";
+    container.style.display = g_video_stream.pending_viewer_requests.length > 0 ? "block" : "none";
 }
 
 /**
- * @brief updates visible viewer state and requests a keyframe for a new viewer
+ * @brief removes reports and controls belonging to a former viewer
  *
- * @param object msg -> the server message (client_id, is_watching)
+ * @param number client_id -> client leaving or starting another viewing session
+ *
+ * @return void
+ */
+function video__remove_watcher(client_id)
+{
+    let row = video_watcher_rows.get(client_id);
+
+    if (row)
+    {
+        row.element.remove();
+        video_watcher_rows.delete(client_id);
+    }
+    video_active_viewer_ids.delete(client_id);
+    video__forget_viewer_stats(client_id);
+}
+
+/**
+ * @brief tracks active viewer sessions and requests a keyframe when a viewer joins
+ *
+ * @param object msg -> server notification identifying the viewer and watching state
  *
  * @return void
  */
 function video__on_viewer_state(msg)
 {
+    let client_id = msg.message.client_id;
+    let viewer_id = msg.message.viewer_id;
+    let streamer = g_video_stream.role === "streamer";
+    let index = g_video_stream.watching_client_ids.indexOf(client_id);
+
     if (typeof document === "undefined")
     {
         return;
     }
 
-    let client_id = msg.message.client_id;
-    let index = g_video_stream.watching_client_ids.indexOf(client_id);
-
-    if (msg.message.is_watching == true)
+    // withdraw this offer only
+    if (streamer && !msg.message.is_watching && viewer_id)
     {
-        if (index == -1)
+        let pending = g_video_stream.pending_viewer_requests;
+        for (let i = 0; i < pending.length; i++)
+        {
+            if (pending[i].client_id === client_id && pending[i].viewer_id === viewer_id)
+            {
+                pending.splice(i, 1);
+                video__render_pending_requests();
+                break;
+            }
+        }
+    }
+
+    if (msg.message.is_watching)
+    {
+        if (index === -1)
         {
             g_video_stream.watching_client_ids.push(client_id);
         }
-        if (g_video_stream.role == "streamer")
+        if (streamer)
         {
+            if (video_active_viewer_ids.has(client_id) && video_active_viewer_ids.get(client_id) !== viewer_id)
+            {
+                video__remove_watcher(client_id);
+            }
+            video_active_viewer_ids.set(client_id, viewer_id);
             video_force_keyframe = true;
         }
     }
-    else if (index != -1)
+    else if (index !== -1)
     {
+        if (streamer)
+        {
+            // a delayed departure cannot remove a replacement in the same slot
+            if (viewer_id && video_active_viewer_ids.get(client_id) !== viewer_id)
+            {
+                return;
+            }
+            video__remove_watcher(client_id);
+        }
         g_video_stream.watching_client_ids.splice(index, 1);
     }
 
-    if (g_video_stream.role == "streamer")
+    if (streamer)
     {
         g_video_stream.viewer_count = g_video_stream.watching_client_ids.length;
-        video__refresh_popup_buttons();
+        video__refresh_watchers();
+    }
+    video__refresh_tree_icons();
+}
+
+/**
+ * @brief creates one viewer row and keeps its disconnect button focused across updates
+ *
+ * @param number client_id -> active watcher
+ * @param number viewer_id -> viewer session shown in this row
+ *
+ * @return object -> controls for this viewer
+ */
+function video__new_watcher_row(client_id, viewer_id)
+{
+    let row = {
+        element: document.createElement("div"),
+        name: document.createElement("strong"),
+        warning: document.createElement("span"),
+        details: document.createElement("span"),
+        disconnect: document.createElement("button")
+    };
+
+    row.element.className = "video-stream-watcher";
+    row.warning.className = "video-stream-watcher-warning";
+    row.warning.textContent = "\u26a0\ufe0e";
+    row.warning.setAttribute("role", "img");
+    row.details.className = "video-stream-watcher-details";
+    row.disconnect.type = "button";
+    row.disconnect.className = "button-1";
+    row.disconnect.textContent = "Disconnect";
+    row.disconnect.title = "Stop this viewer from watching. They stay in the channel.";
+    row.disconnect.onclick = function()
+    {
+        if (g_video_stream.role === "streamer" && video_watcher_rows.get(client_id) === row && video_active_viewer_ids.get(client_id) === viewer_id)
+        {
+            video__send_viewer_decision(client_id, viewer_id, false);
+        }
+    };
+
+    row.element.append(row.name, row.warning, row.details, row.disconnect);
+    video_watcher_rows.set(client_id, row);
+    return row;
+}
+
+/**
+ * @brief shows a warning next to each affected viewer and summarizes issues on the collapsed button
+ *
+ * @return void
+ */
+function video__refresh_watchers()
+{
+    let button = document.getElementById("video-stream-viewer-count");
+    let list = document.getElementById("video-stream-watchers");
+    let affected = 0;
+    let count = video_active_viewer_ids.size;
+
+    if (!button || !list)
+    {
+        return;
     }
 
-    video__refresh_tree_icons();
+    if (g_video_stream.role !== "streamer")
+    {
+        for (let client_id of video_active_viewer_ids.keys())
+        {
+            video__remove_watcher(client_id);
+        }
+        button.hidden = true;
+        button.setAttribute("aria-expanded", "false");
+        list.hidden = true;
+        return;
+    }
+
+    button.hidden = false;
+    button.disabled = count === 0;
+    if (!count)
+    {
+        list.hidden = true;
+    }
+    button.setAttribute("aria-expanded", String(!list.hidden));
+
+    for (let [client_id, viewer_id] of video_active_viewer_ids)
+    {
+        let stats = video__viewer_stats(client_id, viewer_id);
+        let impaired = stats && (stats.health === "stalled" || stats.health === "poor");
+        let row = video_watcher_rows.get(client_id);
+        let summary = "";
+
+        if (impaired)
+        {
+            affected++;
+        }
+        if (list.hidden)
+        {
+            continue;
+        }
+
+        if (!row)
+        {
+            row = video__new_watcher_row(client_id, viewer_id);
+            list.appendChild(row.element);
+        }
+        row.name.textContent = video__get_username(client_id);
+        row.name.title = row.name.textContent;
+        row.disconnect.setAttribute("aria-label", "Disconnect " + row.name.textContent + " from this stream");
+        summary = stats ? video__smoothness(stats) + " · " + stats.fps.toFixed(1) + " FPS · " + video__format_rate(stats.bytes_per_second) : "No recent playback report";
+        row.details.textContent = summary;
+        row.warning.hidden = !impaired;
+        if (impaired)
+        {
+            row.warning.title = stats.health === "stalled" ? "No frame displayed for " + (stats.stall_ms / 1000).toFixed(1) + " seconds." : "This viewer reports uneven playback. " + stats.dropped_frames + " frames dropped in the last sample.";
+            row.warning.setAttribute("aria-label", row.warning.title);
+        }
+    }
+
+    button.textContent = count + (count === 1 ? " viewer" : " viewers");
+    button.title = list.hidden ? "Show viewers" : "Hide viewers";
+    if (affected)
+    {
+        button.textContent += " · \u26a0\ufe0e " + affected;
+        button.title += ". " + affected + (affected === 1 ? " viewer reports" : " viewers report") + " playback problems.";
+    }
+    button.setAttribute("aria-label", button.textContent + ". " + button.title);
 }
 
 /**
@@ -2563,7 +3237,10 @@ function video__on_refused(msg)
 
     if (msg.message.reason == "revoked")
     {
+        video_watch_generation++;
+        video_viewer_id = undefined;
         g_video_stream.is_offered = false;
+        g_video_stream.is_decoder_supported = false;
         g_video_stream.watching_client_ids = [];
     }
 
@@ -2667,11 +3344,8 @@ function video__open_popup()
     popup.style.display = "flex";
     g_video_stream.is_popup_open = true;
 
-    if (g_video_stream.role == "viewer" && g_video_stream.is_offered == true && g_video_stream.is_watching == false)
-    {
-        video__set_popup_status(g_video_stream.is_decoder_supported ? "press connect to watch" : "checking the codec ...");
-    }
-    else if (g_video_stream.role == "viewer" && g_video_stream.is_offered != true)
+    // keep the current codec result when reopening an offer
+    if (g_video_stream.role == "viewer" && g_video_stream.is_offered != true)
     {
         video__set_popup_title(video__get_username(g_video_stream.streamer_client_id) + " is streaming");
         video__set_popup_status("waiting for the streamer to let you watch ...");
@@ -2709,9 +3383,7 @@ function video__close_popup(is_user_action)
 
     if (document.fullscreenElement != null && document.fullscreenElement.id == "video-stream-popup")
     {
-        document.exitFullscreen().catch(function()
-        {
-        });
+        document.exitFullscreen().catch(function() {});
     }
 
     popup.style.display = "none";
@@ -2728,7 +3400,6 @@ function video__refresh_popup_buttons()
     let connect = document.getElementById("video-stream-connect-button");
     let disconnect = document.getElementById("video-stream-disconnect-button");
     let stop = document.getElementById("video-stream-stop-button");
-    let count = document.getElementById("video-stream-viewer-count");
     let volume_label = document.getElementById("video-stream-sound-volume-label");
     let monitor_label = document.getElementById("video-stream-monitor-label");
     let settings = document.getElementById("video-stream-settings");
@@ -2760,14 +3431,7 @@ function video__refresh_popup_buttons()
         monitor_label.style.display = (g_video_stream.role == "streamer" && g_video_stream.source == "file" && g_video_stream.is_sound_included == true) ? "" : "none";
     }
 
-    if (g_video_stream.role == "streamer")
-    {
-        count.textContent = g_video_stream.viewer_count + (g_video_stream.viewer_count == 1 ? " viewer" : " viewers");
-    }
-    else
-    {
-        count.textContent = "";
-    }
+    video__update_throughput();
 }
 
 /**
@@ -2878,9 +3542,7 @@ function video__toggle_fullscreen()
 
     if (document.fullscreenElement != null)
     {
-        document.exitFullscreen().catch(function()
-        {
-        });
+        document.exitFullscreen().catch(function() {});
         return;
     }
 

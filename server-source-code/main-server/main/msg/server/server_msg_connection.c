@@ -1,8 +1,8 @@
+// this file sends login replies, client lists, connection notices and keepalive replies
+
 #include "../../clib/clib.h"
 #include "../../core/channel_groups.h"
 #include "../../core/channel.h"
-// this file sends login replies, client lists, connection notices and keepalive replies
-
 #include "server_msg.h"
 #include "../../base.h"
 #include "../../crypto/crypto_metadata.h"
@@ -10,9 +10,10 @@
 #include "../../util.h"
 #include "../../../third-party/eteran-cvector/cvector.h"
 #include "../../../third-party/rxi-log/log.h"
-#include "../../../third-party/mbedtls-3.6.6/include/mbedtls/platform_util.h"
+#include <mbedtls/platform_util.h>
 #include <limits.h>
 
+// local structs
 typedef struct listed_client_t
 {
     uint64 client_id;
@@ -26,7 +27,7 @@ typedef struct listed_client_t
     boole has_music_keys;
     boole include_music_keys;
     music_bot_audio_keys_t music_keys;
-    int *group_ids;
+    int32 *group_ids;
     uint64 group_count;
     char username[USERNAME_MAX_LENGTH];
     char identity_hash[IDENTITY_HASH_MAX_LENGTH];
@@ -45,16 +46,16 @@ typedef struct outgoing_client_list_t
     listed_client_t clients[];
 } outgoing_client_list_t;
 
-// declarations
-static char *_server_msg_connection_internal__encode_client_list(void *context, size_t *size);
+// static function declarations
+static char *_server_msg_connection_internal__encode_client_list(void *context, uint64 *size);
 static void _server_msg_connection_internal__release_client_list(void *context);
 
 /**
  * @brief announces the required RSA size when is_minimum_rsa_key_bits_announced allows it
  *
- * @attention sent in PLAINTEXT on purpose: the key is rejected before the diffie-hellman exchange completes, so there is no shared secret to encrypt with yet. the message carries nothing secret - only the already-public policy the admin chose to publish
- *
  * @param client_t* receiver -> the rejected client
+ *
+ * @attention send only the published key size policy because the key exchange has not completed
  *
  * @return void
  */
@@ -65,6 +66,7 @@ void server_msg__connection__send_rsa_key_too_weak_to_single_client(client_t *re
     cJSON *message = NULL_POINTER;
 
     // build weak key message
+    DBG_SERVER_MESSAGE log_info("Announcing the minimum RSA size");
     root = server_msg__delivery__new_message("rsa_key_too_weak", &message);
     cJSON_AddNumberToObject(message, "minimum_rsa_key_bits", (double)g_server_settings.minimum_rsa_key_bits);
 
@@ -121,14 +123,11 @@ void server_msg__connection__send_public_key_challenge_to_single_client(client_t
 }
 
 /**
- * @brief part of authentication process. Sends authentication status to client along with
- *        information whether server is using voice chan and stun port , for UDP voice chat to set
- *        on clients side
+ * @brief sends the login result and the server's voice connection settings
  *
  * @param client_t* receiver -> the client that receives it
  *
  * @return void
- *
  */
 void server_msg__connection__send_authentication_status_to_single_client(client_t *receiver)
 {
@@ -172,7 +171,7 @@ void server_msg__connection__send_authentication_status_to_single_client(client_
     cJSON_AddBoolToObject(message, "is_avatar_upload_allowed", g_server_settings.is_avatar_upload_allowed);
     cJSON_AddBoolToObject(message, "is_typing_indicator_allowed", g_server_settings.is_typing_indicator_allowed);
 
-    // rename policy travels in-protocol so the receiver can grey its rename input out when users may not rename
+    // tell the client whether renaming is available
     cJSON_AddBoolToObject(message, "is_client_rename_allowed", g_server_settings.is_client_rename_allowed);
     cJSON_AddBoolToObject(message, "is_link_preview_allowed", g_server_settings.is_link_preview_allowed);
     cJSON_AddNumberToObject(message, "avatar_max_size", (double)g_server_settings.avatar_max_size_bytes);
@@ -182,10 +181,12 @@ void server_msg__connection__send_authentication_status_to_single_client(client_
 
     // chat file policy: the receiver refuses oversize/forbidden files itself, with a reason, before uploading
     server_msg__server_settings__add_attachment_receive_policy(message);
+    cJSON_AddBoolToObject(message, "is_private_messaging_allowed", g_server_settings.is_private_messaging_allowed);
     cJSON_AddBoolToObject(message, "is_file_upload_allowed", g_server_settings.is_file_upload_allowed);
     cJSON_AddNumberToObject(message, "file_upload_max_size", (double)g_server_settings.file_upload_max_size_bytes);
     cJSON_AddNumberToObject(message, "chat_picture_max_size", (double)g_server_settings.chat_picture_max_size_bytes);
     cJSON_AddBoolToObject(message, "is_chat_picture_allowed", g_server_settings.is_chat_picture_allowed);
+    cJSON_AddStringToObject(message, "chat_picture_scope", g_server_settings.chat_picture_scope);
 
     // a masquerading tunnel cannot report the visitor's reflexive address
     // clients initiate ICE toward our explicitly advertised public candidates instead
@@ -197,153 +198,11 @@ void server_msg__connection__send_authentication_status_to_single_client(client_
 }
 
 /**
- * @brief builds and encrypts the copied client list without taking the clients lock
- *
- * @param void* context -> client details and connection keys copied during login
- * @param size_t* size -> receives the encrypted message length
- *
- * @return char* -> encrypted message owned by the outgoing queue, or NULL_POINTER
- */
-static char *_server_msg_connection_internal__encode_client_list(void *context, size_t *size)
-{
-    outgoing_client_list_t *outgoing = context;
-    cJSON *root = NULL_POINTER;
-    cJSON *message = NULL_POINTER;
-    cJSON *json_client_array = NULL_POINTER;
-    cJSON *json_group_ids_array = NULL_POINTER;
-    listed_client_t *client_in_loop = NULL_POINTER;
-    cJSON *single_client = NULL_POINTER;
-    cJSON *music_keys = NULL_POINTER;
-    char key_hex[65] = { 0 };
-    char *plaintext = NULL_POINTER;
-    char *encoded = NULL_POINTER;
-    int64 encoded_size = 0;
-    uint64 key_index = 0;
-    uint64 byte_index = 0;
-    uint64 x = 0;
-
-    // write the debug log
-    DBG_SERVER_MESSAGE_HIGH_LVL_PERSPECTIVE log_info("%s", __func__);
-
-    // create client list message
-    root = server_msg__delivery__new_message("client_list", &message);
-    json_client_array = cJSON_CreateArray();
-
-    // create array of clients
-    for (x = 0; x < outgoing->count; x++)
-    {
-        // add username and key
-        client_in_loop = &outgoing->clients[x];
-        single_client = cJSON_CreateObject();
-        cJSON_AddStringToObject(single_client, "username", client_in_loop->username);
-        cJSON_AddStringToObject(single_client, "public_key", client_in_loop->public_key);
-
-        // add the channel ids
-        cJSON_AddNumberToObject(single_client, "channel_id", (double)client_in_loop->channel_id);
-        cJSON_AddNumberToObject(single_client, "channel_group_id", client_in_loop->channel_group_id);
-
-        // add the client id
-        cJSON_AddNumberToObject(single_client, "client_id", (double)client_in_loop->client_id);
-
-        // add music bot data
-        cJSON_AddBoolToObject(single_client, "is_music_bot", client_in_loop->is_music_bot);
-        if (client_in_loop->has_music_keys == TRUE)
-        {
-            cJSON_AddNumberToObject(single_client, "music_bot_encryption", 1);
-        }
-
-        // add keys as hex
-        if (client_in_loop->include_music_keys == TRUE)
-        {
-            music_keys = cJSON_AddArrayToObject(single_client, "music_bot_keys");
-            for (key_index = 0; key_index < 4; key_index++)
-            {
-                for (byte_index = 0; byte_index < 32; byte_index++)
-                {
-                    clib__string_format(key_hex + byte_index * 2, 3, "%02x", client_in_loop->music_keys.keys[key_index][byte_index]);
-                }
-                util__json_add_owned_array(music_keys, cJSON_CreateString(key_hex));
-            }
-        }
-
-        // add the audio state
-        cJSON_AddNumberToObject(single_client, "audio_state", (double)client_in_loop->audio_state);
-
-        // add the group ids
-        if (client_in_loop->group_ids != NULL_POINTER)
-        {
-            json_group_ids_array = cJSON_CreateIntArray(client_in_loop->group_ids, (int)client_in_loop->group_count);
-            util__json_add_owned_object(single_client, "group_ids", json_group_ids_array);
-        }
-        else
-        {
-            json_group_ids_array = cJSON_CreateArray();
-            util__json_add_owned_object(single_client, "group_ids", json_group_ids_array);
-        }
-
-        // add the idle flag
-        cJSON_AddBoolToObject(single_client, "is_idle", client_in_loop->is_idle);
-
-        // add the identity hash
-        cJSON_AddStringToObject(single_client, "identity_hash", client_in_loop->identity_hash);
-
-        // property country_iso_code will always be part of response; empty for an unknown country,
-        // whenever flags are not displayed, and for an admin when admin flags are kept private
-        cJSON_AddStringToObject(single_client, "country_iso_code", client_in_loop->country_iso_code);
-
-        // a stream already running when somebody logs in: the list is the only place a late
-        // joiner can learn about it, start_song_stream went out before the joiner was here
-        cJSON_AddBoolToObject(single_client, "is_streaming_song", client_in_loop->is_streaming_song);
-        cJSON_AddBoolToObject(single_client, "is_streaming_video", client_in_loop->is_streaming_video);
-        cJSON_AddStringToObject(single_client, "song_name", client_in_loop->song_name);
-
-        // add client to array
-        util__json_add_owned_array(json_client_array, single_client);
-    }
-
-    // add clients and username
-    util__json_add_owned_object(message, "clients", json_client_array);
-    cJSON_AddStringToObject(message, "local_username", outgoing->local_username);
-
-    // convert to text, encrypt
-    plaintext = cJSON_PrintUnformatted(root);
-    if (plaintext != NULL_POINTER)
-    {
-        encoded = crypto_metadata__encrypt_for_connection(plaintext, &encoded_size, &outgoing->session, outgoing->passwords);
-    }
-
-    // free text and message
-    cJSON_free(plaintext);
-    cJSON_Delete(root);
-
-    // set the result size
-    *size = encoded_size > 0 ? (uint64)encoded_size - 1 : 0;
-    return encoded;
-}
-
-/**
- * @brief erases and frees the client-list copy, including its copied connection and music keys
- *
- * @param void* context -> client-list copy owned by the outgoing queue
- *
- * @return void
- */
-static void _server_msg_connection_internal__release_client_list(void *context)
-{
-    outgoing_client_list_t *outgoing = context;
-    uint64 allocation_size = outgoing->allocation_size;
-
-    // erase and free copy
-    crypto_metadata__release_passwords(outgoing->passwords);
-    mbedtls_platform_zeroize(outgoing, allocation_size);
-    memorymanager__free((nuint)outgoing);
-}
-
-/**
  * @brief copies the visible client details so a worker can build the login list later
  *
  * @param client_t* receiver -> newly authenticated client receiving the list
- * @attention the caller holds the clients and channels locks. The queued copy contains no pointers to live client records, so disconnects cannot change it
+ *
+ * @attention the caller holds the clients and channels locks until the client data is copied
  *
  * @return void
  */
@@ -352,11 +211,13 @@ void server_msg__connection__send_client_list_to_single_client(client_t *receive
     outgoing_client_list_t *outgoing = NULL_POINTER;
     listed_client_t *listed = NULL_POINTER;
     client_t *client = NULL_POINTER;
-    uint64 allocation_size = sizeof(outgoing_client_list_t);
+    uint64 allocation_size = 0;
     uint64 group_count = 0;
     uint64 count = 0;
     uint64 i = 0;
-    int *groups = NULL_POINTER;
+    int32 *groups = NULL_POINTER;
+
+    allocation_size = sizeof(outgoing_client_list_t);
 
     // count clients and size
     for (i = 0; i < g_server_settings.max_client_count; i++)
@@ -370,14 +231,14 @@ void server_msg__connection__send_client_list_to_single_client(client_t *receive
 
         // check the size limits
         group_count = g_server_settings.is_permission_system_enabled ? cvector_size(client->group_ids) : 0;
-        if (group_count > INT_MAX || allocation_size > SIZE_MAX - sizeof(listed_client_t) || group_count > (SIZE_MAX - allocation_size - sizeof(listed_client_t)) / sizeof(int))
+        if (group_count > INT_MAX || allocation_size > SIZE_MAX - sizeof(listed_client_t) || group_count > (SIZE_MAX - allocation_size - sizeof(listed_client_t)) / sizeof(int32))
         {
             ws_abort_client(receiver->p_ws_connection);
             return;
         }
 
         // add to the totals
-        allocation_size += sizeof(listed_client_t) + group_count * sizeof(int);
+        allocation_size += sizeof(listed_client_t) + group_count * sizeof(int32);
         count++;
     }
 
@@ -402,7 +263,7 @@ void server_msg__connection__send_client_list_to_single_client(client_t *receive
     outgoing->session = receiver->session_keys;
     outgoing->passwords = crypto_metadata__retain_passwords(receiver->password_keys);
     clib__memcpy(outgoing->local_username, receiver->username, sizeof(outgoing->local_username));
-    groups = (int *)(outgoing->clients + count);
+    groups = (int32 *)(outgoing->clients + count);
     count = 0;
 
     // copy every listed client
@@ -438,7 +299,7 @@ void server_msg__connection__send_client_list_to_single_client(client_t *receive
         if (listed->group_count != 0)
         {
             listed->group_ids = groups;
-            clib__memcpy(groups, client->group_ids, (uint64)listed->group_count * sizeof(int));
+            clib__memcpy(groups, client->group_ids, (uint64)listed->group_count * sizeof(int32));
             groups += listed->group_count;
         }
 
@@ -468,6 +329,7 @@ void server_msg__connection__send_client_list_to_single_client(client_t *receive
     }
 
     // queue the list copy
+    DBG_SERVER_MESSAGE log_info("Submitting login client list");
     ws_queue_text(receiver->p_ws_connection, outgoing, allocation_size * 6 + 8192, _server_msg_connection_internal__encode_client_list, _server_msg_connection_internal__release_client_list, server_msg__delivery__release_encoded_text);
 }
 
@@ -476,10 +338,7 @@ void server_msg__connection__send_client_list_to_single_client(client_t *receive
  *
  * @param client_t* subject -> the client that connected
  *
- * @attention it doesnt need readlock, already called within writelock in msg/client/
- *
- * recipients in other channels must not receive active microphone state or
- * music bot keys. Those recipients receive a separate version of the message
+ * @attention the caller holds the clients write lock
  *
  * @return void
  */
@@ -491,7 +350,7 @@ void server_msg__connection__send_client_connect_message_to_all_clients(client_t
     cJSON *json_group_ids_array = NULL_POINTER;
     uint64 x = 0;
     client_t *client_in_loop = NULL_POINTER;
-    char *texts[8] = { 0 };
+    server_msg_shared_text_t *texts[8] = { 0 };
     uint64 variant = 0;
     int64 audio_state_to_send = 0;
     boole is_location_visible = FALSE;
@@ -549,15 +408,15 @@ void server_msg__connection__send_client_connect_message_to_all_clients(client_t
         // reuse the built text
         if (texts[variant] != NULL_POINTER)
         {
-            server_msg__delivery__send_text_to_client(client_in_loop, texts[variant]);
+            server_msg__delivery__queue_shared_text(client_in_loop, texts[variant], FALSE);
             continue;
         }
 
         // create client connect message
         root = server_msg__delivery__new_message("client_connect", &message);
 
-        // carry the connecting client's groups so identity-restored groups show up on join without a page reload
-        json_group_ids_array = cJSON_CreateIntArray(subject->group_ids, g_server_settings.is_permission_system_enabled ? (int)cvector_size(subject->group_ids) : 0);
+        // include restored group membership at login
+        json_group_ids_array = cJSON_CreateIntArray(subject->group_ids, g_server_settings.is_permission_system_enabled ? (int32)cvector_size(subject->group_ids) : 0);
 
         // add keys, name, ids
         server_msg__musicbot__add_keys(message, client_in_loop, subject);
@@ -573,8 +432,7 @@ void server_msg__connection__send_client_connect_message_to_all_clients(client_t
         // choose the audio state
         audio_state_to_send = subject->audio_state;
 
-        // only send the "PUSH_TO_TALK_ACTIVE" state to the connected client for other clients in the same channel as the client (the root channel in this case)
-        // privacy reasons
+        // share active microphone states only within the receiver's channel
         if (subject->audio_state == AUDIO_STATE__PUSH_TO_TALK_ACTIVE && client_in_loop->channel_id != subject->channel_id)
         {
             audio_state_to_send = AUDIO_STATE__PUSH_TO_TALK_ENABLED;
@@ -586,10 +444,10 @@ void server_msg__connection__send_client_connect_message_to_all_clients(client_t
         util__json_add_owned_object(message, "group_ids", json_group_ids_array);
 
         // store and send text
-        texts[variant] = cJSON_PrintUnformatted(root);
+        texts[variant] = server_msg__delivery__prepare_shared_text(root);
         if (texts[variant] != NULL_POINTER)
         {
-            server_msg__delivery__send_text_to_client(client_in_loop, texts[variant]);
+            server_msg__delivery__queue_shared_text(client_in_loop, texts[variant], FALSE);
         }
         cJSON_Delete(root);
     }
@@ -597,7 +455,7 @@ void server_msg__connection__send_client_connect_message_to_all_clients(client_t
     // free the stored texts
     for (variant = 0; variant < 8; variant++)
     {
-        cJSON_free(texts[variant]);
+        server_msg__delivery__release_shared_text(texts[variant]);
     }
 }
 
@@ -614,8 +472,7 @@ void server_msg__connection__send_connection_check_response_to_single_client(cli
 }
 
 /**
- * @brief tells a returning client that its session was adopted (fast reconnect), so it keeps its
- *        state and treats the lists that follow as a refresh. sent before authentication_status
+ * @brief tells a returning client to keep its session and refresh its lists
  *
  * @param client_t* receiver -> the resumed session, already carrying the new socket
  *
@@ -647,7 +504,7 @@ void server_msg__connection__send_fast_reconnect_ok_to_single_client(client_t *r
  * @param uint64 client_index -> array index of the disconnected client
  * @param const char* reason -> disconnection reason, or NULL to omit it
  *
- * @attention used within acquired write lock for clients_array
+ * @attention the caller holds the clients write lock
  *
  * @return void
  */
@@ -674,4 +531,150 @@ void server_msg__connection__send_client_disconnect_message_to_all_clients(uint6
 
     // free the message
     cJSON_Delete(root);
+}
+
+/**
+ * @brief builds and encrypts the copied client list without taking the clients lock
+ *
+ * @param void* context -> client details and connection keys copied during login
+ * @param uint64* size -> receives the encrypted message length
+ *
+ * @return char* -> encrypted message owned by the outgoing queue, or NULL_POINTER
+ */
+static char *_server_msg_connection_internal__encode_client_list(void *context, uint64 *size)
+{
+    outgoing_client_list_t *outgoing = NULL_POINTER;
+    cJSON *root = NULL_POINTER;
+    cJSON *message = NULL_POINTER;
+    cJSON *json_client_array = NULL_POINTER;
+    cJSON *json_group_ids_array = NULL_POINTER;
+    listed_client_t *client_in_loop = NULL_POINTER;
+    cJSON *single_client = NULL_POINTER;
+    cJSON *music_keys = NULL_POINTER;
+    char key_hex[65] = { 0 };
+    char *plaintext = NULL_POINTER;
+    char *encoded = NULL_POINTER;
+    int64 encoded_size = 0;
+    uint64 key_index = 0;
+    uint64 byte_index = 0;
+    uint64 x = 0;
+
+    outgoing = context;
+
+    // write the debug log
+    DBG_SERVER_MESSAGE_HIGH_LVL_PERSPECTIVE log_info("%s", __func__);
+
+    // create client list message
+    root = server_msg__delivery__new_message("client_list", &message);
+    json_client_array = cJSON_CreateArray();
+
+    // create array of clients
+    for (x = 0; x < outgoing->count; x++)
+    {
+        // add username and key
+        client_in_loop = &outgoing->clients[x];
+        single_client = cJSON_CreateObject();
+        cJSON_AddStringToObject(single_client, "username", client_in_loop->username);
+        cJSON_AddStringToObject(single_client, "public_key", client_in_loop->public_key);
+
+        // add the channel ids
+        cJSON_AddNumberToObject(single_client, "channel_id", (double)client_in_loop->channel_id);
+        cJSON_AddNumberToObject(single_client, "channel_group_id", client_in_loop->channel_group_id);
+
+        // add the client id
+        cJSON_AddNumberToObject(single_client, "client_id", (double)client_in_loop->client_id);
+
+        // add music bot data
+        cJSON_AddBoolToObject(single_client, "is_music_bot", client_in_loop->is_music_bot);
+        if (client_in_loop->has_music_keys == TRUE)
+        {
+            cJSON_AddNumberToObject(single_client, "music_bot_encryption", 1);
+        }
+
+        // add keys as hex
+        if (client_in_loop->include_music_keys == TRUE)
+        {
+            music_keys = cJSON_AddArrayToObject(single_client, "music_bot_keys");
+            for (key_index = 0; key_index < 4; key_index++)
+            {
+                for (byte_index = 0; byte_index < 32; byte_index++)
+                {
+                    clib__string_format(key_hex + byte_index * 2, 3, "%02x", client_in_loop->music_keys.keys[key_index][byte_index]);
+                }
+                util__json_add_owned_array(music_keys, cJSON_CreateString(key_hex));
+            }
+        }
+
+        // add the audio state
+        cJSON_AddNumberToObject(single_client, "audio_state", (double)client_in_loop->audio_state);
+
+        // add the group ids
+        if (client_in_loop->group_ids != NULL_POINTER)
+        {
+            json_group_ids_array = cJSON_CreateIntArray(client_in_loop->group_ids, (int32)client_in_loop->group_count);
+            util__json_add_owned_object(single_client, "group_ids", json_group_ids_array);
+        }
+        else
+        {
+            json_group_ids_array = cJSON_CreateArray();
+            util__json_add_owned_object(single_client, "group_ids", json_group_ids_array);
+        }
+
+        // add the idle flag
+        cJSON_AddBoolToObject(single_client, "is_idle", client_in_loop->is_idle);
+
+        // add the identity hash
+        cJSON_AddStringToObject(single_client, "identity_hash", client_in_loop->identity_hash);
+
+        // leave the country code empty when unknown or hidden
+        cJSON_AddStringToObject(single_client, "country_iso_code", client_in_loop->country_iso_code);
+
+        // include streams that started before the receiver joined
+        cJSON_AddBoolToObject(single_client, "is_streaming_song", client_in_loop->is_streaming_song);
+        cJSON_AddBoolToObject(single_client, "is_streaming_video", client_in_loop->is_streaming_video);
+        cJSON_AddStringToObject(single_client, "song_name", client_in_loop->song_name);
+
+        // add client to array
+        util__json_add_owned_array(json_client_array, single_client);
+    }
+
+    // add clients and username
+    util__json_add_owned_object(message, "clients", json_client_array);
+    cJSON_AddStringToObject(message, "local_username", outgoing->local_username);
+
+    // convert to text, encrypt
+    plaintext = cJSON_PrintUnformatted(root);
+    if (plaintext != NULL_POINTER)
+    {
+        encoded = crypto_metadata__encrypt_for_connection(plaintext, &encoded_size, &outgoing->session, outgoing->passwords);
+    }
+
+    // free text and message
+    cJSON_free(plaintext);
+    cJSON_Delete(root);
+
+    // set the result size
+    *size = encoded_size > 0 ? (uint64)encoded_size - 1 : 0;
+    return encoded;
+}
+
+/**
+ * @brief erases and frees the client list copy, including its copied connection and music keys
+ *
+ * @param void* context -> client list copy owned by the outgoing queue
+ *
+ * @return void
+ */
+static void _server_msg_connection_internal__release_client_list(void *context)
+{
+    outgoing_client_list_t *outgoing = NULL_POINTER;
+    uint64 allocation_size = 0;
+
+    outgoing = context;
+    allocation_size = outgoing->allocation_size;
+
+    // erase and free copy
+    crypto_metadata__release_passwords(outgoing->passwords);
+    mbedtls_platform_zeroize(outgoing, allocation_size);
+    memorymanager__free((nuint)outgoing);
 }

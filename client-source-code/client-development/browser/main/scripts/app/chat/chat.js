@@ -13,6 +13,8 @@ var picture_preparation = null;
 var picture_operation_sequence = 0;
 var chat_peer_local_state = new Map();
 var chat_last_delivery_by_context = new Map();
+var chat_pending_offline_messages = new Map();
+var chat_offline_message_sequence = 0;
 
 /**
  * @brief finds the conversation key for a retained text or attachment delivery
@@ -154,8 +156,7 @@ function chat__resolve_direct_sender(frame)
         return null;
     }
     const source = retained || client;
-    const sender =
-    {
+    const sender = {
         client: client,
         client_id: client ? client.client_id : null,
         public_key: source.public_key || "",
@@ -258,13 +259,13 @@ function chat__ensure_direct_context(sender)
  */
 function chat__record_direct_activity(sender, message_id)
 {
-    android_host__notify({type: "chat_activity", sender_id: sender.client_id, username: sender.username, context_id: sender.context_id});
+    android_host__notify({ type: "chat_activity", sender_id: sender.client_id, username: sender.username, context_id: sender.context_id });
     if (sender.client == null)
     {
         UI.schedule_member_list_sync();
         return;
     }
-    if (g_current_chat_context_id !== sender.context_id || typeof process !== "undefined")
+    if (g_current_chat_context_id !== sender.context_id || typeof process !== "undefined" || chat__is_inbox_visible())
     {
         chat__increment_unread_count(sender.client_id);
         if (message_id != null)
@@ -350,7 +351,7 @@ function chat__snapshot_peer_states()
     }
     return Array.from(states, function(entry)
     {
-        return Object.assign({key: entry[0]}, entry[1]);
+        return Object.assign({ key: entry[0] }, entry[1]);
     });
 }
 
@@ -486,12 +487,12 @@ function chat__reconcile_private_contexts()
             const base = next;
             let suffix = 0;
             while (g_chat_context_array.some(function(candidate)
-            {
-                return candidate !== context && candidate.chat_context_id === next;
-            }) || moves.some(function(move)
-            {
-                return move.next === next;
-            }))
+                {
+                    return candidate !== context && candidate.chat_context_id === next;
+                }) || moves.some(function(move)
+                {
+                    return move.next === next;
+                }))
             {
                 next = base + "-" + (++suffix);
             }
@@ -538,11 +539,11 @@ function chat__reconcile_private_contexts()
     }
 }
 
-var UPLOAD_ACK_TIMEOUT_MS = 300000;   // a slow 10mb upload legitimately takes minutes
+var UPLOAD_ACK_TIMEOUT_MS = 300000; // a slow 10mb upload legitimately takes minutes
 
-var TYPING_SEND_INTERVAL_MS = 3000;   // at most one message per 3s of continuous typing
+var TYPING_SEND_INTERVAL_MS = 3000; // at most one message per 3s of continuous typing
 
-var TYPING_EXPIRY_MS = 6000;          // twice the send interval, so one lost message does not flicker
+var TYPING_EXPIRY_MS = 6000; // twice the send interval, so one lost message does not flicker
 
 var CHANNEL_CONTEXT_SEND_WARNING = "Join this channel before sending messages or attachments.";
 
@@ -554,7 +555,9 @@ var seen_state_by_context = {};
 
 // retain receipts for private messages until their conversation is read
 var unreceipted_messages_by_sender = {};
-var chat_scroll_pending = false;
+var chat_scroll_pending = null;
+var chat_drafts = new WeakMap();
+var chat_positions = new WeakMap();
 
 /**
  * @brief uses the current theme's text style for displayed messages when the local setting is on
@@ -686,7 +689,7 @@ function chat__promote_offline_chat_context_state(client)
     // if we were reading or typing in it, keep sending live from now on
     if (promotion.was_open == true)
     {
-        chat_files__cancel_pending_read();
+        chat__cancel_pending_composer_actions();
         g_current_chat_context_id = live_context_id;
         chat_replies__refresh();
         g_chat_message_receiver_type = "user";
@@ -745,20 +748,18 @@ function chat__picture_preparation_failed(result)
         image.classList.add("message-send-failed");
         image.title = "Picture not sent. Select it again to retry.";
     }
-    // do not overwrite a newer draft or put this picture into a different conversation
-    if (g_current_chat_context_id === failed.context_id && !g_base64_picture_string_to_send && !g_pending_chat_file && !document.getElementById("chat-input-container-text-input").value)
+    // restore only the picture
+    const retry = image && image.closest(".chat-context") === document.getElementById(g_current_chat_context_id) &&
+        !g_base64_picture_string_to_send && !g_pending_chat_file && !chat_files_pending_reader && !chat_channel_keys_wait;
+    if (retry)
     {
-        g_base64_picture_string_to_send = failed.picture;
-        document.getElementById("chat-input-container-text-input").value = failed.text;
-        const preview = document.getElementById("image-upload-preview");
-        preview.style.backgroundImage = 'url("' + failed.picture + '")';
-        preview.style.display = "block";
+        chat_files__show_pending_chat_picture(failed.picture);
         if (typeof UI.sync_chat_input_state === "function")
         {
             UI.sync_chat_input_state();
         }
     }
-    utils__custom_alert("The picture could not be encrypted and was not sent. Your picture is ready to retry.");
+    utils__custom_alert(retry ? "Picture not sent. You can try again." : "Picture not sent. Select it again to retry.");
 }
 
 /**
@@ -1042,7 +1043,8 @@ function chat__send_pending_chat_file(receiver_type)
     {
         chat__clear_seen_indicator_for_client(g_chat_message_receiver_id);
 
-        g_data_processing_worker.postMessage({
+        g_data_processing_worker.postMessage(
+        {
             type: "mainthread__create_direct_chat_file",
             file: file,
             receiver_public_key: receiver_public_key,
@@ -1052,7 +1054,8 @@ function chat__send_pending_chat_file(receiver_type)
     }
     else
     {
-        g_data_processing_worker.postMessage({
+        g_data_processing_worker.postMessage(
+        {
             type: "mainthread__create_channel_chat_file",
             file: file,
             current_channel_keys: g_current_channel_keys,
@@ -1088,6 +1091,11 @@ function chat__send_composed_chat_message(target)
 {
     if (target === "channel" && !chat__can_send_to_selected_channel())
     {
+        return;
+    }
+    if (g_base64_picture_string_to_send && !chat_files__can_send_picture())
+    {
+        utils__custom_alert("pictures are disabled in this chat");
         return;
     }
     if (g_pending_chat_file != null)
@@ -1136,7 +1144,6 @@ function chat__send_composed_chat_message(target)
     }
 
     let chat_context = document.getElementById(g_current_chat_context_id);
-    text_input.value = "";
     let sender_html = android_host__generate_message_sender_html(g_local_client_id, g_local_username);
     let time_html = new Date().toLocaleTimeString();
 
@@ -1150,22 +1157,16 @@ function chat__send_composed_chat_message(target)
         let picture_html = "<img class='imgnotsentyet local-client-chat-picture-img chat-picture-img' data-single-chat-message-local-message-id='" + g_local_message_id + "' data-single-chat-message-server-message-id='unspecified' src=" + g_base64_picture_string_to_send + "></img>";
         chat__append_local_chat_message_block(chat_context, sender_html, time_html, picture_html);
 
-        document.getElementById("image-upload-preview").style.backgroundImage = "";
-        document.getElementById("image-upload-preview").style.display = "none";
-
         // lock before picture encryption starts so a second send cannot replace it
         g_is_file_being_uploaded = true;
         const operation_id = ++picture_operation_sequence;
-        picture_preparation =
-        {
+        picture_preparation = {
             operation_id: operation_id,
             local_message_id: g_local_message_id,
-            context_id: g_current_chat_context_id,
             picture: g_base64_picture_string_to_send,
-            text: chat_message_to_send_value,
             timer: setTimeout(function()
             {
-                chat__picture_preparation_failed({operation_id: operation_id});
+                chat__picture_preparation_failed({ operation_id: operation_id });
             }, 120000)
         };
         document.getElementById("upload-progress-overlay").style.display = "block";
@@ -1173,7 +1174,8 @@ function chat__send_composed_chat_message(target)
 
         if (target == "user")
         {
-            g_data_processing_worker.postMessage({
+            g_data_processing_worker.postMessage(
+            {
                 type: "mainthread__create_direct_chat_picture",
                 operation_id: operation_id,
                 base64_picture_string_to_send: g_base64_picture_string_to_send,
@@ -1184,7 +1186,8 @@ function chat__send_composed_chat_message(target)
         }
         else
         {
-            g_data_processing_worker.postMessage({
+            g_data_processing_worker.postMessage(
+            {
                 type: "mainthread__create_channel_chat_picture",
                 operation_id: operation_id,
                 base64_picture_string_to_send: g_base64_picture_string_to_send,
@@ -1194,14 +1197,16 @@ function chat__send_composed_chat_message(target)
             });
         }
 
-        g_base64_picture_string_to_send = "";
+        chat_files__show_pending_chat_picture("");
     }
     else
     {
+        text_input.value = "";
         // the server never sees the font or color, they travel inside the encrypted body
         let reaction_id = chat_reactions__new_id();
         let reply_to = chat_replies__take(chat_context);
-        let actual_chat_message_to_send_value = JSON.stringify({
+        let actual_chat_message_to_send_value = JSON.stringify(
+        {
             reaction_id: reaction_id,
             reply_to: reply_to,
             font: g_selected_font,
@@ -1218,7 +1223,8 @@ function chat__send_composed_chat_message(target)
 
         if (target == "user")
         {
-            g_data_processing_worker.postMessage({
+            g_data_processing_worker.postMessage(
+            {
                 type: "mainthread__create_direct_chat_message",
                 chat_message_value: actual_chat_message_to_send_value,
                 receiver_public_key: receiver_public_key,
@@ -1228,7 +1234,8 @@ function chat__send_composed_chat_message(target)
         }
         else
         {
-            g_data_processing_worker.postMessage({
+            g_data_processing_worker.postMessage(
+            {
                 type: "mainthread__create_channel_chat_message",
                 chat_message_to_send_value: actual_chat_message_to_send_value,
                 current_channel_keys: g_current_channel_keys,
@@ -1334,16 +1341,20 @@ function chat__scroll_chat_to_end(is_forced)
         container.scrollTop = container.scrollHeight;
         return;
     }
-    if (chat_scroll_pending)
+    const context = document.getElementById(g_current_chat_context_id);
+    if (!context || chat_scroll_pending === context)
     {
         return;
     }
-    // scroll once for messages arriving together. reading the height after
-    // every message makes the browser lay out the whole chat repeatedly
-    chat_scroll_pending = true;
+    // combine scroll requests for the current conversation
+    chat_scroll_pending = context;
     (typeof requestAnimationFrame === "function" ? requestAnimationFrame : setTimeout)(function()
     {
-        chat_scroll_pending = false;
+        if (chat_scroll_pending !== context)
+        {
+            return;
+        }
+        chat_scroll_pending = null;
         if (container.isConnected && g_auto_scroll_chat_to_end && !(typeof chat_history__is_search_open === "function" && chat_history__is_search_open()))
         {
             container.scrollTop = container.scrollHeight;
@@ -1414,7 +1425,9 @@ function chat__send_direct_chat_message()
 /**
  * @brief encrypts a message for a saved identity and asks the server to hold it until that user returns
  *
- * @param offline_contact saved recipient and their public key
+ * @param object offline_contact -> saved recipient and their public key
+ *
+ * @return void
  */
 function chat__send_offline_chat_message(offline_contact)
 {
@@ -1423,15 +1436,17 @@ function chat__send_offline_chat_message(offline_contact)
         utils__custom_alert("insufficient permissions");
         return;
     }
-    let chat_message_to_send_value = chat__normalize_composed_text(document.getElementById('chat-input-container-text-input').value);
-    document.getElementById('chat-input-container-text-input').value = "";
-
-    if (chat_message_to_send_value.trim().length == 0)
+    const input = document.getElementById("chat-input-container-text-input");
+    const context_id = "chat-context-offline-" + offline_contact.identity_hash;
+    const context = document.getElementById(context_id);
+    const chat_message_to_send_value = chat__normalize_composed_text(input.value);
+    if (!chat_message_to_send_value || !context)
     {
         return;
     }
 
-    let context_id = "chat-context-offline-" + offline_contact.identity_hash;
+    const local_message_id = ++chat_offline_message_sequence;
+    input.value = "";
 
     let actual_data_to_send = {
         reaction_id: chat_reactions__new_id(),
@@ -1442,9 +1457,7 @@ function chat__send_offline_chat_message(offline_contact)
         value: chat_message_to_send_value
     };
 
-    if (document.getElementById(context_id) != null)
-    {
-        let html_to_append = "<div class=\"single-chat-message\">\n\
+    let html_to_append = "<div class=\"single-chat-message\">\n\
                                 <div class=\"single-message-content\">\n\
                                     <div class=\"single-chat-message-sender-local-username-container\">\n\
                                         " + android_host__generate_message_sender_html(g_local_client_id, g_local_username) + "\n\
@@ -1456,23 +1469,109 @@ function chat__send_offline_chat_message(offline_contact)
                                         <p class='single-chat-message-content-p " + g_selected_font + "' style='color: " + g_selected_font_color + "; font-size: " + g_selected_font_size + "px;'>" + chat__sanitize_string(chat_message_to_send_value) + "</p>\n\
                                     </div>\n\
                                 </div>\n\
-                            </div>";
+                        </div>";
 
-        document.getElementById(context_id).insertAdjacentHTML("beforeend", html_to_append);
-        if (G_HAS_DOM)
-        {
-            let element = document.getElementById(context_id).querySelector(".single-chat-message:last-child .single-chat-message-content-p");
-            chat_reactions__register(element, actual_data_to_send.reaction_id, g_rsa_public_key_string, g_local_username, actual_data_to_send.reply_to);
-        }
-        chat__scroll_chat_to_end(true);
+    context.insertAdjacentHTML("beforeend", html_to_append);
+    if (G_HAS_DOM)
+    {
+        let element = context.querySelector(".single-chat-message:last-child .single-chat-message-content-p");
+        chat_reactions__register(element, actual_data_to_send.reaction_id, g_rsa_public_key_string, g_local_username, actual_data_to_send.reply_to);
     }
 
-    g_data_processing_worker.postMessage({
-        type: "mainthread__create_offline_chat_message",
-        chat_message_value: JSON.stringify(actual_data_to_send),
-        receiver_public_key: offline_contact.public_key,
-        recipient_identity_hash: offline_contact.identity_hash
+    // keep the draft until confirmed
+    const status = document.createElement("small");
+    status.id = "offline-delivery-" + local_message_id;
+    status.textContent = "Sending...";
+    context.lastElementChild.querySelector(".single-chat-message-content").appendChild(status);
+    chat_pending_offline_messages.set(local_message_id,
+    {
+        text: chat_message_to_send_value,
+        recipient: offline_contact.identity_hash,
+        timer: setTimeout(function()
+        {
+            chat__finish_offline_message(local_message_id, "unconfirmed");
+        }, 30000)
     });
+    chat__scroll_chat_to_end(true);
+
+    try
+    {
+        g_data_processing_worker.postMessage(
+        {
+            type: "mainthread__create_offline_chat_message",
+            local_message_id: local_message_id,
+            chat_message_value: JSON.stringify(actual_data_to_send),
+            receiver_public_key: offline_contact.public_key,
+            recipient_identity_hash: offline_contact.identity_hash
+        });
+    }
+    catch (error)
+    {
+        chat__finish_offline_message(local_message_id, "failed");
+    }
+}
+
+/**
+ * @brief marks an offline message and lets its sender recover the draft
+ *
+ * @param number local_message_id -> sender's pending message number
+ * @param string result -> server status or local failure
+ *
+ * @return void
+ */
+function chat__finish_offline_message(local_message_id, result)
+{
+    const pending = chat_pending_offline_messages.get(local_message_id);
+    if (!pending)
+    {
+        return;
+    }
+    clearTimeout(pending.timer);
+    chat_pending_offline_messages.delete(local_message_id);
+
+    const status = document.getElementById("offline-delivery-" + local_message_id);
+    if (!status)
+    {
+        return;
+    }
+    if (result === "queued")
+    {
+        status.textContent = "Queued for delivery";
+        return;
+    }
+
+    const notices = {
+        online: "The recipient is online. Send as a direct message.",
+        storage_unavailable: "The server could not store this message. Storage may be full.",
+        not_allowed: "Offline messaging is unavailable for this conversation.",
+        invalid: "The message was rejected. Check its length.",
+        unconfirmed: "The server did not confirm storage. Sending again may create a duplicate.",
+        failed: "The message could not be prepared."
+    };
+    status.textContent = (notices[result] || "Offline message refused.") + " ";
+    const restore = document.createElement("button");
+    restore.type = "button";
+    restore.textContent = "Restore draft";
+    restore.onclick = function()
+    {
+        const input = document.getElementById("chat-input-container-text-input");
+        const live = channel_tree__get_client_by_identity_hash(pending.recipient);
+        if (g_current_chat_context_id !== "chat-context-offline-" + pending.recipient &&
+            (!live || g_current_chat_context_id !== "chat-context-pm-" + live.client_id))
+        {
+            utils__custom_alert("Open this conversation before restoring the draft.");
+            return;
+        }
+        if (input.value || g_pending_chat_file || g_base64_picture_string_to_send)
+        {
+            utils__custom_alert("Finish your current draft first.");
+            return;
+        }
+        input.value = pending.text;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.focus();
+    };
+    status.appendChild(restore);
 }
 
 /**
@@ -1491,75 +1590,236 @@ function chat__can_send_to_selected_channel()
     return false;
 }
 
-// a channel message that waits for the channel key: the chat context it was written in and the timer that
-// ends the wait, or null while no message waits
-var chat_channel_keys_wait = null;
-var CHAT_CHANNEL_KEYS_WAIT_MS = 15000;
-
 /**
- * @brief Keeps a channel message in the message field until the channel key arrives. After a login or a
- *        channel change the key arrives from the channel maintainer a moment later; a message sent in that
- *        time is sent by chat__send_message_waiting_for_channel_keys when the key is stored.
+ * @brief remembers the reading position before a chat is hidden
  *
- * @return boolean -> true while the message waits, false when it has waited CHAT_CHANNEL_KEYS_WAIT_MS without a key
+ * @return void
  */
-function chat__wait_for_channel_keys()
+function chat__remember_position()
 {
-    // waited too long
-    if (chat_channel_keys_wait === false)
+    const context = document.getElementById(g_current_chat_context_id);
+    const container = document.getElementById("chat-context-container");
+    if (context && container?.clientHeight && context.getClientRects().length)
     {
-        chat_channel_keys_wait = null;
-        return false;
+        const at_bottom = container.scrollHeight - container.clientHeight - container.scrollTop < 4;
+        chat_positions.set(context, at_bottom ? null : container.scrollTop);
     }
-
-    // already waiting
-    if (chat_channel_keys_wait != null)
-    {
-        return true;
-    }
-
-    // start the wait
-    chat_channel_keys_wait = {
-        context_id: g_current_chat_context_id,
-        timer: setTimeout(function()
-        {
-            chat_channel_keys_wait = false;
-            if (g_current_channel_keys == null)
-            {
-                chat__send_chat_message();
-            }
-            chat_channel_keys_wait = null;
-        }, CHAT_CHANNEL_KEYS_WAIT_MS)
-    };
-    utils__custom_alert("waiting for the channel key, the message is sent when it arrives", "channel-key-wait");
-    return true;
 }
 
 /**
- * @brief Sends the channel message that waits for the channel key, if the user is still in the chat context it
- *        was written in. Called when a channel key is stored.
+ * @brief restores the reading position once the conversation is visible
+ *
+ * @return void
+ */
+function chat__restore_position()
+{
+    const context = document.getElementById(g_current_chat_context_id);
+    const container = document.getElementById("chat-context-container");
+    if (context && container?.clientHeight && context.getClientRects().length)
+    {
+        container.scrollTop = chat_positions.get(context) ?? container.scrollHeight;
+        chat_positions.delete(context);
+    }
+}
+
+/**
+ * @brief keeps the draft with its conversation when switching recipients
+ *
+ * @param string id -> conversation to show
+ *
+ * @return void
+ */
+function chat__show_context(id)
+{
+    if (!G_HAS_DOM)
+    {
+        g_current_chat_context_id = id;
+        return;
+    }
+    const previous = document.getElementById(g_current_chat_context_id);
+    const next = document.getElementById(id);
+    if (!next || next === previous)
+    {
+        return;
+    }
+
+    const input = document.getElementById("chat-input-container-text-input");
+    chat__remember_position();
+    if (previous && (input.value || g_pending_chat_file || g_base64_picture_string_to_send || chat_files_pending_reader))
+    {
+        // follow the conversation when a client reconnects with another slot
+        chat_drafts.set(previous,
+        {
+            text: input.value,
+            file: g_pending_chat_file,
+            picture: g_base64_picture_string_to_send,
+            reading: chat_files_pending_reader?.file,
+            as_picture: chat_files_pending_reader?.as_picture
+        });
+    }
+
+    chat__cancel_pending_composer_actions();
+    chat_scroll_pending = null;
+    for (const context of document.getElementsByClassName("chat-context"))
+    {
+        context.style.display = context === next ? "block" : "none";
+    }
+
+    g_current_chat_context_id = id;
+    chat_files__apply_chat_picture_policy_to_ui();
+    const draft = chat_drafts.get(next);
+    chat_drafts.delete(next);
+    input.value = draft?.text ?? "";
+    g_pending_chat_file = draft?.file ?? null;
+    chat_files__render_pending_chat_file_label();
+    chat_files__show_pending_chat_picture(draft?.picture ?? "");
+    chat_replies__refresh();
+    chat__restore_position();
+
+    // resume an unfinished preview without sending it
+    if (draft?.reading)
+    {
+        if (draft.as_picture)
+        {
+            chat_files__attach_chat_picture(draft.reading);
+        }
+        else
+        {
+            chat_files__attach_chat_file(draft.reading);
+        }
+    }
+}
+
+/**
+ * @brief selects a channel as the recipient for the shared composer
+ *
+ * @param number|string channel_id -> channel being viewed
+ *
+ * @return void
+ */
+function chat__show_channel(channel_id)
+{
+    chat__show_context("chat-context-channel-" + channel_id);
+    g_chat_message_receiver_type = "channel";
+    g_chat_message_receiver_id = "main";
+    g_offline_chat_recipient_identity_hash = "";
+}
+
+// pending channel send
+var chat_channel_keys_wait = null;
+var CHAT_CHANNEL_KEYS_WAIT_MS = 7000;
+
+/**
+ * @brief cancels the queued send without discarding the draft
+ *
+ * @return void
+ */
+function chat__cancel_waiting_send()
+{
+    if (chat_channel_keys_wait === null)
+    {
+        return;
+    }
+    clearTimeout(chat_channel_keys_wait.timer);
+    chat_channel_keys_wait = null;
+    utils__hide_custom_alert("", "channel-key-wait");
+}
+
+/**
+ * @brief stops pending work when the conversation or attachment changes
+ *
+ * @return void
+ */
+function chat__cancel_pending_composer_actions()
+{
+    chat__cancel_waiting_send();
+    chat_files__cancel_pending_read();
+}
+
+/**
+ * @brief checks that Send still applies to the selected draft
+ *
+ * @param object wait -> original draft and destination
+ *
+ * @return boolean -> true when the draft is unchanged
+ */
+function chat__waiting_send_matches(wait)
+{
+    if (!g_is_authenticated || wait.generation !== g_worker_connection_generation ||
+        g_chat_message_receiver_type !== "channel" || wait.context_id !== g_current_chat_context_id ||
+        wait.channel_id !== g_current_channel_id)
+    {
+        return false;
+    }
+
+    const context = document.getElementById(g_current_chat_context_id);
+    const quote = G_HAS_DOM && context && chat_replies.pending.get(context);
+    return wait.text === document.getElementById("chat-input-container-text-input").value &&
+        wait.file === g_pending_chat_file && wait.picture === g_base64_picture_string_to_send &&
+        wait.quote === quote && (!quote || quote.state.element.isConnected);
+}
+
+/**
+ * @brief waits for the channel key while keeping the original draft visible
+ *
+ * @return void
+ */
+function chat__wait_for_channel_keys()
+{
+    if (chat_channel_keys_wait && chat__waiting_send_matches(chat_channel_keys_wait))
+    {
+        return;
+    }
+    chat__cancel_waiting_send();
+    const text = document.getElementById("chat-input-container-text-input").value;
+    if (!g_pending_chat_file && !g_base64_picture_string_to_send && !text.trim())
+    {
+        return;
+    }
+
+    const context = document.getElementById(g_current_chat_context_id);
+    const wait = {
+        generation: g_worker_connection_generation,
+        context_id: g_current_chat_context_id,
+        channel_id: g_current_channel_id,
+        text: text,
+        file: g_pending_chat_file,
+        picture: g_base64_picture_string_to_send,
+        quote: G_HAS_DOM && context && chat_replies.pending.get(context),
+        timer: null
+    };
+    chat_channel_keys_wait = wait;
+    wait.timer = setTimeout(function()
+    {
+        if (chat_channel_keys_wait !== wait)
+        {
+            return;
+        }
+        chat__cancel_waiting_send();
+        if (chat__waiting_send_matches(wait))
+        {
+            utils__custom_alert("The channel key has not arrived. Your draft is still here. Try sending again.");
+        }
+    }, CHAT_CHANNEL_KEYS_WAIT_MS);
+    utils__custom_alert("Waiting for the channel key. Editing the draft cancels automatic sending.", "channel-key-wait");
+}
+
+/**
+ * @brief sends only the unchanged channel draft when the key arrives
  *
  * @return void
  */
 function chat__send_message_waiting_for_channel_keys()
 {
-    let wait = chat_channel_keys_wait;
-
-    // no message waits
-    if (wait == null || wait === false || g_current_channel_keys == null)
+    const wait = chat_channel_keys_wait;
+    if (!wait || g_current_channel_keys == null)
     {
         return;
     }
-
-    // end the wait
-    clearTimeout(wait.timer);
-    chat_channel_keys_wait = null;
-
-    // send the message
-    if (wait.context_id === g_current_chat_context_id)
+    chat__cancel_waiting_send();
+    if (chat__waiting_send_matches(wait))
     {
-        utils__hide_custom_alert("", "channel-key-wait");
-        chat__send_chat_message();
+        chat__send_channel_chat_message();
     }
 }
 
@@ -1575,6 +1835,11 @@ function chat__send_chat_message()
         utils__custom_alert("Connect to the server before sending. Your draft has been kept.");
         return;
     }
+    if (chat_files_pending_reader)
+    {
+        utils__custom_alert("Wait for the attachment preview before sending.");
+        return;
+    }
     // log each exit so refused sends can be traced
     utils__custom_log("[send] type=" + g_chat_message_receiver_type + " receiver_id=" + g_chat_message_receiver_id + " (" + (typeof g_chat_message_receiver_id) + ")" + " context=" + g_current_chat_context_id);
 
@@ -1588,12 +1853,7 @@ function chat__send_chat_message()
         {
             utils__custom_log("[send] STOP: no channel keys");
 
-            // wait for key
-            if (chat__wait_for_channel_keys())
-            {
-                return;
-            }
-            utils__custom_alert("no channel keys from channel maintainer, cant send the message");
+            chat__wait_for_channel_keys();
             return;
         }
         chat__send_channel_chat_message();
@@ -1602,14 +1862,6 @@ function chat__send_chat_message()
     {
         if (channel_tree__get_client_by_client_id(g_chat_message_receiver_id) == null)
         {
-            // nobody is there to decrypt a file, and the server keeps nothing this big
-            if (g_pending_chat_file != null)
-            {
-                utils__custom_log("[send] STOP: file attached but the receiver is offline");
-                utils__custom_alert("files can only be sent to people who are online");
-                return;
-            }
-
             utils__custom_log("[send] receiver not in client list, trying the offline paths" + " (identity='" + g_offline_chat_recipient_identity_hash + "')");
             // they may have come online since this context was opened: then send it live instead
             // of queueing (the server refuses to queue for a connected client)
@@ -1623,6 +1875,12 @@ function chat__send_chat_message()
 
                 utils__custom_log("[send] promoted offline context to live, sending direct");
                 chat__send_direct_chat_message();
+                return;
+            }
+
+            if (g_pending_chat_file || g_base64_picture_string_to_send)
+            {
+                utils__custom_alert("Pictures and files can only be sent to people who are online.");
                 return;
             }
 
@@ -1708,8 +1966,7 @@ function chat__finish_message_edit(element, save)
     let request = null;
     if (edit.receiver_type === "user")
     {
-        request =
-        {
+        request = {
             type: "mainthread__create_direct_chat_message",
             receiver_public_key: edit.state.peer_key,
             chat_message_receiver_id: edit.receiver_id,
@@ -1724,8 +1981,7 @@ function chat__finish_message_edit(element, save)
             utils__custom_alert("Wait for this channel's encryption keys before editing a message.");
             return;
         }
-        request =
-        {
+        request = {
             type: "mainthread__create_channel_chat_message",
             current_channel_id: edit.receiver_id,
             current_channel_keys: g_current_channel_keys,
@@ -1829,7 +2085,7 @@ function chat__sanitize_string(str)
         '"': '&quot;',
         "'": '&#039;'
     };
-    var new_string = str.replace(/[&<>"']/g, function (m)
+    var new_string = str.replace(/[&<>"']/g, function(m)
     {
         return map[m];
     });
@@ -1951,8 +2207,10 @@ function chat__send_typing_indicator()
         return;
     }
 
-    connection__send_message_object({
-        message: {
+    connection__send_message_object(
+    {
+        message:
+        {
             type: "typing_indicator_request",
             receiver_type: g_chat_message_receiver_type,
             receiver_id: receiver_id
@@ -2288,7 +2546,8 @@ function chat__send_seen_receipt_for_message(sender_client_id, server_chat_messa
 
     seen_receipts_already_sent[server_chat_message_id] = true;
 
-    g_data_processing_worker.postMessage({
+    g_data_processing_worker.postMessage(
+    {
         type: "mainthread__create_seen_receipt_message",
         receiver_id: sender_client_id,
         public_key: public_key,
@@ -2320,7 +2579,8 @@ function chat__send_direct_chat_closed_notice(client_id)
     }
 
     // build and send
-    g_data_processing_worker.postMessage({
+    g_data_processing_worker.postMessage(
+    {
         type: "mainthread__create_direct_chat_closed_message",
         receiver_id: client_id,
         public_key: client.public_key
@@ -2379,6 +2639,11 @@ if (typeof document !== "undefined" && typeof document.addEventListener === "fun
     });
 }
 
+function chat__is_inbox_visible()
+{
+    return typeof member_conversations !== "undefined" && member_conversations.inbox && g_is_chat_hidden;
+}
+
 /**
  * @brief checks whether the user can see the current page
  * Node always returns false because it has no visible conversation
@@ -2392,7 +2657,7 @@ function chat__is_the_user_actually_looking()
         return false;
     }
 
-    if (typeof document !== "undefined" && document.hidden === true)
+    if (chat__is_inbox_visible() || (typeof document !== "undefined" && document.hidden === true))
     {
         return false;
     }
@@ -2427,7 +2692,7 @@ function chat__increment_channel_unread_count(channel_id)
         return;
     }
     // only a visible conversation counts as read. headless Node keeps counting unread messages
-    if (android_host__is_someone_watching_the_ui() == true && g_current_chat_context_id === ("chat-context-channel-" + channel_id))
+    if (!chat__is_inbox_visible() && android_host__is_someone_watching_the_ui() == true && g_current_chat_context_id === ("chat-context-channel-" + channel_id))
     {
         return;
     }
@@ -2448,7 +2713,7 @@ function chat__clear_channel_unread_count(channel_id)
 {
     if (android_host__is_ui_only_runtime())
     {
-        chat__send_read_command("chat-context-channel-" + channel_id, {channel_id: channel_id});
+        chat__send_read_command("chat-context-channel-" + channel_id, { channel_id: channel_id });
         return;
     }
     g_channel_unread_counts[channel_id] = 0;
@@ -2477,7 +2742,7 @@ function chat__render_channel_unread_badge(channel_id)
     }
 
     let count = chat__get_channel_unread_count(channel_id);
-    badge.innerHTML = count;
+    chat__set_unread_badge_content(badge, chat__get_unread_badge_content(count));
 
     // use a class so the theme retains control of badge visibility
     if (count > 0)
@@ -2642,6 +2907,22 @@ function chat__get_unread_badge_content(count)
 }
 
 /**
+ * @brief shows a compact count and keeps the full number in the label
+ *
+ * @param HTMLElement badge -> message count in a channel or user row
+ * @param object content -> formatted text and label
+ *
+ * @return void
+ */
+function chat__set_unread_badge_content(badge, content)
+{
+    badge.textContent = content.text;
+    badge.dataset.unreadDigits = String(content.digits);
+    badge.title = content.label;
+    badge.setAttribute("aria-label", content.label);
+}
+
+/**
  * @brief creates the unread badge when a client row is drawn
  *
  * @param count number of unread messages
@@ -2668,10 +2949,7 @@ function chat__render_unread_badge(client_id, is_visible)
     for (let badge of badges)
     {
         badge.hidden = !is_visible || count <= 0;
-        badge.textContent = content.text;
-        badge.dataset.unreadDigits = String(content.digits);
-        badge.title = content.label;
-        badge.setAttribute("aria-label", content.label);
+        chat__set_unread_badge_content(badge, content);
     }
 }
 

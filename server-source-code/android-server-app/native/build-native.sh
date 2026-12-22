@@ -11,7 +11,14 @@ CMAKE="${CMAKE:-cmake}"
 NINJA="${NINJA:-ninja}"
 JOBS="${JOBS:-4}"
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-OUT="${OUT:-$HERE/out/$ABI}"
+ROOT="$(cd "$HERE/../../.." && pwd)/buildresult"
+if [ -n "${OUT:-}" ]
+then
+    PACKAGE="$OUT/package"
+else
+    OUT="$ROOT/intermediate/android/server/native/$ABI"
+    PACKAGE="$ROOT/android/server/$ABI"
+fi
 
 case "$ABI" in
     arm64-v8a|armeabi-v7a|x86_64) ;;
@@ -29,13 +36,14 @@ case "$JOBS" in
 esac
 
 # Resolve output first so the package path remains absolute even with OUT=build.
-mkdir -p "$OUT"
+mkdir -p "$OUT" "$PACKAGE"
 OUT="$(CDPATH= cd -- "$OUT" && pwd)"
+PACKAGE="$(CDPATH= cd -- "$PACKAGE" && pwd)"
 "$CMAKE" -S "$HERE" -B "$OUT" -G Ninja \
     "-DCMAKE_MAKE_PROGRAM=$NINJA" \
     "-DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake" \
     "-DANDROID_ABI=$ABI" "-DANDROID_PLATFORM=android-$API" \
     -DANDROID_STL=c++_static -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
-    -DCMAKE_BUILD_TYPE=Release "-DSERVER_OUTPUT_DIR=$OUT/package"
+    -DCMAKE_BUILD_TYPE=Release "-DSERVER_OUTPUT_DIR=$PACKAGE"
 "$CMAKE" --build "$OUT" --target chat-server --parallel "$JOBS"
-printf 'Native executable: %s\n' "$OUT/package/libchat-server.so"
+printf 'Native executable: %s\n' "$PACKAGE/libchat-server.so"

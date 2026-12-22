@@ -1,3 +1,5 @@
+// this file maps saved audio device selections to native devices
+
 #ifndef LEMON_DESKTOP_DEVICES_NATIVE_H
 #define LEMON_DESKTOP_DEVICES_NATIVE_H
 

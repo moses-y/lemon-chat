@@ -1,3 +1,5 @@
+// this file detects microphone speech and measures its volume
+
 #ifndef LEMON_DESKTOP_ACTIVITY_H
 #define LEMON_DESKTOP_ACTIVITY_H
 

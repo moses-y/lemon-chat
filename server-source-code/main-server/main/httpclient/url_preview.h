@@ -1,5 +1,9 @@
+// this file declares the functions that read and release link previews
+
 #ifndef URL_PREVIEW_H
 #define URL_PREVIEW_H
+
+#include "../definitions.h"
 
 typedef struct url_preview_t
 {
@@ -9,6 +13,7 @@ typedef struct url_preview_t
     char site_name[129];
     char image_url[2049];
     char *image_data;
+    boole skip_shared_cache;
 } url_preview_t;
 
 boole url_preview__resolve(const char *url, url_preview_t *preview);

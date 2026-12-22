@@ -1,7 +1,5 @@
-// this file manages each client's record on the server: its slot, username,
-// duplicate logins and cleanup after disconnection. During a reconnect it can
-// attach a new WebSocket connection to the existing session. The socket callbacks
-// and incoming messages are handled in chat_websocket.c
+// this file manages client slots and connection state
+
 #include "../../third-party/zhicheng/base64.h"
 #include "../crypto/ciphers.h"
 #include "channel.h"
@@ -30,8 +28,6 @@
  * @param boole use_readlock -> TRUE to acquire the read lock inside this function
  *
  * @return void
- *
- * @attention closing connection takes more lines of code, and this function was created to eliminate that
  */
 void client_session__close_websocket_connection(uint64 client_index, boole use_readlock)
 {
@@ -46,18 +42,18 @@ void client_session__close_websocket_connection(uint64 client_index, boole use_r
     {
         if (g_clients_array[client_index].is_authenticated == TRUE)
         {
-            DBG_CLOSE_CONNECTION log_info("%s %llu %s", "client_session__close_websocket_connection closing with authenticated client", client_index, "\n");
+            DBG_CLOSE_CONNECTION log_info("%s", "closing an authenticated connection");
             ws_close_client(g_clients_array[client_index].p_ws_connection);
         }
         else
         {
-            DBG_CLOSE_CONNECTION log_info("%s %llu %s", "client_session__close_websocket_connection client with not authenticated client", client_index, "\n");
+            DBG_CLOSE_CONNECTION log_info("%s", "closing a pending connection");
             ws_close_client(g_clients_array[client_index].p_ws_connection);
         }
     }
     else
     {
-        DBG_CLOSE_CONNECTION log_info("%s %llu %s", "client_session__close_websocket_connection client doesnt exist", client_index, "\n");
+        DBG_CLOSE_CONNECTION log_info("%s", "connection already closed");
     }
 
     // unlock the clients
@@ -73,7 +69,7 @@ void client_session__close_websocket_connection(uint64 client_index, boole use_r
  * @param uint64 client_index -> client whose name is updated
  * @param cstring default_name -> unused legacy argument
  *
- * @return boole TRUE if a new name was assigned, otherwise FALSE
+ * @return boole -> TRUE if a new name was assigned, otherwise FALSE
  */
 boole client_session__assign_username_for_newly_joined_client(uint64 client_index, cstring default_name)
 {
@@ -86,7 +82,6 @@ boole client_session__assign_username_for_newly_joined_client(uint64 client_inde
 
     // read the public key
     public_key = &g_clients_array[client_index].public_key[0];
-    DBG_AUTHENTICATION log_info("%s %s %s", "newly joined client public key is -> ", public_key, "\n");
 
     // check for stored key
     if (identity_store__is_public_key_present_in_client_stored_data(public_key) == TRUE)
@@ -97,11 +92,9 @@ boole client_session__assign_username_for_newly_joined_client(uint64 client_inde
     {
         DBG_AUTHENTICATION log_info("%s", "public key not present \n");
 
-        // two assumptions for safe operation
-        // default name won't be too long
-        // max number of clients will fit into 16 digits (easy), edge cases will have 3 digits, extremely edge cases 4
+        // reserve space for the numeric suffix
 
-        // try "<default_name><n>" for n = 0, 1, 2, ... until a username no client is using is found
+        // try successive suffixes until the name is available
         for (username_suffix_number = 0; username_suffix_number < g_server_settings.max_client_count; username_suffix_number++)
         {
             // build candidate username
@@ -117,15 +110,10 @@ boole client_session__assign_username_for_newly_joined_client(uint64 client_inde
                 break;
             }
 
-            DBG_AUTHENTICATION log_info("%s %s %s", "index_suffix_buffer -> ", index_suffix_buffer, "\n");
-            DBG_AUTHENTICATION log_info("%s %s %s", "candidate_username -> ", candidate_username, "\n");
-
             // compare with all clients
             for (i = 0; i < g_server_settings.max_client_count; i++)
             {
-                // is_existing needs to be guarded with mutex, while opening client, rwlock is not usable
-
-                // log_info("%s %s %d %s", "trying username -> ", candidate_username , i, "\n");
+                // guard the slot with the mutex while the connection opens
 
                 if (g_clients_array[i].is_existing == FALSE)
                 { // client not is_existing, skip, this needs global lock
@@ -147,7 +135,6 @@ boole client_session__assign_username_for_newly_joined_client(uint64 client_inde
                 // username already used
                 if (clib__is_string_equal(g_clients_array[i].username, candidate_username) == TRUE)
                 { // username used by some of the clients, start another loop, with incremented numeric part of client's username
-                    DBG_AUTHENTICATION log_info("%s %s %s", "username ", candidate_username, " it is not available \n");
                     break;
                 }
 
@@ -157,8 +144,7 @@ final_check:
                 if ((i + 1) == g_server_settings.max_client_count)
                 { // if loop reached its end and username currently used in this loop was found to not be used by any of the clients
 
-                    // go to end_loop where this newly found username will be assigned to client
-                    DBG_AUTHENTICATION log_info("%s", "(i + 1) == g_server_settings.max_client_count goto end_loop \n");
+                    // assign the available name
                     result = TRUE;
                     goto end_loop;
                 }
@@ -174,7 +160,7 @@ final_check:
 end_loop:
     // store the username
     clib__string_copy(g_clients_array[client_index].username, sizeof(g_clients_array[client_index].username), candidate_username);
-    DBG_AUTHENTICATION log_info("%s %llu %s %s", "client: ", client_index, g_clients_array[client_index].username, "\n");
+    DBG_AUTHENTICATION log_info("%s", "finished checking the client name");
 
     return result;
 }
@@ -182,7 +168,7 @@ end_loop:
 /**
  * @brief finds the index of the first free client slot, or -1 if the server is full
  *
- * @return int64 free client index, or -1 if none available
+ * @return int64 -> free client index, or -1 if none available
  */
 int64 client_session__get_new_index_for_client(void)
 {
@@ -204,15 +190,14 @@ int64 client_session__get_new_index_for_client(void)
 }
 
 /**
- * @brief drops every OTHER connected client holding this public key, so a returning identity
- *        replaces its own stale session instead of being locked out by it
+ * @brief disconnects older sessions after the returning client proves its identity
  *
  * @param uint64 client_index_to_keep -> the client that just proved it owns the key
  * @param cstring public_key -> the public key both sessions carry
  *
- * @return uint64 -> how many stale sessions were closed
+ * @attention hold the clients write lock and verify ownership through the challenge response first
  *
- * @attention call ONLY after the challenge response verified ownership: the public key is public, so acting on it any earlier would let anyone kick anyone off the server. the caller must hold the clients write lock
+ * @return uint64 -> how many stale sessions were closed
  */
 uint64 client_session__disconnect_other_clients_with_same_public_key(uint64 client_index_to_keep, cstring public_key)
 {
@@ -246,14 +231,12 @@ uint64 client_session__disconnect_other_clients_with_same_public_key(uint64 clie
             continue;
         }
 
-        // the socket may have been closed long ago (a drop the server never saw); closing it makes that
-        // client's own reader thread run the normal disconnect teardown
+        // let the old socket reader finish its disconnect
         log_info("%s %llu %s %llu %s", "identity takeover: client", i, "is replaced by the returning client", client_index_to_keep, "\n");
         server_logs__client_disconnect_reason(&g_clients_array[i], "identity takeover");
         client_session__close_websocket_connection(i, FALSE);
 
-        // torn down right here, not when the socket closes: the returning client's list and the
-        // disconnect broadcast must both precede its join, so nobody ever sees both sessions
+        // announce the old departure before the new client joins
         clib__write_lock(&g_channels_global_rwlock_guard);
         client_session__process_client_disconnect(i);
         clib__unlock(&g_channels_global_rwlock_guard);
@@ -264,16 +247,14 @@ uint64 client_session__disconnect_other_clients_with_same_public_key(uint64 clie
 }
 
 /**
- * @brief fast reconnect: hands the new socket to this identity's still-open session, so the session
- *        keeps its id, channel, name, groups and roles. the old socket is closed without any
- *        broadcast
+ * @brief transfers the new socket to the existing session without announcing a new login
  *
- * @param uint64 new_client_index -> the entry the new socket got at _chat_websocket_internal__onopen; emptied on success
+ * @param uint64 new_client_index -> the entry the new socket got at _chat_websocket_internal__onopen, emptied on success
  * @param cstring public_key -> the key the new socket just proved it owns
  *
- * @return int64 -> index of the adopted session, -1 when this key has no open session
+ * @attention hold the clients write lock and verify ownership through the challenge response first
  *
- * @attention the caller must hold the clients write lock. same rule as the takeover: only after the challenge response verified ownership, the public key alone proves nothing
+ * @return int64 -> index of the adopted session, -1 when this key has no open session
  */
 int64 client_session__adopt_socket_into_existing_session(uint64 new_client_index, cstring public_key)
 {
@@ -317,7 +298,7 @@ int64 client_session__adopt_socket_into_existing_session(uint64 new_client_index
     old_ws_connection = old_session->p_ws_connection;
     timestamp_now = util__get_timestamp_ms();
 
-    // the per-socket half moves over; the session half (id, channel, name, groups, roles, avatar) stays
+    // replace the socket state and keep the existing session
     old_session->p_ws_connection = new_entry->p_ws_connection;
     old_session->is_dh_shared_secret_agreed_upon = new_entry->is_dh_shared_secret_agreed_upon;
     old_session->is_public_key_challenge_sent = new_entry->is_public_key_challenge_sent;
@@ -339,7 +320,7 @@ int64 client_session__adopt_socket_into_existing_session(uint64 new_client_index
     old_session->timestamp_last_maintain_connection_message_received = timestamp_now;
     old_session->timestamp_last_action = timestamp_now;
 
-    // replacing a socket must not move an idle client into root without a channel-join message
+    // preserve idle mode during reconnect
     old_session->has_pending_maintainer_reset_vote = FALSE;
 
     // an upload that was running on the old socket ended with it
@@ -349,8 +330,7 @@ int64 client_session__adopt_socket_into_existing_session(uint64 new_client_index
     }
     clib__null_memory(&old_session->file_upload_extension, sizeof(old_session->file_upload_extension));
 
-    // the throwaway entry owns nothing on the heap this early in the handshake; mirrored from the
-    // disconnect path anyway, so a later change there cannot turn this into a leak
+    // release the temporary entry using the normal cleanup steps
     if (new_entry->group_ids != NULL_POINTER)
     {
         cvector_free(new_entry->group_ids);
@@ -369,15 +349,14 @@ int64 client_session__adopt_socket_into_existing_session(uint64 new_client_index
 
     log_info("%s %llu %s %llu %s", "fast reconnect: session", i, "adopted the socket of entry", new_client_index, "\n");
 
-    // closed like any other socket; its late _chat_websocket_internal__onclose finds no entry holding this pointer
+    // the late close callback can no longer find this socket
     ws_close_client(old_ws_connection);
 
     return (int64)i;
 }
 
 /**
- * @brief tells whether some OTHER authenticated client holds this public key (identity takeover
- *        off: such a newcomer is refused instead of replacing that session)
+ * @brief checks for another authenticated session using this public key
  *
  * @param uint64 client_index -> the newcomer, skipped
  * @param cstring public_key -> the key it just proved
@@ -416,8 +395,9 @@ boole client_session__is_there_another_authenticated_client_with_same_public_key
  *
  * @param cstring public_key -> public key to look for
  *
- * @return boole -> TRUE when a matching client exists; FALSE otherwise
  * @attention the caller holds the clients lock
+ *
+ * @return boole -> TRUE when a matching client exists, FALSE otherwise
  */
 boole client_session__is_there_a_client_with_same_public_key(cstring public_key)
 {
@@ -451,8 +431,9 @@ boole client_session__is_there_a_client_with_same_public_key(cstring public_key)
  *
  * @param cstring ip_address -> address of the newly opened socket
  *
- * @return boole TRUE if an unfinished handshake uses this address, otherwise FALSE
  * @attention the caller holds the clients write lock
+ *
+ * @return boole -> TRUE if an unfinished handshake uses this address, otherwise FALSE
  */
 boole client_session__is_there_an_unfinished_handshake_from_same_ip_address(cstring ip_address)
 {
@@ -482,8 +463,9 @@ boole client_session__is_there_an_unfinished_handshake_from_same_ip_address(cstr
  * @param cstring ip_address -> address to check
  * @param cstring public_key -> identity to exclude, including its earlier sessions
  *
- * @return boole TRUE if another identity is connected from this address, otherwise FALSE
  * @attention the caller holds the clients write lock
+ *
+ * @return boole -> TRUE if another identity is connected from this address, otherwise FALSE
  */
 boole client_session__is_there_another_authenticated_client_with_same_ip_address(uint64 client_index, cstring ip_address, cstring public_key)
 {
@@ -515,11 +497,11 @@ boole client_session__is_there_another_authenticated_client_with_same_ip_address
 }
 
 /**
- * @brief this function takes care of events that must happen when client disconnects
+ * @brief releases the client slot and reports the departure
  *
- * @param uint64 client_index -> id of the disconnecting client
+ * @param uint64 client_index -> slot of the disconnecting client
  *
- * @attention caller of this function must place this function in write lock
+ * @attention the caller holds the clients and channels write locks in that order
  *
  * @return void
  */
@@ -533,7 +515,7 @@ void client_session__process_client_disconnect(uint64 client_index)
     uint64 owned_temp_channel_id = 0;
     client_t *client = NULL_POINTER;
 
-    DBG_CLIENT_DISCONNECT log_info("%s %llu %s", "client_session__process_client_disconnect ", client_index, "\n");
+    DBG_CLIENT_DISCONNECT log_info("%s", "processing client disconnect");
 
     // find the client
     client = &g_clients_array[client_index];
@@ -541,12 +523,10 @@ void client_session__process_client_disconnect(uint64 client_index)
     // check the client exists
     if (client->is_existing == TRUE)
     {
-        DBG_CLIENT_DISCONNECT log_info("%s %llu %s", "client_session__process_client_disconnect is_existing TRUE ", client_index, "\n");
-
-        // only ever-authenticated clients are recorded; the wrapper checks that itself
+        // record only authenticated departures
         server_logs__client_disconnected(client);
 
-        // remember when this identity was last here, while the client struct still holds its key
+        // record the visit before clearing the identity
         if (g_server_settings.is_last_seen_enabled == TRUE && client->public_key[0] != 0 && client->is_music_bot == FALSE)
         {
             clib__memset(last_seen_identity_hash, 0, sizeof(last_seen_identity_hash));
@@ -558,7 +538,7 @@ void client_session__process_client_disconnect(uint64 client_index)
         audio_channel__process_client_disconnect(client);
         video_websocket__disconnect(client);
 
-        // a streamer leaving ends its stream for the channel, a viewer leaving drops off the streamer's count
+        // stop the stream or update its viewer count
         video_channel__process_client_leaving_channel(client, client->channel_id);
 
         // copy the channel id
@@ -570,8 +550,6 @@ void client_session__process_client_disconnect(uint64 client_index)
         // copy temporary channel state
         owns_temp_channel = client->is_temp_admin_channel;
         owned_temp_channel_id = client->temp_channel_id;
-
-        DBG_CLIENT_DISCONNECT log_info("%s %llu %s", "client_session__process_client_disconnect setting client struct to null ", client_index, "\n");
 
         // free the group list
         if (client->group_ids != NULL_POINTER)
@@ -588,7 +566,7 @@ void client_session__process_client_disconnect(uint64 client_index)
             memorymanager__free((nuint)client->file_upload_extension.file_upload_buffer);
         }
 
-        // free the heap-allocated live avatar before the struct is zeroed, or the pointer would leak
+        // free the avatar before clearing the slot
         if (client->base64_avatar != NULL_POINTER)
         {
             memorymanager__free((nuint)client->base64_avatar);
@@ -613,7 +591,7 @@ void client_session__process_client_disconnect(uint64 client_index)
         // after returning from idle, the client may maintain a different channel
         if (is_client_also_channel_maintainer == TRUE && g_channel_array[channel_id].is_existing == TRUE)
         {
-            DBG_CLIENT_DISCONNECT log_info("%s %llu %s", "client_session__process_client_disconnect client was maintainer of channel ", client_index, "\n");
+            DBG_CLIENT_DISCONNECT log_info("%s", "disconnected client was the channel maintainer");
 
             if (channel__replace_departed_maintainer(&g_channel_array[channel_id], client_index) == TRUE)
             {

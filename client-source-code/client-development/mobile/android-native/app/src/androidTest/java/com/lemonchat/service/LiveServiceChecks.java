@@ -17,6 +17,7 @@ import android.text.InputType;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -93,8 +94,7 @@ public final class LiveServiceChecks
             check(onMain(() -> !service.callMember(bot.id)), "music bot cannot receive calls");
 
             peer = new ChatSession(Runnable::run);
-            peer.setListener(new ChatSession.Listener()
-            {
+            peer.setListener(new ChatSession.Listener() {
                 @Override
                 public void onState(SessionSnapshot snapshot)
                 {
@@ -129,8 +129,7 @@ public final class LiveServiceChecks
             await(() -> onMain(() -> service.voiceReady()), "separate audio connection becomes ready");
 
             long connection = state().connectionId;
-            onMain(() ->
-            {
+            onMain(() -> {
                 activity.finishAndRemoveTask();
                 return null;
             });
@@ -171,16 +170,14 @@ public final class LiveServiceChecks
             }
             if (service != null)
             {
-                onMain(() ->
-                {
+                onMain(() -> {
                     service.disconnect();
                     return null;
                 });
             }
             if (activity != null)
             {
-                onMain(() ->
-                {
+                onMain(() -> {
                     activity.finishAndRemoveTask();
                     return null;
                 });
@@ -200,8 +197,7 @@ public final class LiveServiceChecks
         String address = host.startsWith("[") ? host.substring(1, host.length() - 1) : host;
         boolean secure = "wss".equals(target.getScheme());
         String port = Integer.toString(target.getPort() < 0 ? secure ? 443 : 80 : target.getPort());
-        onMain(() ->
-        {
+        onMain(() -> {
             Dialog dialog = openConnectionForm();
             View root = dialog.getWindow().getDecorView();
             EditText nameField = input(root, "Name");
@@ -236,8 +232,7 @@ public final class LiveServiceChecks
         String address = host.startsWith("[") ? host.substring(1, host.length() - 1) : host;
         boolean secure = "wss".equals(target.getScheme());
         String port = Integer.toString(target.getPort() < 0 ? secure ? 443 : 80 : target.getPort());
-        onMain(() ->
-        {
+        onMain(() -> {
             Dialog dialog = openConnectionForm();
             View root = dialog.getWindow().getDecorView();
             EditText nameField = input(root, "Name");
@@ -389,35 +384,42 @@ public final class LiveServiceChecks
         instrumentation.getUiAutomation().setServiceInfo(access);
         check(instrumentation.getUiAutomation().performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS), "system notification shade opens for " + title);
         long deadline = SystemClock.elapsedRealtime() + 10000;
-        boolean reported = false;
         while (SystemClock.elapsedRealtime() < deadline)
         {
-            AccessibilityNodeInfo root = instrumentation.getUiAutomation().getRootInActiveWindow();
-            if (root != null)
+            if (clickSystemNotification(caller, title))
             {
+                check(true, "system notification " + title + " button is pressed");
+                return;
+            }
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("The system notification did not expose " + title + " for the test caller");
+    }
+
+    /**
+     * Looks for the incoming call in the system notification panel.
+     *
+     * @param caller name of the test caller
+     * @param title requested notification action
+     * @return true when Android accepted the click
+     */
+    private boolean clickSystemNotification(String caller, String title)
+    {
+        List<AccessibilityWindowInfo> windows = instrumentation.getUiAutomation().getWindows();
+        try
+        {
+            for (AccessibilityWindowInfo window : windows)
+            {
+                AccessibilityNodeInfo root = window.getRoot();
+                if (root == null)
+                {
+                    continue;
+                }
                 try
                 {
-                    if (!reported)
-                    {
-                        List<AccessibilityNodeInfo> callers = root.findAccessibilityNodeInfosByText(caller);
-                        List<AccessibilityNodeInfo> actions = root.findAccessibilityNodeInfosByText(title);
-                        Bundle uiDetails = new Bundle();
-                        uiDetails.putString("stream", "Notification UI: package=" + root.getPackageName() + " caller matches=" + callers.size() + " action matches=" + actions.size() + "\n");
-                        instrumentation.sendStatus(0, uiDetails);
-                        for (AccessibilityNodeInfo node : callers)
-                        {
-                            node.recycle();
-                        }
-                        for (AccessibilityNodeInfo node : actions)
-                        {
-                            node.recycle();
-                        }
-                        reported = true;
-                    }
                     if ("com.android.systemui".equals(String.valueOf(root.getPackageName())) && clickNotificationAction(root, caller, title))
                     {
-                        check(true, "system notification " + title + " button is pressed");
-                        return;
+                        return true;
                     }
                 }
                 finally
@@ -425,96 +427,114 @@ public final class LiveServiceChecks
                     root.recycle();
                 }
             }
-            SystemClock.sleep(100);
+            return false;
         }
-        throw new AssertionError("The system notification did not expose " + title + " for the test caller");
+        finally
+        {
+            for (AccessibilityWindowInfo window : windows)
+            {
+                window.recycle();
+            }
+        }
+    }
+
+    /**
+     * Android can display call buttons that its text search misses.
+     *
+     * @param parent notification subtree to inspect
+     * @param text caller name or action title
+     * @param exact require the complete button label
+     * @return matching node for the caller to recycle
+     */
+    private AccessibilityNodeInfo findNotificationText(AccessibilityNodeInfo parent, String text, boolean exact)
+    {
+        for (int index = 0; index < parent.getChildCount(); index++)
+        {
+            AccessibilityNodeInfo child = parent.getChild(index);
+            if (child == null)
+            {
+                continue;
+            }
+            if (matchesLabel(child.getText(), text, exact) || matchesLabel(child.getContentDescription(), text, exact))
+            {
+                return child;
+            }
+            AccessibilityNodeInfo found = findNotificationText(child, text, exact);
+            child.recycle();
+            if (found != null)
+            {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    private static boolean matchesLabel(CharSequence value, String text, boolean exact)
+    {
+        if (value == null)
+        {
+            return false;
+        }
+        String label = value.toString().replace("\uFFFC", "").replace('\u00A0', ' ').trim();
+        return exact ? label.equalsIgnoreCase(text) : label.contains(text);
     }
 
     private boolean clickNotificationAction(AccessibilityNodeInfo root, String caller, String title)
     {
-        List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(caller);
+        AccessibilityNodeInfo match = findNotificationText(root, caller, false);
+        if (match == null)
+        {
+            return false;
+        }
+        AccessibilityNodeInfo parent = match.getParent();
+        match.recycle();
         try
         {
-            for (AccessibilityNodeInfo match : matches)
+            for (int level = 0; parent != null && level < 8; level++)
             {
-                AccessibilityNodeInfo parent = match.getParent();
-                for (int level = 0; parent != null && level < 8; level++)
+                AccessibilityNodeInfo action = findNotificationText(parent, title, true);
+                if (action != null)
                 {
-                    AccessibilityNodeInfo next = null;
-                    try
-                    {
-                        if (clickActionText(parent, title))
-                        {
-                            return true;
-                        }
-                        next = parent.getParent();
-                    }
-                    finally
-                    {
-                        parent.recycle();
-                    }
-                    parent = next;
+                    return clickAction(action);
                 }
-                if (parent != null)
-                {
-                    parent.recycle();
-                }
+                AccessibilityNodeInfo next = parent.getParent();
+                parent.recycle();
+                parent = next;
             }
             return false;
         }
         finally
         {
-            for (AccessibilityNodeInfo match : matches)
+            if (parent != null)
             {
-                match.recycle();
+                parent.recycle();
             }
         }
     }
 
-    private boolean clickActionText(AccessibilityNodeInfo parent, String title)
+    private boolean clickAction(AccessibilityNodeInfo action)
     {
-        List<AccessibilityNodeInfo> actions = parent.findAccessibilityNodeInfosByText(title);
         try
         {
-            for (AccessibilityNodeInfo action : actions)
+            for (int level = 0; action != null && level < 3; level++)
             {
-                boolean matches = title.equalsIgnoreCase(String.valueOf(action.getText())) || title.equalsIgnoreCase(String.valueOf(action.getContentDescription()));
-                if (!matches || !action.isVisibleToUser() || !action.isEnabled())
+                if (!action.isEnabled() || !action.isVisibleToUser())
                 {
-                    continue;
+                    return false;
                 }
-                if (action.isClickable() && action.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                if (action.isClickable())
                 {
-                    return true;
+                    return action.performAction(AccessibilityNodeInfo.ACTION_CLICK);
                 }
-                AccessibilityNodeInfo container = action.getParent();
-                for (int level = 0; container != null && level < 2; level++)
-                {
-                    AccessibilityNodeInfo next = null;
-                    try
-                    {
-                        if (container.isClickable() && container.isEnabled() && container.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                        {
-                            return true;
-                        }
-                        next = container.getParent();
-                    }
-                    finally
-                    {
-                        container.recycle();
-                    }
-                    container = next;
-                }
-                if (container != null)
-                {
-                    container.recycle();
-                }
+                AccessibilityNodeInfo next = action.getParent();
+                action.recycle();
+                action = next;
             }
             return false;
         }
         finally
         {
-            for (AccessibilityNodeInfo action : actions)
+            if (action != null)
             {
                 action.recycle();
             }
@@ -551,8 +571,7 @@ public final class LiveServiceChecks
         }
         AtomicReference<T> result = new AtomicReference<>();
         AtomicReference<Throwable> failure = new AtomicReference<>();
-        instrumentation.runOnMainSync(() ->
-        {
+        instrumentation.runOnMainSync(() -> {
             try
             {
                 result.set(action.call());

@@ -28,7 +28,7 @@ Channel creation and editing are controlled by [permissions](permissions.md). Fu
 
 To create a meeting room, right-click the channel that should contain it and choose **create**. To change an existing room, right-click that room and choose **edit**. Both actions open the channel window below.
 
-Permanent channels remain on the running server when their creator leaves. Selecting **Save all settings** in Server administration also keeps them for the next server start.
+Permanent channels remain on the running server when their creator leaves. Selecting **Save settings** in Server administration also keeps them for the next server start.
 
 Temporary channels belong to an owner and remain only while that owner stays in the channel. When the owner leaves or disconnects, the server deletes the channel and moves its remaining members to root.
 
@@ -74,9 +74,11 @@ Audio and video have switches on both the server and the channel. Both must allo
 
 Only one user can share a screen or video in a channel at a time. Other users must wait for that stream to stop. If the person sharing leaves the channel, their stream stops.
 
+If one viewer reports choppy video, the streamer can check that viewer’s playback statistics. The client reports displayed and dropped frames, the time since the last frame and the received bytes per second. The streamer can disconnect a viewer from the stream without removing them from the channel. See [viewer feedback](messages.md#client-request-video_stream_viewer_feedback).
+
 Audio and video use either **WebSocket** or **WebRTC DataChannel**, according to the methods allowed by the server. If both are allowed, the client can choose. Both connect each client to the server. The [WebRTC guide](webrtc.md) explains how the server forwards audio and video without direct connections between users.
 
-Pictures and files follow the server's upload settings. The server can also let each user block incoming channel pictures or files in their own local settings. See [Server settings](server-settings.md).
+Pictures follow the server’s [picture settings](server-settings.md#allow-pictures). A server can allow pictures in channels, private chats or both. Files have a separate upload switch. The server can also let each user block incoming channel pictures or files in their own local settings. See [Server settings](server-settings.md).
 
 ## The channel maintainer
 

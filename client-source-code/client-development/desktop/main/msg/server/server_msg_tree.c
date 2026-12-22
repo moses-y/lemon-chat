@@ -1,69 +1,15 @@
+// this file updates group badges, icons and song titles in the channel tree
+
 #include "session/session_internal.h"
 #include "session/tree_icons.h"
 #include "msg/server/server_msg.h"
 #include "platform/memory.h"
 
-// declarations
+// static function declarations
 static void _server_msg_tree_internal__country(desktop_client_t *client, const char *code);
+static void _server_msg_tree_internal__song(desktop_client_t *client, const cJSON *item);
 static void _server_msg_tree_internal__group(desktop_session_t *session, const cJSON *item, boole channel);
 static void _server_msg_tree_internal__icon(desktop_session_t *session, const cJSON *item, boole remove);
-static void _server_msg_tree_internal__song(desktop_client_t *client, const cJSON *item);
-
-/**
- * @brief accepts only the server's two letter country code. Empty codes clear hidden flags
- *
- * @param desktop_client_t* client -> worker-owned client
- * @param const char* code -> borrowed country code
- *
- * @return void
- */
-static void _server_msg_tree_internal__country(desktop_client_t *client, const char *code)
-{
-    int64 index = 0;
-    char letter = 0;
-
-    // clear the old code
-    clib__null_memory(client->country, sizeof(client->country));
-
-    // refuse wrong length
-    if (clib__strlen(code) != 2)
-    {
-        return;
-    }
-
-    // copy as lower case
-    for (index = 0; index < 2; index++)
-    {
-        letter = code[index];
-        letter = letter >= 'A' && letter <= 'Z' ? (char)(letter + 'a' - 'A') : letter;
-        if (letter < 'a' || letter > 'z')
-        {
-            clib__null_memory(client->country, sizeof(client->country));
-            return;
-        }
-        client->country[index] = letter;
-    }
-}
-
-/**
- * @brief replaces a bounded song title, clearing old titles on a stopped stream
- *
- * @param desktop_client_t* client -> worker-owned client
- * @param const cJSON* item -> initial record or active stream record
- *
- * @return void
- */
-static void _server_msg_tree_internal__song(desktop_client_t *client, const cJSON *item)
-{
-    const cJSON *streaming = cJSON_GetObjectItemCaseSensitive(item, "is_streaming_song");
-
-    // replace the song title
-    clib__null_memory(client->song, sizeof(client->song));
-    if (!cJSON_IsFalse(streaming))
-    {
-        clib__string_copy(client->song, sizeof(client->song), server_msg__read_string(item, "song_name"));
-    }
-}
 
 /**
  * @brief reads identity linked tree decorations without inventing a separate identity scheme
@@ -76,8 +22,10 @@ static void _server_msg_tree_internal__song(desktop_client_t *client, const cJSO
 void server_msg__tree__read_client(desktop_client_t *client, const cJSON *item)
 {
     const cJSON *group = NULL_POINTER;
-    const cJSON *groups = cJSON_GetObjectItemCaseSensitive(item, "group_ids");
+    const cJSON *groups = NULL_POINTER;
     int64 id = 0;
+
+    groups = cJSON_GetObjectItemCaseSensitive(item, "group_ids");
 
     // read group, country, song
     client->channel_group = server_msg__read_number(item, "channel_group_id");
@@ -102,100 +50,7 @@ void server_msg__tree__read_client(desktop_client_t *client, const cJSON *item)
 }
 
 /**
- * @brief replaces one catalog entry, including the channel admin built in icon
- *
- * @param desktop_session_t* session -> worker-owned session
- * @param const cJSON* item -> borrowed catalog entry
- * @param boole channel -> TRUE for a channel group
- *
- * @return void
- */
-static void _server_msg_tree_internal__group(desktop_session_t *session, const cJSON *item, boole channel)
-{
-    int64 id = server_msg__read_number(item, "group_id");
-    const cJSON *icon = cJSON_GetObjectItemCaseSensitive(item, "icon_id");
-    desktop_tree_group_t *group = NULL_POINTER;
-    const cJSON *access = cJSON_GetObjectItemCaseSensitive(item, "access");
-    const cJSON *permissions = cJSON_GetObjectItemCaseSensitive(item, "permissions");
-    const cJSON *flags = cJSON_GetObjectItemCaseSensitive(permissions, "flags");
-    const char *protections[2] = { "kick_protection", "ban_protection" };
-    int64 index = 0;
-
-    // check the group ID
-    if (id < 0 || id >= (channel ? DESKTOP_TREE_CHANNEL_GROUPS : DESKTOP_TREE_GROUPS))
-    {
-        return;
-    }
-
-    // clear the group entry
-    group = channel ? &session->model.channel_groups[id] : &session->model.groups[id];
-    clib__null_memory(group, sizeof(*group));
-    group->exists = TRUE;
-    group->icon = -1;
-
-    // read the access flags
-    group->default_guest = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "is_default_guest"));
-    group->can_assign = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(access, "assign_groups"));
-    group->can_remove = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(access, "remove_groups"));
-
-    // read the protection values
-    for (index = 0; index < 2; index++)
-    {
-        group->protection[index] = server_msg__read_number(permissions, protections[index]);
-        group->negate_protection[index] = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(flags, protections[index]), "negate"));
-    }
-
-    // copy the group name
-    clib__string_copy(group->name, sizeof(group->name), server_msg__read_string(item, channel ? "name" : "group_name"));
-
-    // read the icon ID
-    if (channel)
-    {
-        group->icon = cJSON_IsNumber(icon) ? (icon->valuedouble == -2 ? -2 : server_msg__read_number(item, "icon_id")) : -1;
-    }
-    else if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "has_icon")))
-    {
-        group->icon = server_msg__read_number(item, "group_linked_icon_id");
-    }
-}
-
-/**
- * @brief decodes outside the publication lock and copies only completed fixed size icon pixels under it
- *
- * @param desktop_session_t* session -> worker-owned session with a GUI reader
- * @param const cJSON* item -> authenticated icon record
- * @param boole remove -> TRUE to clear a deleted icon
- *
- * @return void
- */
-static void _server_msg_tree_internal__icon(desktop_session_t *session, const cJSON *item, boole remove)
-{
-    ubyte pixels[DESKTOP_TREE_ICON_BYTES] = { 0 };
-    int64 id = server_msg__read_number(item, "icon_id");
-    boole valid = FALSE;
-
-    // check the icon ID
-    if (id < 0 || id >= DESKTOP_TREE_GROUPS)
-    {
-        return;
-    }
-
-    // decode the icon pixels
-    valid = !remove && desktop_tree_icons__decode(server_msg__read_string(item, "base64_icon"), pixels, sizeof(pixels));
-
-    // lock and store icon
-    desktop_mutex__lock(session->mutex);
-    session->tree_icons_revision = 0;
-    clib__memcpy(session->tree_icons[id], pixels, sizeof(pixels));
-    session->tree_icon_present[id] = valid;
-    desktop_mutex__unlock(session->mutex);
-
-    // erase the pixel copy
-    desktop_memory__erase(pixels, sizeof(pixels));
-}
-
-/**
- * @brief returns an isolated icon copy rather than exposing worker-owned pixels to the renderer
+ * @brief copies an icon from the selected snapshot into the display buffer
  *
  * @param desktop_session_t* session -> lifetime stable session
  * @param int64 id -> server icon ID
@@ -238,22 +93,28 @@ boole desktop_session__tree_icon(desktop_session_t *session, int64 id, uint64 re
 /**
  * @brief updates flags, badges and music titles after the main dispatcher has updated membership
  *
- * @param desktop_session_t* session -> authenticated worker-owned session
+ * @param desktop_session_t* session -> authenticated worker session
  * @param const cJSON* message -> borrowed decoded server event
  *
  * @return void
  */
 void server_msg__tree__receive(desktop_session_t *session, const cJSON *message)
 {
-    const char *type = server_msg__read_string(message, "type");
+    const char *type = NULL_POINTER;
     const cJSON *item = NULL_POINTER;
     const cJSON *items = NULL_POINTER;
     const cJSON *feature = NULL_POINTER;
-    int64 slot = desktop_session__client(session, server_msg__read_number(message, "client_id"));
-    desktop_client_t *client = slot >= 0 ? &session->model.clients[slot] : NULL;
-    int64 id = server_msg__read_number(message, "group_id");
+    int64 slot = 0;
+    desktop_client_t *client = NULL_POINTER;
+    int64 id = 0;
     int64 index = 0;
     boole catalog = FALSE;
+
+    // find the client and group
+    type = server_msg__read_string(message, "type");
+    slot = desktop_session__client(session, server_msg__read_number(message, "client_id"));
+    client = slot >= 0 ? &session->model.clients[slot] : NULL_POINTER;
+    id = server_msg__read_number(message, "group_id");
 
     // choose by message type
     if (clib__strcmp(type, "authentication_status") == 0)
@@ -270,6 +131,8 @@ void server_msg__tree__receive(desktop_session_t *session, const cJSON *message)
     }
     else if (clib__strcmp(type, "group_list") == 0)
     {
+        DBG_DESKTOP_LOG("Refreshing server and channel groups");
+
         // clear the group lists
         clib__null_memory(session->model.groups, sizeof(session->model.groups));
         clib__null_memory(session->model.channel_groups, sizeof(session->model.channel_groups));
@@ -320,6 +183,8 @@ void server_msg__tree__receive(desktop_session_t *session, const cJSON *message)
     }
     else if (clib__strcmp(type, "icon_list") == 0)
     {
+        DBG_DESKTOP_LOG("Refreshing channel tree icons");
+
         // clear all stored icons
         desktop_mutex__lock(session->mutex);
         session->tree_icons_revision = 0;
@@ -405,4 +270,164 @@ void server_msg__tree__receive(desktop_session_t *session, const cJSON *message)
         session->tree_icons_revision = session->model.tree_revision;
         desktop_mutex__unlock(session->mutex);
     }
+}
+
+/**
+ * @brief validates a two letter country code and clears missing or invalid codes
+ *
+ * @param desktop_client_t* client -> worker client
+ * @param const char* code -> borrowed country code
+ *
+ * @return void
+ */
+static void _server_msg_tree_internal__country(desktop_client_t *client, const char *code)
+{
+    int64 index = 0;
+    char letter = 0;
+
+    // clear the old code
+    clib__null_memory(client->country, sizeof(client->country));
+
+    // refuse wrong length
+    if (clib__strlen(code) != 2)
+    {
+        return;
+    }
+
+    // copy as lower case
+    for (index = 0; index < 2; index++)
+    {
+        letter = code[index];
+        letter = letter >= 'A' && letter <= 'Z' ? (char)(letter + 'a' - 'A') : letter;
+        if (letter < 'a' || letter > 'z')
+        {
+            clib__null_memory(client->country, sizeof(client->country));
+            return;
+        }
+        client->country[index] = letter;
+    }
+}
+
+/**
+ * @brief replaces a bounded song title, clearing old titles on a stopped stream
+ *
+ * @param desktop_client_t* client -> worker client
+ * @param const cJSON* item -> initial record or active stream record
+ *
+ * @return void
+ */
+static void _server_msg_tree_internal__song(desktop_client_t *client, const cJSON *item)
+{
+    const cJSON *streaming = NULL_POINTER;
+
+    streaming = cJSON_GetObjectItemCaseSensitive(item, "is_streaming_song");
+
+    // replace the song title
+    clib__null_memory(client->song, sizeof(client->song));
+    if (!cJSON_IsFalse(streaming))
+    {
+        clib__string_copy(client->song, sizeof(client->song), server_msg__read_string(item, "song_name"));
+    }
+}
+
+/**
+ * @brief replaces one catalog entry, including the channel admin built in icon
+ *
+ * @param desktop_session_t* session -> worker session
+ * @param const cJSON* item -> borrowed catalog entry
+ * @param boole channel -> TRUE for a channel group
+ *
+ * @return void
+ */
+static void _server_msg_tree_internal__group(desktop_session_t *session, const cJSON *item, boole channel)
+{
+    int64 id = 0;
+    const cJSON *icon = NULL_POINTER;
+    desktop_tree_group_t *group = NULL_POINTER;
+    const cJSON *access = NULL_POINTER;
+    const cJSON *permissions = NULL_POINTER;
+    const cJSON *flags = NULL_POINTER;
+    const char *protections[2] = { "kick_protection", "ban_protection" };
+    int64 index = 0;
+
+    // read group permissions and icon
+    id = server_msg__read_number(item, "group_id");
+    icon = cJSON_GetObjectItemCaseSensitive(item, "icon_id");
+    access = cJSON_GetObjectItemCaseSensitive(item, "access");
+    permissions = cJSON_GetObjectItemCaseSensitive(item, "permissions");
+    flags = cJSON_GetObjectItemCaseSensitive(permissions, "flags");
+
+    // check the group ID
+    if (id < 0 || id >= (channel ? DESKTOP_TREE_CHANNEL_GROUPS : DESKTOP_TREE_GROUPS))
+    {
+        return;
+    }
+
+    // clear the group entry
+    group = channel ? &session->model.channel_groups[id] : &session->model.groups[id];
+    clib__null_memory(group, sizeof(*group));
+    group->exists = TRUE;
+    group->icon = -1;
+
+    // read the access flags
+    group->default_guest = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "is_default_guest"));
+    group->can_assign = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(access, "assign_groups"));
+    group->can_remove = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(access, "remove_groups"));
+
+    // read the protection values
+    for (index = 0; index < 2; index++)
+    {
+        group->protection[index] = server_msg__read_number(permissions, protections[index]);
+        group->negate_protection[index] = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(flags, protections[index]), "negate"));
+    }
+
+    // copy the group name
+    clib__string_copy(group->name, sizeof(group->name), server_msg__read_string(item, channel ? "name" : "group_name"));
+
+    // read the icon ID
+    if (channel)
+    {
+        group->icon = cJSON_IsNumber(icon) ? (icon->valuedouble == -2 ? -2 : server_msg__read_number(item, "icon_id")) : -1;
+    }
+    else if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "has_icon")))
+    {
+        group->icon = server_msg__read_number(item, "group_linked_icon_id");
+    }
+}
+
+/**
+ * @brief decodes outside the publication lock and copies only completed fixed size icon pixels under it
+ *
+ * @param desktop_session_t* session -> worker session with a GUI reader
+ * @param const cJSON* item -> authenticated icon record
+ * @param boole remove -> TRUE to clear a deleted icon
+ *
+ * @return void
+ */
+static void _server_msg_tree_internal__icon(desktop_session_t *session, const cJSON *item, boole remove)
+{
+    ubyte pixels[DESKTOP_TREE_ICON_BYTES] = { 0 };
+    int64 id = 0;
+    boole valid = FALSE;
+
+    id = server_msg__read_number(item, "icon_id");
+
+    // check the icon ID
+    if (id < 0 || id >= DESKTOP_TREE_GROUPS)
+    {
+        return;
+    }
+
+    // decode the icon pixels
+    valid = !remove && desktop_tree_icons__decode(server_msg__read_string(item, "base64_icon"), pixels, sizeof(pixels));
+
+    // lock and store icon
+    desktop_mutex__lock(session->mutex);
+    session->tree_icons_revision = 0;
+    clib__memcpy(session->tree_icons[id], pixels, sizeof(pixels));
+    session->tree_icon_present[id] = valid;
+    desktop_mutex__unlock(session->mutex);
+
+    // erase the pixel copy
+    desktop_memory__erase(pixels, sizeof(pixels));
 }

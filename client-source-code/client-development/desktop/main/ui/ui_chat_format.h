@@ -1,3 +1,5 @@
+// this file declares the chat formatting controls
+
 #ifndef LEMON_DESKTOP_UI_CHAT_FORMAT_H
 #define LEMON_DESKTOP_UI_CHAT_FORMAT_H
 

@@ -1,3 +1,5 @@
+// this file encrypts and decrypts buffers with AES
+
 #ifndef LEMON_CIPHER_AES_H
 #define LEMON_CIPHER_AES_H
 

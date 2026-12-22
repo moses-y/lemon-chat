@@ -1,3 +1,5 @@
+// this file updates channels from server records
+
 #include "clib.h"
 #include "session/session_internal.h"
 #include "msg/client/client_msg.h"
@@ -8,10 +10,10 @@
 /**
  * @brief validates and inserts one channel record, preserving server IDs and parentage
  *
- * @param desktop_session_t* session -> session state. Worker owned unless this is a GUI entry point
+ * @param desktop_session_t* session -> session managed by the worker
  * @param const cJSON* data -> borrowed server state record
  *
- * @return boole -> 1 when the model accepted this channel
+ * @return boole -> TRUE when the model accepted this channel
  */
 boole server_msg__channel__read_channel(desktop_session_t *session, const cJSON *data)
 {
@@ -19,8 +21,10 @@ boole server_msg__channel__read_channel(desktop_session_t *session, const cJSON 
     int64 slot = -1;
     int64 index = 0;
     int64 value = 0;
-    boole editing = clib__strcmp(server_msg__read_string(data, "type"), "channel_edit") == 0;
+    boole editing = FALSE;
     const char *names[4] = { "required_talk_power", "required_message_power", "required_picture_power", "required_stream_power" };
+
+    editing = clib__strcmp(server_msg__read_string(data, "type"), "channel_edit") == 0;
 
     // find the existing channel
     channel.id = server_msg__read_number(data, "channel_id");
@@ -49,7 +53,7 @@ boole server_msg__channel__read_channel(desktop_session_t *session, const cJSON 
     value = server_msg__read_number(data, "max_client_count");
     if (value > 2147483647)
     {
-        return 0;
+        return FALSE;
     }
     channel.capacity = value < 0 ? 0 : (int)value;
 
@@ -59,7 +63,7 @@ boole server_msg__channel__read_channel(desktop_session_t *session, const cJSON 
         value = server_msg__read_number(data, names[index]);
         if (value > 1000)
         {
-            return 0;
+            return FALSE;
         }
         channel.powers[index] = value < 0 ? 0 : (int)value;
     }
@@ -67,7 +71,9 @@ boole server_msg__channel__read_channel(desktop_session_t *session, const cJSON 
     // copy name and description
     if (channel.id < 0 || !clib__string_copy(channel.name, sizeof(channel.name), server_msg__read_string(data, editing ? "channel_name" : "name")) || !clib__string_copy(channel.description, sizeof(channel.description), server_msg__read_string(data, editing ? "channel_description" : "description")) || (slot < 0 && !desktop_session__reserve_channels(&session->model, session->model.channel_count + 1)))
     {
-        return 0;
+        DBG_DESKTOP_LOG("Rejected an invalid channel record");
+
+        return FALSE;
     }
 
     // store the channel record
@@ -77,5 +83,5 @@ boole server_msg__channel__read_channel(desktop_session_t *session, const cJSON 
     }
     channel.revision = ++session->next_channel_revision;
     session->model.channels[slot] = channel;
-    return 1;
+    return TRUE;
 }

@@ -86,13 +86,13 @@ final class ChatMessageViews
         boolean isDarkBackground = luminance(background) < 0.3;
         float hue = SENDER_HUES[Math.floorMod(sender == null ? 0 : sender.hashCode(), SENDER_HUES.length)];
         float value = isDarkBackground ? 0.7f : 0.75f;
-        int color = android.graphics.Color.HSVToColor(new float[]{hue, isDarkBackground ? 0.45f : 0.8f, value});
+        int color = android.graphics.Color.HSVToColor(new float[] {hue, isDarkBackground ? 0.45f : 0.8f, value});
 
         // readable on the background
         for (int step = 0; step < 12 && contrast(color, background) < 4.5; step++)
         {
             value = isDarkBackground ? Math.min(1f, value + 0.05f) : Math.max(0f, value - 0.06f);
-            color = android.graphics.Color.HSVToColor(new float[]{hue, isDarkBackground ? 0.45f : 0.8f, value});
+            color = android.graphics.Color.HSVToColor(new float[] {hue, isDarkBackground ? 0.45f : 0.8f, value});
         }
         return color;
     }
@@ -151,13 +151,9 @@ final class ChatMessageViews
             }
             LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(dp(avatarSize), dp(avatarSize));
             position.setMarginEnd(dp(8));
-
-            // vertical position
-            position.topMargin = !desktopRow ? 0 : dp(isMobile2 ? 6 : 1);
             row.addView(face, position);
             face.setContentDescription(message.senderName + " avatar");
-            face.setOnLongClickListener(view ->
-            {
+            face.setOnLongClickListener(view -> {
                 actions.onMessageActions(message);
                 return true;
             });
@@ -169,7 +165,7 @@ final class ChatMessageViews
         int screenWidth = context.getResources().getDisplayMetrics().widthPixels;
         int screenDp = Math.round(screenWidth / context.getResources().getDisplayMetrics().density);
         int reserved = dp(34 + (palette.theme.sideStrip(settings.getBoolean("lemon_strip_vertical")) ? palette.theme.sideWidth(screenDp) : 0) + (showAvatar ? avatarSize + 8 : 0));
-        int available = Math.max(dp(80), palette.theme.tree ? screenWidth - reserved : Math.min((int) (screenWidth * 0.72), screenWidth - reserved));
+        int available = Math.max(dp(80), palette.theme.tree ? screenWidth - reserved : Math.min((int)(screenWidth * 0.72), screenWidth - reserved));
         String time = DateFormat.getTimeInstance(DateFormat.SHORT).format(new java.util.Date(message.timestamp));
         String receipt = message.outgoing && message.seen && settings.getBoolean("lemon_seen_indicator") ? "  ·  Read" : "";
         TextView stamp = text(time + (message.outgoing ? "  ·  " + message.delivery : "") + receipt, desktopRow ? 11 : 10, secondary, false);
@@ -229,11 +225,10 @@ final class ChatMessageViews
         }
         if (!message.text.isEmpty())
         {
-            TextView body = text(message.text, desktopRow ? 13 : palette.theme.messageTextSize(), foreground, false);
+            TextView body = text(message.text, palette.theme.messageTextSize(), foreground, false);
             body.setText(highlight(message.text, search));
             body.setTextIsSelectable(true);
-            body.setOnLongClickListener(view ->
-            {
+            body.setOnLongClickListener(view -> {
                 actions.onMessageActions(message);
                 return true;
             });
@@ -291,8 +286,7 @@ final class ChatMessageViews
             bubble.addView(stamp);
         }
         bubble.setTooltipText("Hold for message actions");
-        bubble.setOnLongClickListener(view ->
-        {
+        bubble.setOnLongClickListener(view -> {
             actions.onMessageActions(message);
             return true;
         });

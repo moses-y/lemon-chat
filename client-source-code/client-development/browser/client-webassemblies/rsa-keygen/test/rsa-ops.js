@@ -18,10 +18,11 @@ let window = {};
 let probe = null;
 eval(source + "\nprobe = { BigInteger: BigInteger, RSAKey: RSAKey, parseBigInt: parseBigInt };");
 
-let wasm_bytes = fs.readFileSync(process.env.LEMON_RSA_WASM || (__dirname + "/../build/rsa_keygen.wasm"));
+let wasm_bytes = fs.readFileSync(process.env.LEMON_RSA_WASM || require('../../compiler.cjs').moduleOutput('rsa_keygen.wasm'));
 
 // use fixed message data so failures can be reproduced
 let lcg_state = 0x12345678;
+
 function lcg_hex_below(n_hex)
 {
     let out = "";
@@ -78,6 +79,7 @@ WebAssembly.instantiate(wasm_bytes, {}).then(function(result)
 
     let checks = 0;
     let failures = 0;
+
     function expect_equal(label, a_hex, b_hex)
     {
         checks++;

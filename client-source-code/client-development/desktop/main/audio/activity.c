@@ -1,9 +1,12 @@
+// this file detects microphone speech and measures its volume
+
 #include "platform/memory.h"
 #include "audio/activity.h"
 #include "audio/audio.h"
 #include "fvad.h"
 #include <stdlib.h>
 
+// local structs
 struct desktop_activity_t
 {
     Fvad *detector;
@@ -14,16 +17,20 @@ struct desktop_activity_t
 /**
  * @brief creates a worker-owned speech detector for 20 ms, 48 kHz microphone frames
  *
- * @return desktop_activity_t* -> owned detector, or NULL on failure
+ * @return desktop_activity_t* -> owned detector, or NULL_POINTER on failure
  */
 desktop_activity_t *desktop_activity__create(void)
 {
-    desktop_activity_t *activity = calloc(1, sizeof(*activity));
+    desktop_activity_t *activity = NULL_POINTER;
+
+    activity = calloc(1, sizeof(*activity));
+
+    DBG_DESKTOP_LOG("Creating the speech detector.");
 
     // check the allocation
     if (!activity)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // create the detector
@@ -32,7 +39,7 @@ desktop_activity_t *desktop_activity__create(void)
     {
         desktop_memory__erase(activity, sizeof(*activity));
         free(activity);
-        return NULL;
+        return NULL_POINTER;
     }
 
     // reset the detector
@@ -43,7 +50,7 @@ desktop_activity_t *desktop_activity__create(void)
 /**
  * @brief releases the detector after its owning audio worker stops
  *
- * @param desktop_activity_t* activity -> owned detector, or NULL
+ * @param desktop_activity_t* activity -> owned detector, or NULL_POINTER
  *
  * @return void
  */

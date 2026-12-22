@@ -1,3 +1,5 @@
+// this file declares the shared channel member list update
+
 #ifndef LEMON_DESKTOP_MEMBER_VIEW_H
 #define LEMON_DESKTOP_MEMBER_VIEW_H
 

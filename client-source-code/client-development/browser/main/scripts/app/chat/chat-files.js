@@ -17,14 +17,13 @@ var chat_files_pending_reader = null;
  */
 function chat_files__cancel_pending_read()
 {
-    const reader = chat_files_pending_reader;
+    const reader = chat_files_pending_reader?.reader;
     chat_files_pending_reader = null;
-    if (reader !== null && reader.readyState === 1)
+    if (reader?.readyState === 1)
     {
         reader.abort();
     }
 }
-
 
 /**
  * @brief tells the server which new pictures and files this device wants to block
@@ -318,7 +317,7 @@ function chat_files__decrypt_base64_with_aes_keys_fast(keys, ciphertext)
         {
             return null;
         }
-        return new TextDecoder("utf-8", {fatal: true}).decode(end >= 0 ? data.subarray(0, end) : data);
+        return new TextDecoder("utf-8", { fatal: true }).decode(end >= 0 ? data.subarray(0, end) : data);
     }
     catch (error)
     {
@@ -475,13 +474,13 @@ function chat_files__decrypt_direct_file_content(keys, content)
         }
         end = data.indexOf(0);
         if (end >= 0 && data.subarray(end).some(function(byte)
-        {
-            return byte !== 0;
-        }))
+            {
+                return byte !== 0;
+            }))
         {
             return null;
         }
-        return new TextDecoder("utf-8", {fatal: true}).decode(end >= 0 ? data.subarray(0, end) : data);
+        return new TextDecoder("utf-8", { fatal: true }).decode(end >= 0 ? data.subarray(0, end) : data);
     }
     catch (error)
     {
@@ -1220,6 +1219,10 @@ function chat_files__explain_file_send_error(reason, max_bytes)
     {
         return "The server has reached its RAM budget. Try uploading again later.";
     }
+    if (reason == "channel_changed")
+    {
+        return "Upload cancelled because you changed channels. Send it again in the intended channel.";
+    }
     if (reason == "receiver_blocked_attachment")
     {
         return "not sent: the receiver has blocked this type of attachment";
@@ -1376,6 +1379,19 @@ function chat_files__chat_input_onpaste(event)
 }
 
 /**
+ * @brief checks picture access in the open conversation
+ *
+ * @return boolean -> true when this chat accepts pictures
+ */
+function chat_files__can_send_picture()
+{
+    const scope = g_server_policy.chat_picture_scope ?? "all";
+    const channel = g_current_chat_context_id?.startsWith("chat-context-channel-");
+    return g_server_policy.is_chat_picture_allowed && (channel || g_server_policy.is_private_messaging_allowed !== false) &&
+        (scope === "all" || scope === (channel ? "channel" : "private"));
+}
+
+/**
  * @brief attaches a dropped file using the picture path when allowed
  *
  * @param File file -> the dropped file
@@ -1397,16 +1413,9 @@ function chat_files__attach_chat_file_or_picture(file)
 
     if (chat_files__is_chat_picture_file(file))
     {
-        if (g_server_policy.is_chat_picture_allowed == false)
+        if (!chat_files__can_send_picture())
         {
-            if (g_server_policy.is_file_upload_allowed == true && file.size <= g_server_policy.file_upload_max_size)
-            {
-                utils__custom_alert("inline pictures are disabled on this server, so the image goes as a file");
-                chat_files__attach_chat_file(file);
-                return;
-            }
-
-            utils__custom_alert("inline pictures are disabled on this server");
+            utils__custom_alert("pictures are disabled in this chat");
             return;
         }
 
@@ -1439,9 +1448,9 @@ function chat_files__attach_chat_file_or_picture(file)
  */
 function chat_files__attach_chat_picture(file)
 {
-    if (g_server_policy.is_chat_picture_allowed == false)
+    if (!chat_files__can_send_picture())
     {
-        utils__custom_alert("inline pictures are disabled on this server");
+        utils__custom_alert("pictures are disabled in this chat");
         return;
     }
 
@@ -1459,45 +1468,30 @@ function chat_files__attach_chat_picture(file)
         return;
     }
 
-    chat_files__cancel_pending_read();
+    chat__cancel_pending_composer_actions();
     let reader = new FileReader();
     const context = g_current_chat_context_id;
-    chat_files_pending_reader = reader;
+    chat_files_pending_reader = { reader, file, as_picture: true };
 
     reader.onload = function(event)
     {
-        if (chat_files_pending_reader !== reader || context !== g_current_chat_context_id)
+        if (chat_files_pending_reader?.reader !== reader)
         {
             return;
         }
         chat_files_pending_reader = null;
+        if (context !== g_current_chat_context_id)
+        {
+            return;
+        }
         // one attachment per message, so a pending file gives way to the picture
         chat_files__clear_pending_chat_file();
-
-        // a picture is sent separately from draft text. reserve preview space inside the input
-        document.getElementById("chat-input-container-text-input").value = "";
-        document.getElementById("chat-input-file-input-container").style.removeProperty("--pending-image-ratio");
-        document.getElementById("image-upload-preview").style.aspectRatio = "";
-        document.getElementById("image-upload-preview").style.display = "inline-block";
-        document.getElementById("image-upload-preview").style.backgroundImage = "url(" + event.target.result + ")";
-        g_base64_picture_string_to_send = event.target.result;
-
-        // the thumbnail takes the picture's own shape, because the css box alone would crop it
-        let preview_image = new Image();
-        preview_image.onload = function()
-        {
-            if (preview_image.naturalWidth > 0 && preview_image.naturalHeight > 0 && g_base64_picture_string_to_send === preview_image.src)
-            {
-                document.getElementById("image-upload-preview").style.aspectRatio = preview_image.naturalWidth + " / " + preview_image.naturalHeight;
-                document.getElementById("chat-input-file-input-container").style.setProperty("--pending-image-ratio", String(preview_image.naturalWidth / preview_image.naturalHeight));
-            }
-        };
-        preview_image.src = event.target.result;
+        chat_files__show_pending_chat_picture(event.target.result);
     };
 
     reader.onerror = function()
     {
-        if (chat_files_pending_reader !== reader)
+        if (chat_files_pending_reader?.reader !== reader)
         {
             return;
         }
@@ -1535,18 +1529,22 @@ function chat_files__attach_chat_file(file)
         return;
     }
 
-    chat_files__cancel_pending_read();
+    chat__cancel_pending_composer_actions();
     let reader = new FileReader();
     const context = g_current_chat_context_id;
-    chat_files_pending_reader = reader;
+    chat_files_pending_reader = { reader, file, as_picture: false };
 
     reader.onload = function(event)
     {
-        if (chat_files_pending_reader !== reader || context !== g_current_chat_context_id)
+        if (chat_files_pending_reader?.reader !== reader)
         {
             return;
         }
         chat_files_pending_reader = null;
+        if (context !== g_current_chat_context_id)
+        {
+            return;
+        }
         g_pending_chat_file = {
             name: chat_files__sanitize_file_name(file.name),
             size: file.size,
@@ -1557,15 +1555,12 @@ function chat_files__attach_chat_file(file)
         // one attachment per message, so a pending picture gives way
         chat_files__clear_pending_chat_picture();
 
-        // the file label overlays the text box, so the typed text is cleared out of its way
-        document.getElementById("chat-input-container-text-input").value = "";
-
         chat_files__render_pending_chat_file_label();
     };
 
     reader.onerror = function()
     {
-        if (chat_files_pending_reader !== reader)
+        if (chat_files_pending_reader?.reader !== reader)
         {
             return;
         }
@@ -1583,7 +1578,7 @@ function chat_files__attach_chat_file(file)
  */
 function chat_files__clear_pending_chat_file()
 {
-    chat_files__cancel_pending_read();
+    chat__cancel_pending_composer_actions();
     g_pending_chat_file = null;
     chat_files__render_pending_chat_file_label();
 }
@@ -1595,11 +1590,45 @@ function chat_files__clear_pending_chat_file()
  */
 function chat_files__clear_pending_chat_picture()
 {
-    chat_files__cancel_pending_read();
-    g_base64_picture_string_to_send = "";
-    document.getElementById("image-upload-preview").style.backgroundImage = "";
-    document.getElementById("image-upload-preview").style.display = "none";
-    document.getElementById("image-upload-preview").style.aspectRatio = "";
+    chat__cancel_pending_composer_actions();
+    chat_files__show_pending_chat_picture("");
+}
+
+/**
+ * @brief updates the attachment preview for the active conversation
+ *
+ * @param string picture -> picture data URL or an empty string
+ *
+ * @return void
+ */
+function chat_files__show_pending_chat_picture(picture)
+{
+    g_base64_picture_string_to_send = picture;
+    if (!G_HAS_DOM)
+    {
+        return;
+    }
+    const preview = document.getElementById("image-upload-preview");
+    const container = document.getElementById("chat-input-file-input-container");
+    container.style.removeProperty("--pending-image-ratio");
+    preview.style.aspectRatio = "";
+    preview.style.backgroundImage = picture ? "url(" + picture + ")" : "";
+    preview.style.display = picture ? "inline-block" : "none";
+    if (!picture)
+    {
+        return;
+    }
+
+    const image = new Image();
+    image.onload = function()
+    {
+        if (image.naturalWidth && image.naturalHeight && g_base64_picture_string_to_send === picture)
+        {
+            preview.style.aspectRatio = image.naturalWidth + " / " + image.naturalHeight;
+            container.style.setProperty("--pending-image-ratio", String(image.naturalWidth / image.naturalHeight));
+        }
+    };
+    image.src = picture;
 }
 
 /**
@@ -1737,6 +1766,57 @@ function chat_files__setup_chat_file_drag_and_drop()
 }
 
 /**
+ * @brief shows a chat picture at its original size when the theme uses thumbnails
+ *
+ * @param MouseEvent event -> click inside the chat
+ *
+ * @return void
+ */
+function chat_files__preview_picture(event)
+{
+    const picture = event.target;
+    if (!picture.matches(".chat-picture-img[src]:not(.chat-picture-deleted)") || !picture.naturalWidth ||
+        getComputedStyle(picture).getPropertyValue("--chat-picture-preview").trim() !== "1" ||
+        typeof picture.showPopover !== "function")
+    {
+        return;
+    }
+
+    const preview = new Image();
+    preview.className = "chat-picture-preview";
+    preview.popover = "auto";
+    preview.alt = "Chat picture";
+    preview.src = picture.currentSrc;
+    preview.tabIndex = 0;
+    preview.onclick = function()
+    {
+        preview.hidePopover();
+    };
+
+    // close when the original disappears
+    const observer = new MutationObserver(function()
+    {
+        if (!picture.isConnected || picture.src !== preview.src)
+        {
+            preview.hidePopover();
+        }
+    });
+    preview.ontoggle = function(change)
+    {
+        if (change.newState === "closed")
+        {
+            observer.disconnect();
+            preview.remove();
+        }
+    };
+    document.body.appendChild(preview);
+    preview.showPopover();
+    preview.focus({ preventScroll: true });
+    observer.observe(picture, { attributes: true, attributeFilter: ["src"] });
+    observer.observe(event.currentTarget, { childList: true, subtree: true });
+}
+
+/**
  * @brief updates file card cursor coordinates for the theme highlight
  *
  * @return void
@@ -1820,7 +1900,7 @@ function chat_files__apply_chat_picture_policy_to_ui()
         return;
     }
 
-    if (g_server_policy.is_chat_picture_allowed == true)
+    if (chat_files__can_send_picture())
     {
         button.classList.remove("chat-file-uploads-off");
         button.title = "attach a picture (up to " + chat_files__format_file_size(g_server_policy.chat_picture_max_size) + ")";
@@ -1828,7 +1908,7 @@ function chat_files__apply_chat_picture_policy_to_ui()
     else
     {
         button.classList.add("chat-file-uploads-off");
-        button.title = "inline pictures are disabled on this server";
+        button.title = "pictures are disabled in this chat";
     }
 }
 
@@ -1855,7 +1935,7 @@ function chat_files__refresh_file_upload_size_warning()
 }
 
 /**
- * @brief toggles the picture size control with the picture upload setting
+ * @brief shows the scope and size controls when pictures are allowed
  *
  * @return void
  */
@@ -1863,13 +1943,15 @@ function chat_files__refresh_picture_size_visibility()
 {
     let checkbox = document.getElementById("server-settings-general-allow-pictures-checkbox");
     let size_row = document.getElementById("server-settings-picture-max-size-row");
+    let scope_row = document.getElementById("server-settings-picture-scope-row");
 
-    if (checkbox == null || size_row == null)
+    if (checkbox == null || size_row == null || scope_row == null)
     {
         return;
     }
 
     size_row.style.display = (checkbox.checked == true) ? "" : "none";
+    scope_row.style.display = size_row.style.display;
 }
 
 /**
@@ -1913,12 +1995,22 @@ function chat_files__discard_receiving(file_id)
 {
     received_files = received_files.filter(file => file.file_id !== file_id);
     delete g_chat_file_transfers[file_id];
+    if (received_files.length === 0)
+    {
+        clearInterval(chat_files_receive_timer);
+        chat_files_receive_timer = null;
+    }
+    if (typeof document === "undefined")
+    {
+        return;
+    }
     const card = chat_files__get_chat_file_card_by_key(file_id);
-    if (card)
+    if (card && !card.classList.contains("chat-picture-progress"))
     {
         chat_files__mark_chat_file_card_failed(card, "transfer ended before the file arrived");
+        return;
     }
-    chat_files__finish_chat_picture_progress(file_id);
+    chat_files__fail_chat_picture(file_id);
 }
 
 /**

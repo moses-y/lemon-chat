@@ -1,3 +1,9 @@
+/* Desktop menu profiles can share the channel filter. */
+body[data-desktop-controls="true"].filter-empty-channels .channel-tree-empty
+{
+    display: none !important;
+}
+
 /* Chat search stays inside the chat when its panel is moved or resized. */
 #chat-window-container
 {
@@ -146,15 +152,25 @@ html
 :root #server-settings-tab,
 :root #server-settings-tab > #server-settings-tab-subcontainer,
 :root #server-settings-tab .server-settings-tab-li,
-:root #server-settings-tab .close-button,
-:root #server-settings-tab button
+:root #server-settings-tab .close-button
+{
+    cursor: default;
+}
+
+:root #server-settings-tab :is(button, input[type="button"], input[type="submit"], [role="button"], .custom-file-upload-button),
+:root #server-settings-tab input[type="file"]::file-selector-button
+{
+    cursor: default !important;
+}
+
+:root :is(#menu-bar-container, .groups-titlebar, #server-info-header, #video-stream-popup-header),
+:root :is(#menu-bar-container, .groups-titlebar, #server-info-header, #video-stream-popup-header) > :is(.dialog-title, h2, strong, #video-stream-popup-title)
 {
     cursor: default;
 }
 
 :root #server-settings-tab > #menu-bar-container
 {
-    cursor: move;
     user-select: none;
 }
 
@@ -457,7 +473,7 @@ html
 /* The buttons of the window: the input buttons, and the button elements that had no rule of their own. */
 #server-settings-tab #server-settings-open-groups,
 #server-settings-tab input[type="button"],
-#server-settings-tab :is(.server-banner-actions button, #server-settings-groups-button, #server-encryption-add-password, #server-music-snapshot-add-key, #server-music-snapshot-retry, #server-music-snapshot-delete),
+#server-settings-tab :is(.server-banner-actions button, #server-settings-groups-button, #server-encryption-add-password, #server-settings-page-voice-video button),
 #server-settings-tab .custom-file-upload-button {
     box-sizing: border-box;
     padding: 6px 13px;
@@ -473,7 +489,7 @@ html
 }
 #server-settings-tab #server-settings-open-groups:hover,
 #server-settings-tab input[type="button"]:hover,
-#server-settings-tab :is(.server-banner-actions button, #server-settings-groups-button, #server-encryption-add-password, #server-music-snapshot-add-key, #server-music-snapshot-retry, #server-music-snapshot-delete):hover,
+#server-settings-tab :is(.server-banner-actions button, #server-settings-groups-button, #server-encryption-add-password, #server-settings-page-voice-video button):hover,
 #server-settings-tab .custom-file-upload-button:hover {
     filter: var(--set-button-hover-filter, brightness(1.14));
     background: var(--set-button-hover-bg, var(--set-button-bg, var(--set-accent, #5a8cff)));
@@ -482,14 +498,14 @@ html
 }
 #server-settings-tab #server-settings-open-groups:active,
 #server-settings-tab input[type="button"]:active,
-#server-settings-tab :is(.server-banner-actions button, #server-settings-groups-button, #server-encryption-add-password, #server-music-snapshot-add-key, #server-music-snapshot-retry, #server-music-snapshot-delete):active,
+#server-settings-tab :is(.server-banner-actions button, #server-settings-groups-button, #server-encryption-add-password, #server-settings-page-voice-video button):active,
 #server-settings-tab .custom-file-upload-button:active {
     filter: brightness(0.92);
     border: var(--set-button-border-active, var(--set-button-border, 1px solid transparent));
 }
 
 /* A button that cannot be used now. */
-#server-settings-tab :is(.server-banner-actions button, #server-settings-groups-button, #server-encryption-add-password, #server-music-snapshot-add-key, #server-music-snapshot-retry, #server-music-snapshot-delete):disabled {
+#server-settings-tab :is(.server-banner-actions button, #server-settings-groups-button, #server-encryption-add-password, #server-settings-page-voice-video button):disabled {
     opacity: 0.5;
     filter: none;
 }
@@ -499,6 +515,10 @@ html
     color: var(--set-muted, #aeb6c2);
     font-size: 12px;
     line-height: 1.45;
+}
+#server-settings-tab #server-save-music-bots + .server-settings-general-help
+{
+    margin-top: 6px;
 }
 #server-settings-tab .server-settings-general-row {
     display: flex;
@@ -1317,63 +1337,62 @@ body[data-layout-edit="1"] #communication-system-container > .layout-dragging
     overflow: hidden;
 }
 
-
 :root :is(#channel-list-container, #idle-clients-container, #member-list-body) .connected-client > .connected-client-p-received-messages-number
 {
-    position: static;
     display: inline-flex;
-    flex: 0 0 auto;
+    flex: none;
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
     float: none;
-    width: 20px;
-    min-width: 20px;
-    height: 18px;
-    margin: var(--client-unread-margin, 0 4px 0 0);
-    padding: 0;
-    border: 1px solid var(--client-unread-border);
-    border-radius: var(--client-unread-radius);
+    width: auto;
+    min-width: 17px;
+    height: 17px;
+    margin: 0;
+    padding: 0 4px;
+    border: 0;
+    border-radius: 999px;
     background: var(--client-unread-bg);
     color: var(--client-unread-color);
-    box-shadow: inset 0 1px 0 #ffffff20, 0 1px 1px #00000020;
-    font: 600 11px/1 var(--set-font, sans-serif);
+    box-shadow: inset 0 0 0 1px var(--client-unread-border);
+    font: 700 11px/1 var(--set-font, sans-serif);
     font-variant-numeric: tabular-nums;
     letter-spacing: 0;
     text-indent: 0;
     text-align: center;
     vertical-align: middle;
     white-space: nowrap;
-    overflow: hidden;
 }
 
-:root :is(#channel-list-container, #idle-clients-container, #member-list-body) .connected-client > .connected-client-p-received-messages-number[data-unread-digits="2"]
-{
-    font-size: 9px;
-}
-
-:root :is(#channel-list-container, #idle-clients-container, #member-list-body) .connected-client > .connected-client-p-received-messages-number[data-unread-digits="3"]
-{
-    font-size: 8px;
-}
-
+/* Place the count after the name and before the group icons. */
 :root :is(#channel-list-container, #idle-clients-container) .connected-client > .connected-client-p-received-messages-number
 {
-    position: absolute;
-    left: auto;
-    top: 50%;
-    margin: 0;
-    transform: translate(calc(var(--client-indent, 20px) - 20px), -50%);
-    z-index: 1;
+    position: static;
+    order: 1;
+    margin-left: 6px;
 }
 
-:root #member-list-body .member-list-client > .connected-client-p-received-messages-number
+/* Move the count below the name in narrow lists. */
+:is(#channel-list-container, #idle-clients-container)
 {
-    position: absolute;
-    left: 2px;
-    top: 2px;
-    margin: 0;
-    z-index: 2;
+    container: client-list / inline-size;
+}
+
+@container client-list (max-width: 184px)
+{
+    :is(#channel-list-container, #idle-clients-container) .connected-client:has(> .connected-client-p-received-messages-number:not([hidden]))
+    {
+        min-height: 42px !important;
+        max-height: none !important;
+        padding-bottom: 22px !important;
+    }
+
+    :root :is(#channel-list-container, #idle-clients-container) .connected-client > .connected-client-p-received-messages-number
+    {
+        position: absolute;
+        inset: auto auto 3px;
+        margin-left: min(calc(var(--client-indent, 20px) + 26px), 55cqi);
+    }
 }
 
 :root .connected-client-p-received-messages-number[hidden]
@@ -2079,7 +2098,7 @@ body.hide-country-flags .connected-client-country-flag,
     background: transparent;
     border-bottom: 1px solid var(--set-line, rgba(255, 255, 255, 0.09));
     border-radius: var(--set-radius, 4px) var(--set-radius, 4px) 0 0;
-    cursor: move;
+    cursor: default;
     text-align: left;
 }
 
@@ -2372,8 +2391,9 @@ body.hide-country-flags .connected-client-country-flag,
     color: var(--set-danger-strong, #ff6b6b);
 }
 
-#local-settings-close-button {
-    margin: 2px 14px 0 14px;
+#local-settings-container #local-settings-close-button
+{
+    display: none !important;
 }
 
 #connection-status-extra {
@@ -2585,11 +2605,17 @@ div#local-settings-container.closing {
 {
     position: relative;
     --pending-image-width: clamp(40px, calc(48px * var(--pending-image-ratio, 1.5)), 144px);
+    --pending-file-width: min(260px, 46%);
 }
 
-/* the pending-file chip overlays the text box's top-left corner; absolute, because in flow it
-   broke the input row. attaching also clears the typed text so the chip does not cover it */
-#file-upload-preview {
+/* leave room for the draft */
+:root #chat-input-file-input-container:has(#file-upload-preview[style*="display: flex"]) #chat-input-container-text-input
+{
+    padding-left: calc(var(--pending-file-width) + 22px);
+}
+
+#file-upload-preview
+{
     display: none;
     position: absolute;
     left: 10px;
@@ -2598,9 +2624,9 @@ div#local-settings-container.closing {
     align-items: center;
     gap: 8px;
     box-sizing: border-box;
-    width: 260px;
+    width: var(--pending-file-width);
     max-width: calc(100% - 20px);
-    height: 56px;
+    height: min(56px, calc(100% - 12px));
     padding: 6px 8px;
     border-radius: 8px;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
@@ -3118,38 +3144,43 @@ div#local-settings-container.closing {
     filter: grayscale(1);
 }
 
-/* the streamer's row in the channel tree */
-.client-video-stream-icon {
-    display: none;
+/* Keep both indicators next to the visible name. */
+.connected-client > :is(.client-video-stream-icon, .client-video-watching-icon)
+{
+    flex: none;
+    align-self: center;
     width: 16px;
-    height: 12px;
-    margin-left: 4px;
-    vertical-align: middle;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='3' width='20' height='14' rx='2'/%3E%3Cpath d='M10 7l5 3-5 3z' fill='%23ffffff'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: contain;
-    animation: video-stream-icon-pulse 1.6s ease-in-out infinite;
+    height: 16px;
+    margin-inline-start: var(--stream-icon-gap, 5px);
+    background-color: var(--set-text, currentColor);
+    mask: var(--stream-icon) center / contain no-repeat;
 }
 
-@keyframes video-stream-icon-pulse {
-    0% { opacity: 1; }
-    50% { opacity: 0.45; }
-    100% { opacity: 1; }
+.client-video-stream-icon
+{
+    --stream-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='1.5' y='3' width='13' height='10' rx='1.6' fill='none' stroke='black' stroke-width='1.5'/%3E%3Cpath d='M6.5 5.3 11 8l-4.5 2.7z'/%3E%3C/svg%3E");
 }
 
-/* a watching member's row: an eye, shown to the streamer and the members it allowed (video.js) */
-.client-video-watching-icon {
-    display: none;
-    width: 14px;
-    height: 12px;
-    margin-left: 4px;
-    vertical-align: middle;
-    opacity: 0.85;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z'/%3E%3Ccircle cx='12' cy='12' r='3' fill='%23ffffff'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: contain;
+.client-video-watching-icon
+{
+    --stream-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1.25 8Q8-1 14.75 8Q8 17 1.25 8Z' fill='none' stroke='black' stroke-width='1.4' stroke-linejoin='round'/%3E%3Ccircle cx='8' cy='8' r='2.25'/%3E%3C/svg%3E");
+}
+
+:root :is(#channel-list-container, #idle-clients-container) .connected-client:has(> :is(.client-video-stream-icon, .client-video-watching-icon):not([hidden])) > :is(#connected-local-client-input, .connected-client-p)
+{
+    flex: 0 1 auto;
+    width: auto;
+    min-width: 1ch;
+    margin-inline-end: 0;
+}
+
+/* Approximate the editable name width in older browsers. */
+@supports not (field-sizing: content)
+{
+    :root :is(#channel-list-container, #idle-clients-container) .connected-client:has(> :is(.client-video-stream-icon, .client-video-watching-icon):not([hidden])) > #connected-local-client-input
+    {
+        width: calc(var(--own-name-length, 8) * 1ch + 2px);
+    }
 }
 
 #video-stream-choice-container,
@@ -3187,16 +3218,20 @@ div#local-settings-container.closing {
     margin: 0 0 10px 0;
 }
 
-#video-stream-choice input[type="button"],
-#video-stream-sound-choice input[type="button"] {
+:is(#video-stream-choice, #video-stream-sound-choice) input.button-1
+{
     display: block;
+    box-sizing: border-box;
     width: 100%;
+    height: auto;
+    min-height: 32px;
     margin: 6px 0;
-    padding: 8px;
+    padding: 6px 10px;
 }
 
 /* the stream window: fixed, dragged by its header, resized by its corner */
-#video-stream-popup {
+#video-stream-popup
+{
     display: none;
     position: fixed;
     right: 24px;
@@ -3209,7 +3244,8 @@ div#local-settings-container.closing {
     max-height: calc(100vh / var(--ui-display-scale, 1));
     z-index: 45;
     resize: both;
-    overflow: hidden;
+    overflow-x: hidden;
+    overflow-y: auto;
     flex-direction: column;
     background: var(--set-panel, rgba(38, 48, 62, 0.97));
     color: var(--set-text, #f0f0f0);
@@ -3219,7 +3255,8 @@ div#local-settings-container.closing {
     box-sizing: border-box;
 }
 
-#video-stream-popup:fullscreen {
+#video-stream-popup:fullscreen
+{
     width: calc(100vw / var(--ui-display-scale, 1));
     height: calc(100vh / var(--ui-display-scale, 1));
     border-radius: 0;
@@ -3236,7 +3273,7 @@ div#local-settings-container.closing {
     box-sizing: border-box;
     padding: 5px 8px 5px 12px;
     gap: 8px;
-    cursor: move;
+    cursor: default;
     user-select: none;
 }
 
@@ -3256,10 +3293,11 @@ div#local-settings-container.closing {
     outline-offset: 2px;
 }
 
-#video-stream-popup-body {
+#video-stream-popup-body
+{
     position: relative;
     flex: 1 1 auto;
-    min-height: 0;
+    min-height: 72px;
     background: #000;
 }
 
@@ -3305,12 +3343,14 @@ div#local-settings-container.closing {
     flex: 1 1 auto;
 }
 
-#video-stream-popup-footer {
+#video-stream-popup-footer
+{
     display: flex;
-    flex-wrap: wrap; /* at the window's narrow end the sound controls move to a second line instead of being cut off */
+    flex-shrink: 0;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
-    padding: 5px 8px;
+    padding: 6px 12px 7px 8px;
     font-size: 12px;
     border-top: 1px solid var(--set-line-soft, rgba(255, 255, 255, 0.08));
 }
@@ -3324,7 +3364,9 @@ div#local-settings-container.closing {
     white-space: nowrap;
 }
 
-#video-stream-sound-volume {
+#video-stream-sound-volume
+{
+    accent-color: var(--set-accent);
     width: 80px;
     margin: 0;
 }
@@ -3609,7 +3651,34 @@ div#local-settings-container.closing {
 }
 
 
-/* a narrow screen (the mobile theme on a phone): the two sections stack, and the window fits the screen */
+/* leave room to tap connection controls */
+@media (pointer: coarse) and (max-width: 620px), (pointer: coarse) and (max-height: 620px)
+{
+    /* keep the dialog between the toolbar and the log */
+    :root body:not(.android-app) #container-2[style*="position: fixed"]
+    {
+        --dialog-top-inset: 68px;
+        box-sizing: border-box;
+        max-height: calc(100dvh / var(--ui-display-scale, 1) - var(--dialog-top-inset) - 44px - env(safe-area-inset-bottom, 0px));
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+
+    :root body:not(.android-app) #container-2 :is(#connect-button, #add-key-button, .connect-window-field input)
+    {
+        box-sizing: border-box;
+        min-height: 44px;
+    }
+
+    :root body:not(.android-app) #container-2 label:has(#connect-show-advanced)
+    {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+    }
+}
+
+/* stack the connection fields on narrow screens */
 @media (max-width: 620px) {
     .connect-sections-row {
         grid-template-columns: minmax(0, 1fr);
@@ -3687,11 +3756,6 @@ body:not(.android-app) #another-buttons-sub-container > #connect-button {
 body.android-app #head-menu-left-group,
 body.android-app #container-2 > #menu-bar-container {
     display: none;
-}
-
-#video-stream-viewer-count {
-    margin-left: auto;
-    opacity: 0.8;
 }
 
 /* This local setting changes message text only. Keeping the original styles in
@@ -3936,7 +4000,183 @@ body.chat-use-theme-formatting #chat-context-container .single-chat-message-cont
 {
     --context-menu-icon: var(--menu-icon-server-info, none);
 }
-/* The streamer's quality controls use the current theme's font and colours. */
+/* keep all controls reachable when the stream window is resized */
+#video-stream-popup > :not(#video-stream-popup-body)
+{
+    flex: none;
+}
+
+#video-stream-popup [hidden]
+{
+    display: none !important;
+}
+
+:root #video-stream-popup :is(button, input[type="button"], summary, label, select, input[type="checkbox"])
+{
+    cursor: default !important;
+}
+
+#video-stream-popup .button-1
+{
+    box-sizing: border-box;
+    width: auto;
+    max-width: 100%;
+    height: auto;
+    min-height: 26px;
+    padding: 3px 8px;
+    font: inherit;
+    white-space: normal;
+}
+
+#video-stream-popup-footer .stream-action
+{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 30px;
+    padding: 4px 10px;
+    font: 600 12px/1.35 var(--set-font, sans-serif);
+    white-space: nowrap;
+    cursor: default;
+}
+
+#video-stream-popup-footer .stream-action svg
+{
+    width: 15px;
+    height: 15px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+#video-stream-popup:not(:fullscreen) #video-stream-fullscreen-button :is(path, span):last-child,
+#video-stream-popup:fullscreen #video-stream-fullscreen-button :is(path, span):first-of-type
+{
+    display: none;
+}
+
+#video-stream-popup-footer .stream-action:disabled
+{
+    opacity: 0.55;
+}
+
+#video-stream-popup .button-1:focus-visible
+{
+    outline: 2px solid var(--set-accent, currentColor);
+    outline-offset: 2px;
+}
+
+@media (pointer: coarse)
+{
+    #video-stream-popup-footer .button-1
+    {
+        min-height: 40px;
+    }
+}
+
+#video-stream-viewer-count
+{
+    align-self: stretch;
+    margin-left: auto;
+}
+
+#video-stream-viewer-count[aria-expanded="true"]
+{
+    outline: 1px solid var(--set-accent, currentColor);
+}
+
+#video-stream-throughput,
+#video-stream-warning,
+#video-stream-watchers
+{
+    box-sizing: border-box;
+    margin: 0;
+    padding: 5px 10px;
+    font-size: 12px;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+    border-top: 1px solid var(--set-line, currentColor);
+}
+
+#video-stream-throughput
+{
+    color: inherit;
+    background: var(--set-panel-2, transparent);
+}
+
+#video-stream-warning
+{
+    border-left: 3px solid var(--set-danger, currentColor);
+    background: var(--set-danger-soft, transparent);
+}
+
+#video-stream-watchers,
+#video-stream-popup-requests
+{
+    max-height: 10em;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.video-stream-request-row span
+{
+    overflow-wrap: anywhere;
+    min-width: 0;
+}
+
+.video-stream-watcher
+{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 2px 6px;
+    align-items: center;
+    padding: 4px 0;
+}
+
+.video-stream-watcher + .video-stream-watcher
+{
+    border-top: 1px solid var(--set-line-soft, currentColor);
+}
+
+.video-stream-watcher strong
+{
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.video-stream-watcher-warning
+{
+    grid-column: 2;
+    font: bold 17px/1 sans-serif;
+    color: var(--set-danger-strong, var(--set-danger, currentColor));
+    cursor: default;
+}
+
+.video-stream-watcher button
+{
+    grid-column: 3;
+}
+
+.video-stream-watcher-details
+{
+    grid-row: 2;
+    grid-column: 1 / -1;
+}
+
+@media (max-width: 530px)
+{
+    #video-stream-popup
+    {
+        right: 0;
+        bottom: 0;
+    }
+}
+
 #video-stream-settings
 {
     padding: 8px 12px;
@@ -3958,6 +4198,8 @@ body.chat-use-theme-formatting #chat-context-container .single-chat-message-cont
 .video-stream-settings-controls label
 {
     display: inline-flex;
+    flex-wrap: wrap;
+    min-width: 0;
     align-items: center;
     gap: 6px;
 }
@@ -3991,8 +4233,7 @@ body.chat-use-theme-formatting #chat-context-container .single-chat-message-cont
 {
     width: 5em;
 }
-#video-stream-settings p,
-#video-stream-throughput
+#video-stream-settings p
 {
     display: block;
     font-size: 0.85em;
@@ -4032,6 +4273,33 @@ body.server-audio-disabled .client-audio-state[data-has-avatar="1"]
 :root body.server-voice-disabled #play-pause-song-container
 {
     display: none !important;
+}
+
+/* Compact channel lists can show the mute mark beside an existing channel picture. */
+:is(.channel-switch-menu-item, .member-list-channel-icon) > .single-channel-is-audio-disabled
+{
+    display: inline-block;
+    float: none;
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    margin: 0 0 0 4px;
+    vertical-align: middle;
+    background: no-repeat center / contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath fill='%23556676' stroke='white' d='M2 7h4l5-4v14l-5-4H2z'/%3E%3Cpath fill='none' stroke='%23d54045' stroke-width='2.4' stroke-linecap='round' d='m14 7 4 6m0-6-4 6'/%3E%3C/svg%3E");
+}
+
+.member-list-channel-icon:has(> .single-channel-is-audio-disabled)
+{
+    position: relative;
+}
+
+.member-list-channel-icon > .single-channel-is-audio-disabled
+{
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    background-color: white;
+    border-radius: 50%;
 }
 
 /* A long channel name gives up space before its icons do. */
@@ -4306,6 +4574,83 @@ body.public-key-info-hidden .server-message-public-key
     display: none;
 }
 
+/* Keep the color switch reachable in a scrolling theme list. */
+#choose-theme-button-list > #theme-dark-mode:not([hidden])
+{
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 46px;
+    margin: 0 0 4px;
+    padding: 6px 10px;
+    border: 0;
+    border-bottom: 1px solid var(--set-line);
+    background: var(--set-panel);
+    color: var(--set-text);
+    font: 600 14px/1.3 var(--set-font);
+    cursor: default;
+}
+
+#theme-dark-mode svg
+{
+    width: 18px;
+    height: 18px;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    fill: none;
+}
+
+#theme-dark-mode span
+{
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    margin-left: auto;
+    padding: 3px;
+    width: 40px;
+    height: 24px;
+    border-radius: 12px;
+    background: var(--set-muted);
+}
+
+#theme-dark-mode span::before
+{
+    content: "";
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--set-panel);
+}
+
+#theme-dark-mode[aria-checked="true"] span
+{
+    background: var(--set-accent);
+}
+
+#theme-dark-mode[aria-checked="true"] span::before
+{
+    transform: translateX(16px);
+}
+
+#theme-dark-mode:focus-visible
+{
+    outline: 2px solid var(--set-accent);
+    outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: no-preference)
+{
+    #theme-dark-mode span::before
+    {
+        transition: transform 150ms ease;
+    }
+}
+
 :root #choose-theme-button-list > .choose-theme-item
 {
     display: block;
@@ -4484,8 +4829,7 @@ body.public-key-info-hidden .server-message-public-key
     margin-left: 19px;
 }
 
-/* The button that shows and hides the list of people belongs to a theme that draws this list as a panel
-   over the page (Mobile 2 on a touch screen). No other theme shows the button. */
+/* Themes with a second member list can expose this button. */
 #show-hide-member-list-button
 {
     display: none !important;
@@ -4618,4 +4962,43 @@ body.hide-mobile-microphone-button #microphone-push-to-talk-button-touch-device
 :root:not(:has(body.member-conversations-active)) #chat-context-selectors-container .remove-chat-context-selector
 {
     flex: 0 0 auto;
+}
+
+/* Expand chat until the user opens a description, profile or member list. */
+body:not([data-layout-edit="1"]) #communication-system-container[data-auto-details]:not(:has(#show-hide-member-list-button.member-list-shown)):not(:has(#current-client-description[style*="display: block"] #current-client-description-client-name:not(:empty))):not(:has(#root-server-info, .channel-description-text:not(:empty)))
+{
+    --details-column: 0px;
+
+    & #space-devider-42
+    {
+        display: none;
+    }
+}
+
+#space-devider-42 #current-client-description:has(#current-client-description-client-name:empty)
+{
+    display: none;
+}
+
+:root:has(:is(#style-theme-hybrid, #style-theme-hybrid-v2, #style-theme-aero):not([media])) #container-2 :is(#connect-button, #add-key-button)
+{
+    min-height: 32px;
+    min-width: 84px;
+    padding-inline: 12px;
+    box-sizing: border-box;
+}
+
+:root:has(:is(#style-theme-hybrid, #style-theme-hybrid-v2, #style-theme-aero):not([media])) #container-2 #connect-window-close-button
+{
+    min-width: 30px;
+    min-height: 28px;
+    background-position: center;
+}
+
+:root #contextmenus-container .channel-list-context-menu > .channel-list-context-menu-items
+{
+    max-height: calc(100dvh / var(--ui-display-scale, 1) - 26px);
+    box-sizing: border-box;
+    overflow-y: auto;
+    overscroll-behavior: contain;
 }

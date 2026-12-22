@@ -1,8 +1,12 @@
+// this file declares incoming client request handlers
+
 #ifndef CLIENT_MSG_H
 #define CLIENT_MSG_H
 
 #include "../../definitions.h"
 #include "../../../third-party/dave-g-json/cJSON.h"
+
+void client_msg__audio__process_local_mutes(cJSON *json_root, uint64 sender_client_id);
 
 void client_msg__moderation__process_channel_access(cJSON *json_root, uint64 sender_client_id);
 void client_msg__moderation__process_client_action(cJSON *json_root, uint64 sender_client_id);
@@ -81,6 +85,7 @@ void client_msg__video__process_start(cJSON *json_root, uint64 sender_client_id)
 void client_msg__video__process_stop(cJSON *json_root, uint64 sender_client_id);
 void client_msg__video__process_watch(cJSON *json_root, uint64 sender_client_id);
 void client_msg__video__process_allow_viewer(cJSON *json_root, uint64 sender_client_id);
+void client_msg__video__process_viewer_feedback(cJSON *json_root, uint64 sender_client_id);
 void client_msg__video__process_keyframe_request(cJSON *json_root, uint64 sender_client_id);
 
 void client_msg__musicbot__process_start_song_stream_message(cJSON *json_root, uint64 sender_client_id);
@@ -95,6 +100,6 @@ void client_msg__emojis__process_image(cJSON *json_root, uint64 client_id, ws_cl
 void client_msg__emojis__process_upload(cJSON *json_root, uint64 client_id, ws_cli_conn_t *socket);
 void client_msg__emojis__process_delete(cJSON *json_root, uint64 client_id, ws_cli_conn_t *socket);
 
-void client_msg__attachments__expire_upload(client_t *client, uint64 now);
+void client_msg__attachments__expire_upload(client_t *client, uint64 now_ms);
 
 #endif

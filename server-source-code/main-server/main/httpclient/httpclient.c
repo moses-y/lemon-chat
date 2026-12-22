@@ -1,48 +1,18 @@
+// this file prepares HTTP requests and reads responses for link previews
+
 #include "../clib/clib.h"
-// this file helps provide URL previews when a client posts a website link in
-// chat. The feature must be enabled in the server settings. The server uses
-// this code to request the page and read the website's response, so the preview
-// can show its title, description and picture below the chat message
-//
-// this part prepares HTTP requests and reads the returned headers and body
-// it is based on the supplied winhttpc implementation. Windows connections
-// use httpclient_windows.c; Linux and macOS use httpclient_posix.c. Downloaded
-// pages are only read for their preview information; their scripts are not run
-//
-// callers fill an httpclient_request_t and pass an empty response object to
-// httpclient__request(). The URL must use http:// or https://, with an ASCII
-// hostname or IP address. Spaces and non-ASCII path characters must already
-// be written as percent-encoded bytes, such as %20 for a space. A NULL method
-// selects GET; HEAD, POST, PUT, PATCH, DELETE and OPTIONS are also supported
-// all request and response sizes count bytes
-//
-// A zero timeout_ms selects 15 seconds for connecting and downloading after
-// the operating system finishes DNS lookup. A zero max_response_bytes selects
-// a 16 MiB body limit. Set public_addresses_only when URLs come from chat users
-// so they cannot make the server contact localhost or private networks. On
-// Linux and macOS, ca_file can name a PEM file containing trusted certificates;
-// leave it NULL to use the system's certificates
-//
-// the response owns its headers and body. Both have an extra trailing zero;
-// body_size excludes that zero and the body may contain other zero bytes
-// call httpclient__response_free() before reusing the response object. A 404 or
-// another HTTP error status is still a successfully received response. When
-// connecting or downloading fails, native_error preserves the operating
-// system or TLS library's error number. On Windows, tls_protocol contains
-// schannel's SP_PROT value for the negotiated TLS version
-//
-// httpclient_internal.h declares the shared types used by the response parser
-// and both connection implementations. The parser's state records whether it
-// needs headers, body bytes, a chunk length, a chunk ending, trailing headers,
-// or nothing more because the response is complete (state 7)
 #include "httpclient_internal.h"
 
-// declarations
+// the implementation is based on the supplied winhttpc client
+// release each response with httpclient__response_free before reusing it
+
+// static function declarations
 static uint64 _httpclient_internal__length(const char *text, uint64 maximum);
 static boole _httpclient_internal__equal(const char *text, uint64 length, const char *literal);
 static boole _httpclient_internal__token(const char *text, uint64 size);
+static boole _httpclient_internal__skip_shared_cache(const char *value, uint64 length_bytes);
 static void _httpclient_internal__consume(http_buffer_t *buffer, uint64 size);
-static int64 _httpclient_internal__line(const ubyte *bytes, uint64 size);
+static int64 _httpclient_internal__line(const uint8 *bytes, uint64 size);
 static boole _httpclient_internal__number(const char *text, uint64 length, uint64 base, uint64 *value);
 static httpclient_error_t _httpclient_internal__headers(http_parser_t *parser, httpclient_response_t *response, uint64 size);
 static httpclient_error_t _httpclient_internal__request_head(http_buffer_t *buffer, const httpclient_request_t *request, const char *host, const char *port, const char *target, boole ipv6);
@@ -56,123 +26,27 @@ static httpclient_error_t _httpclient_internal__request_head(http_buffer_t *buff
  */
 boole httpclient_internal__address_allowed(const struct sockaddr *address)
 {
-    const ubyte *ipv4 = NULL_POINTER;
-    const ubyte *ipv6 = NULL_POINTER;
+    const uint8 *ipv4 = NULL_POINTER;
+    const uint8 *ipv6 = NULL_POINTER;
 
     // check IPv4 range
     if (address->sa_family == AF_INET)
     {
-        ipv4 = (const ubyte *)&((const struct sockaddr_in *)address)->sin_addr;
+        ipv4 = (const uint8 *)&((const struct sockaddr_in *)address)->sin_addr;
         return !(ipv4[0] == 0 || ipv4[0] == 10 || ipv4[0] == 127 || ipv4[0] >= 224 || (ipv4[0] == 100 && ipv4[1] >= 64 && ipv4[1] <= 127) || (ipv4[0] == 169 && ipv4[1] == 254) || (ipv4[0] == 172 && ipv4[1] >= 16 && ipv4[1] <= 31) || (ipv4[0] == 192 && ipv4[1] == 168) || (ipv4[0] == 192 && ipv4[1] == 0) || (ipv4[0] == 198 && (ipv4[1] == 18 || ipv4[1] == 19)) || (ipv4[0] == 198 && ipv4[1] == 51 && ipv4[2] == 100) || (ipv4[0] == 203 && ipv4[1] == 0 && ipv4[2] == 113));
     }
 
     // check IPv6 range
     if (address->sa_family == AF_INET6)
     {
-        ipv6 = (const ubyte *)&((const struct sockaddr_in6 *)address)->sin6_addr;
+        ipv6 = (const uint8 *)&((const struct sockaddr_in6 *)address)->sin6_addr;
 
-        // only ordinary global IPv6 addresses are useful for previews. this
-        // also excludes mapped IPv4, local addresses and tunnel prefixes
+        // require a public IPv6 address
         return (ipv6[0] & 0xe0) == 0x20 && !(ipv6[0] == 0x20 && ipv6[1] == 0x02) && !(ipv6[0] == 0x20 && ipv6[1] == 0x01 && ipv6[2] <= 1) && !(ipv6[0] == 0x20 && ipv6[1] == 0x01 && ipv6[2] == 0x0d && ipv6[3] == 0xb8);
     }
 
     // refuse other address types
     return 0;
-}
-
-/**
- * @brief counts the bytes in a string without reading beyond the supplied limit
- *
- * @param const char* text -> the string to measure, or NULL for an empty string
- * @param uint64 maximum -> the maximum number of bytes to examine
- *
- * @return uint64 -> the number of bytes before the ending zero byte, limited to maximum
- */
-static uint64 _httpclient_internal__length(const char *text, uint64 maximum)
-{
-    uint64 length = 0;
-
-    // no text given
-    if (text == NULL)
-    {
-        return 0;
-    }
-
-    // count the bytes
-    while (length < maximum && text[length] != 0)
-    {
-        length++;
-    }
-    return length;
-}
-
-/**
- * @brief compares an HTTP word without treating uppercase and lowercase letters as different
- *
- * @param const char* text -> the bytes to compare; they do not need an ending zero byte
- * @param uint64 length -> the number of bytes available in text
- * @param const char* literal -> the comparison string, ending with a zero byte
- *
- * @return boole -> 1 when the lengths and letters match, otherwise 0
- */
-static boole _httpclient_internal__equal(const char *text, uint64 length, const char *literal)
-{
-    uint64 index = 0;
-    ubyte left = 0;
-    ubyte right = 0;
-
-    // compare the lengths
-    if (_httpclient_internal__length(literal, length + 1) != length)
-    {
-        return 0;
-    }
-
-    // compare lowercase letters
-    for (index = 0; index < length; index++)
-    {
-        left = (ubyte)text[index];
-        right = (ubyte)literal[index];
-        if (left >= 'A' && left <= 'Z')
-        {
-            left += 'a' - 'A';
-        }
-        if (right >= 'A' && right <= 'Z')
-        {
-            right += 'a' - 'A';
-        }
-        if (left != right)
-        {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-/**
- * @brief checks that a method or header name contains only characters allowed in HTTP names
- *
- * @param const char* text -> the bytes of the name to check
- * @param uint64 size -> the number of bytes in the name
- *
- * @return boole -> 1 for a nonempty valid name, otherwise 0
- */
-static boole _httpclient_internal__token(const char *text, uint64 size)
-{
-    uint64 index = 0;
-    ubyte value = 0;
-    boole valid = 0;
-
-    // check every character
-    for (index = 0; index < size; index++)
-    {
-        value = (ubyte)text[index];
-        valid = (boole)((value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') || (value >= '0' && value <= '9') || value == '!' || value == '#' || value == '$' || value == '%' || value == '&' || value == '\'' || value == '*' || value == '+' || value == '-' || value == '.' || value == '^' || value == '_' || value == '`' || value == '|' || value == '~');
-        if (!valid)
-        {
-            return 0;
-        }
-    }
-    return size != 0;
 }
 
 /**
@@ -214,7 +88,7 @@ httpclient_error_t _httpclient_internal__append(http_buffer_t *buffer, const voi
         {
             return HTTPCLIENT_MEMORY;
         }
-        buffer->data = (ubyte *)allocation;
+        buffer->data = (uint8 *)allocation;
         buffer->capacity = capacity;
     }
 
@@ -225,257 +99,6 @@ httpclient_error_t _httpclient_internal__append(http_buffer_t *buffer, const voi
     }
     buffer->size += size;
     buffer->data[buffer->size] = 0;
-    return HTTPCLIENT_OK;
-}
-
-/**
- * @brief removes parsed bytes and moves the remaining bytes to the buffer start
- *
- * @param http_buffer_t* buffer -> buffer containing the parsed and remaining bytes
- * @param uint64 size -> number of leading bytes to remove, no greater than the current size
- *
- * @return void
- */
-static void _httpclient_internal__consume(http_buffer_t *buffer, uint64 size)
-{
-    // move remaining bytes
-    buffer->size -= size;
-    if (buffer->size != 0)
-    {
-        clib__memmove(buffer->data, buffer->data + size, buffer->size);
-    }
-
-    // write ending zero
-    if (buffer->data != NULL)
-    {
-        buffer->data[buffer->size] = 0;
-    }
-}
-
-/**
- * @brief finds the carriage return and line feed that finish a complete HTTP line
- *
- * @param const ubyte* bytes -> the received bytes to inspect
- * @param uint64 size -> the number of bytes available
- *
- * @return int64 -> the position of the carriage return, or -1 when the line is incomplete
- */
-static int64 _httpclient_internal__line(const ubyte *bytes, uint64 size)
-{
-    uint64 index = 0;
-
-    // find line ending
-    for (index = 0; index + 1 < size; index++)
-    {
-        if (bytes[index] == '\r' && bytes[index + 1] == '\n')
-        {
-            return (int64)index;
-        }
-    }
-    return -1;
-}
-
-/**
- * @brief reads a decimal or hexadecimal number without allowing it to overflow a uint64
- *
- * @param const char* text -> the digits to read; no ending zero byte is required
- * @param uint64 length -> the number of digits to read
- * @param uint64 base -> 10 for decimal or 16 for hexadecimal
- * @param uint64* value -> receives the parsed number when the digits are valid
- *
- * @return boole -> 1 for a nonempty valid number, otherwise 0
- */
-static boole _httpclient_internal__number(const char *text, uint64 length, uint64 base, uint64 *value)
-{
-    uint64 index = 0;
-    uint64 digit = 0;
-    uint64 result = 0;
-    ubyte byte = 0;
-
-    // read every digit
-    for (index = 0; index < length; index++)
-    {
-        byte = (ubyte)text[index];
-        digit = byte >= '0' && byte <= '9' ? (uint64)(byte - '0') : byte >= 'a' && byte <= 'f' ? (uint64)(byte - 'a' + 10) : byte >= 'A' && byte <= 'F' ? (uint64)(byte - 'A' + 10) : base;
-
-        // check numeric overflow
-        if (digit >= base || result > (UINT64_MAX - digit) / base)
-        {
-            return 0;
-        }
-        result = result * base + digit;
-    }
-
-    // store the number
-    *value = result;
-    return length != 0;
-}
-
-/**
- * @brief reads the HTTP status and headers and decides how the response body ends
- *
- * @param http_parser_t* parser -> holds the complete headers in pending and receives the body-reading state
- * @param httpclient_response_t* response -> receives the final status and an allocated copy of the headers
- * @param uint64 size -> the complete header size in bytes, including the ending empty line
- *
- * @return httpclient_error_t -> HTTPCLIENT_OK for accepted headers, or the parsing, size or allocation error
- */
-static httpclient_error_t _httpclient_internal__headers(http_parser_t *parser, httpclient_response_t *response, uint64 size)
-{
-    const char *text = (const char *)parser->pending.data;
-    uint64 position = 0;
-    uint64 length = 0;
-    uint64 colon = 0;
-    uint64 start = 0;
-    uint64 end = 0;
-    uint64 index = 0;
-    uint64 status = 0;
-    uint64 content_length = 0;
-    int64 line = 0;
-    boole has_length = 0;
-    boole chunked = 0;
-    boole no_body = 0;
-
-    // check header limit
-    if (size > HTTP_HEADER_LIMIT - parser->metadata_bytes)
-    {
-        return HTTPCLIENT_LIMIT;
-    }
-    parser->metadata_bytes += size;
-
-    // read status line
-    line = _httpclient_internal__line(parser->pending.data, size);
-    if (line < 12 || (line > 12 && text[12] != ' ') || (!_httpclient_internal__equal(text, 8, "HTTP/1.1") && !_httpclient_internal__equal(text, 8, "HTTP/1.0")) || text[8] != ' ' || !_httpclient_internal__number(text + 9, 3, 10, &status) || status < 100 || status > 599)
-    {
-        return HTTPCLIENT_HTTP;
-    }
-
-    // refuse control characters
-    for (index = 12; index < (uint64)line; index++)
-    {
-        if (((ubyte)text[index] < 32 && text[index] != '\t') || (ubyte)text[index] == 127)
-        {
-            return HTTPCLIENT_HTTP;
-        }
-    }
-    position = (uint64)line + 2;
-
-    // read header fields
-    while (position + 2 < size)
-    {
-        // find line ending
-        line = _httpclient_internal__line(parser->pending.data + position, size - position);
-        if (line <= 0)
-        {
-            return HTTPCLIENT_HTTP;
-        }
-
-        // check header name
-        length = (uint64)line;
-        colon = 0;
-        while (colon < length && text[position + colon] != ':')
-        {
-            colon++;
-        }
-        if (colon == length || !_httpclient_internal__token(text + position, colon))
-        {
-            return HTTPCLIENT_HTTP;
-        }
-
-        // refuse control characters
-        start = position + colon + 1;
-        end = position + length;
-        for (index = start; index < end; index++)
-        {
-            if (((ubyte)text[index] < 32 && text[index] != '\t') || (ubyte)text[index] == 127)
-            {
-                return HTTPCLIENT_HTTP;
-            }
-        }
-
-        // trim surrounding spaces
-        while (start < end && (text[start] == ' ' || text[start] == '\t'))
-        {
-            start++;
-        }
-        while (end > start && (text[end - 1] == ' ' || text[end - 1] == '\t'))
-        {
-            end--;
-        }
-
-        // read known headers
-        if (_httpclient_internal__equal(text + position, colon, "Content-Length"))
-        {
-            if (has_length || !_httpclient_internal__number(text + start, end - start, 10, &content_length))
-            {
-                return HTTPCLIENT_HTTP;
-            }
-            has_length = 1;
-        }
-        else if (_httpclient_internal__equal(text + position, colon, "Transfer-Encoding"))
-        {
-            if (chunked || !_httpclient_internal__equal(text + start, end - start, "chunked"))
-            {
-                return HTTPCLIENT_UNSUPPORTED;
-            }
-            chunked = 1;
-        }
-        else if (_httpclient_internal__equal(text + position, colon, "Content-Encoding"))
-        {
-            if (_httpclient_internal__equal(text + start, end - start, "identity") == FALSE)
-            {
-                return HTTPCLIENT_UNSUPPORTED;
-            }
-        }
-
-        // go to next line
-        position += length + 2;
-    }
-
-    // reject conflicting lengths
-    if (has_length && chunked)
-    {
-        return HTTPCLIENT_HTTP;
-    }
-
-    // refuse protocol change
-    if (status == 101)
-    {
-        return HTTPCLIENT_UNSUPPORTED;
-    }
-
-    // skip interim response
-    if (status < 200)
-    {
-        if (++parser->informational > 16 || has_length || chunked)
-        {
-            return HTTPCLIENT_HTTP;
-        }
-        _httpclient_internal__consume(&parser->pending, size);
-        return HTTPCLIENT_OK;
-    }
-
-    // check body limit
-    no_body = (boole)(parser->head || status == 204 || status == 304);
-    if (!no_body && has_length && content_length > parser->limit)
-    {
-        return HTTPCLIENT_LIMIT;
-    }
-
-    // save response headers
-    response->headers = (char *)malloc(size + 1);
-    if (response->headers == NULL)
-    {
-        return HTTPCLIENT_MEMORY;
-    }
-    clib__memcpy(response->headers, text, size);
-    response->headers[size] = 0;
-    response->status_code = status;
-
-    // choose body format
-    parser->remaining = content_length;
-    parser->state = no_body ? 7 : chunked ? 3 : has_length ? (content_length == 0 ? 7 : 1) : 2;
-    _httpclient_internal__consume(&parser->pending, size);
     return HTTPCLIENT_OK;
 }
 
@@ -493,7 +116,7 @@ httpclient_error_t _httpclient_internal__parse(http_parser_t *parser, httpclient
     uint64 amount = 0;
     uint64 digits = 0;
     int64 line = 0;
-    ubyte value = 0;
+    uint8 value = 0;
     httpclient_error_t error = HTTPCLIENT_OK;
 
     // read all received bytes
@@ -652,139 +275,9 @@ httpclient_error_t _httpclient_internal__parse(http_parser_t *parser, httpclient
 }
 
 /**
- * @brief writes the request method, path and headers for a URL preview download
+ * @brief splits a preview URL into its request components
  *
- * extra headers cannot replace body-length or connection headers
- *
- * @param http_buffer_t* buffer -> receives the request line and headers, excluding the body
- * @param const httpclient_request_t* request -> the method, extra headers and body size to validate and write
- * @param const char* host -> the hostname or IP address without IPv6 brackets
- * @param const char* port -> the destination port written as decimal text
- * @param const char* target -> the request path and query, beginning with a slash
- * @param boole ipv6 -> nonzero when the Host header needs brackets around host
- *
- * @return httpclient_error_t -> HTTPCLIENT_OK when the headers are ready, or an argument, size or allocation error
- */
-static httpclient_error_t _httpclient_internal__request_head(http_buffer_t *buffer, const httpclient_request_t *request, const char *host, const char *port, const char *target, boole ipv6)
-{
-    static const char *methods[] = { "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS" };
-    const char *method = NULL_POINTER;
-    const char *parts[15];
-    const char *name = NULL_POINTER;
-    const char *value = NULL_POINTER;
-    char number[21] = { 0 };
-    uint64 offset = sizeof(number) - 1;
-    uint64 remaining = 0;
-    uint64 index = 0;
-    uint64 field = 0;
-    uint64 length = 0;
-    uint64 name_length = 0;
-    uint64 value_length = 0;
-    ubyte byte = 0;
-    boole reserved = 0;
-    httpclient_error_t error = HTTPCLIENT_OK;
-
-    // choose supported method
-    length = _httpclient_internal__length(request->method, 16);
-    for (index = 0; index < sizeof(methods) / sizeof(methods[0]); index++)
-    {
-        if (request->method == NULL || _httpclient_internal__equal(request->method, length, methods[index]))
-        {
-            method = methods[index];
-            break;
-        }
-    }
-
-    // check method and headers
-    if (method == NULL || request->header_count > 128 || (request->header_count != 0 && request->headers == NULL))
-    {
-        return HTTPCLIENT_ARGUMENT;
-    }
-
-    // write body length
-    number[sizeof(number) - 1] = 0;
-    remaining = request->body_size;
-    do
-    {
-        number[--offset] = (char)('0' + remaining % 10);
-        remaining /= 10;
-    } while (remaining != 0);
-
-    // build request headers
-    parts[0] = method;
-    parts[1] = " ";
-    parts[2] = target;
-    parts[3] = " HTTP/1.1\r\nHost: ";
-    parts[4] = ipv6 ? "[" : "";
-    parts[5] = host;
-    parts[6] = ipv6 ? "]" : "";
-    parts[7] = ":";
-    parts[8] = port;
-    parts[9] = "\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: ";
-    parts[10] = number + offset;
-    parts[11] = "\r\n";
-
-    // add parts to buffer
-    for (index = 0; index < 12; index++)
-    {
-        error = _httpclient_internal__append(buffer, parts[index], _httpclient_internal__length(parts[index], 8193), HTTP_HEADER_LIMIT);
-        if (error != HTTPCLIENT_OK)
-        {
-            return error;
-        }
-    }
-
-    // validate extra headers
-    for (field = 0; field < request->header_count; field++)
-    {
-        name = request->headers[field].name;
-        value = request->headers[field].value;
-        name_length = _httpclient_internal__length(name, 1024);
-        value_length = _httpclient_internal__length(value, 8192);
-
-        // check name and value
-        reserved = (boole)(_httpclient_internal__equal(name, name_length, "Host") || _httpclient_internal__equal(name, name_length, "Content-Length") || _httpclient_internal__equal(name, name_length, "Transfer-Encoding") || _httpclient_internal__equal(name, name_length, "Connection") || _httpclient_internal__equal(name, name_length, "Accept-Encoding") || _httpclient_internal__equal(name, name_length, "Expect") || _httpclient_internal__equal(name, name_length, "Upgrade"));
-        if (name == NULL || value == NULL || name_length == 1024 || value_length == 8192 || !_httpclient_internal__token(name, name_length) || reserved)
-        {
-            return HTTPCLIENT_ARGUMENT;
-        }
-
-        // refuse control characters
-        for (index = 0; index < value_length; index++)
-        {
-            byte = (ubyte)value[index];
-            if ((byte < 32 && byte != '\t') || byte == 127)
-            {
-                return HTTPCLIENT_ARGUMENT;
-            }
-        }
-
-        // append extra header
-        parts[0] = name;
-        parts[1] = ": ";
-        parts[2] = value;
-        parts[3] = "\r\n";
-        for (index = 0; index < 4; index++)
-        {
-            error = _httpclient_internal__append(buffer, parts[index], _httpclient_internal__length(parts[index], 8192), HTTP_HEADER_LIMIT);
-            if (error != HTTPCLIENT_OK)
-            {
-                return error;
-            }
-        }
-    }
-
-    // add final empty line
-    return _httpclient_internal__append(buffer, "\r\n", 2, HTTP_HEADER_LIMIT);
-}
-
-/**
- * @brief splits an HTTP or HTTPS URL into the host, port and request path used for a preview
- *        download
- *
- * missing ports use 80 for HTTP or 443 for HTTPS. Fragments and credentials are rejected
- *
- * @param const char* url -> an absolute ASCII URL; spaces and non-ASCII path bytes must already be percent-encoded
+ * @param const char* url -> an absolute ASCII URL. Spaces and non-ASCII path bytes must already be percent-encoded
  * @param httpclient_url_t* parsed -> receives the URL parts and HTTPS and IPv6 flags
  *
  * @return httpclient_error_t -> HTTPCLIENT_OK for a supported URL, otherwise HTTPCLIENT_ARGUMENT
@@ -802,7 +295,7 @@ httpclient_error_t httpclient__parse_url(const char *url, httpclient_url_t *pars
     uint64 port_start = 0;
     uint64 port_end = 0;
     uint64 number = 0;
-    ubyte value = 0;
+    uint8 value = 0;
     struct in6_addr address = { 0 };
 
     // check the argument
@@ -830,7 +323,7 @@ httpclient_error_t httpclient__parse_url(const char *url, httpclient_url_t *pars
     // check URL characters
     for (index = start; index < length; index++)
     {
-        value = (ubyte)url[index];
+        value = (uint8)url[index];
         if (value <= 32 || value >= 127 || value == '#' || value == '\\')
         {
             return HTTPCLIENT_ARGUMENT;
@@ -872,7 +365,7 @@ httpclient_error_t httpclient__parse_url(const char *url, httpclient_url_t *pars
     {
         for (index = 0; host[index] != 0; index++)
         {
-            value = (ubyte)host[index];
+            value = (uint8)host[index];
             if (!((value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') || (value >= '0' && value <= '9') || value == '-' || value == '.'))
             {
                 return HTTPCLIENT_ARGUMENT;
@@ -945,14 +438,10 @@ void httpclient__response_free(httpclient_response_t *response)
 }
 
 /**
- * @brief downloads one HTTP response for a URL preview using the connection code for this operating
- *        system
+ * @brief downloads a response for a link preview
  *
- * requests have separate buffers for simultaneous use and do not follow redirects
- * on failure, only the native error and TLS version remain in the response
- *
- * @param const httpclient_request_t* request -> the URL, headers, body and connection limits; the caller keeps these values alive until return
- * @param httpclient_response_t* response -> an empty response that receives owned headers and body; release them with httpclient__response_free()
+ * @param const httpclient_request_t* request -> the URL, headers, body and connection limits. The caller keeps these values alive until return
+ * @param httpclient_response_t* response -> an empty response that receives owned headers and body. Release them with httpclient__response_free()
  *
  * @return httpclient_error_t -> HTTPCLIENT_OK for a complete response, including HTTP error statuses, or the connection or parsing error
  */
@@ -964,7 +453,7 @@ httpclient_error_t httpclient__request(const httpclient_request_t *request, http
     http_parser_t parser = { 0 };
     http_buffer_t header = { 0 };
     httpclient_url_t url;
-    boole closed = 0;
+    boole closed = FALSE;
     httpclient_error_t error = HTTPCLIENT_ARGUMENT;
 
     // check the response
@@ -1060,7 +549,7 @@ httpclient_error_t httpclient__request(const httpclient_request_t *request, http
  *
  * @param httpclient_error_t error -> the error code to describe
  *
- * @return const char* -> fixed text owned by this file; the caller must not change or free it
+ * @return const char* -> fixed text owned by this file. The caller must not change or free it
  */
 const char *httpclient__error_text(httpclient_error_t error)
 {
@@ -1116,4 +605,537 @@ const char *httpclient__error_text(httpclient_error_t error)
         return "unknown httpclient error";
     }
     }
+}
+
+/**
+ * @brief counts the bytes in a string without reading beyond the supplied limit
+ *
+ * @param const char* text -> the string to measure, or NULL for an empty string
+ * @param uint64 maximum -> the maximum number of bytes to examine
+ *
+ * @return uint64 -> the number of bytes before the ending zero byte, limited to maximum
+ */
+static uint64 _httpclient_internal__length(const char *text, uint64 maximum)
+{
+    uint64 length = 0;
+
+    // no text given
+    if (text == NULL)
+    {
+        return 0;
+    }
+
+    // count the bytes
+    while (length < maximum && text[length] != 0)
+    {
+        length++;
+    }
+    return length;
+}
+
+/**
+ * @brief compares an HTTP word without treating uppercase and lowercase letters as different
+ *
+ * @param const char* text -> the bytes to compare. They do not need an ending zero byte
+ * @param uint64 length -> the number of bytes available in text
+ * @param const char* literal -> the comparison string, ending with a zero byte
+ *
+ * @return boole -> 1 when the lengths and letters match, otherwise 0
+ */
+static boole _httpclient_internal__equal(const char *text, uint64 length, const char *literal)
+{
+    uint64 index = 0;
+    uint8 left = 0;
+    uint8 right = 0;
+
+    // compare the lengths
+    if (_httpclient_internal__length(literal, length + 1) != length)
+    {
+        return 0;
+    }
+
+    // compare lowercase letters
+    for (index = 0; index < length; index++)
+    {
+        left = (uint8)text[index];
+        right = (uint8)literal[index];
+        if (left >= 'A' && left <= 'Z')
+        {
+            left += 'a' - 'A';
+        }
+        if (right >= 'A' && right <= 'Z')
+        {
+            right += 'a' - 'A';
+        }
+        if (left != right)
+        {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/**
+ * @brief checks that a method or header name contains only characters allowed in HTTP names
+ *
+ * @param const char* text -> the bytes of the name to check
+ * @param uint64 size -> the number of bytes in the name
+ *
+ * @return boole -> 1 for a nonempty valid name, otherwise 0
+ */
+static boole _httpclient_internal__token(const char *text, uint64 size)
+{
+    uint64 index = 0;
+    uint8 value = 0;
+    boole valid = FALSE;
+
+    // check every character
+    for (index = 0; index < size; index++)
+    {
+        value = (uint8)text[index];
+        valid = (boole)((value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') || (value >= '0' && value <= '9') || value == '!' || value == '#' || value == '$' || value == '%' || value == '&' || value == '\'' || value == '*' || value == '+' || value == '-' || value == '.' || value == '^' || value == '_' || value == '`' || value == '|' || value == '~');
+        if (!valid)
+        {
+            return 0;
+        }
+    }
+    return size != 0;
+}
+
+/**
+ * @brief removes parsed bytes and moves the remaining bytes to the buffer start
+ *
+ * @param http_buffer_t* buffer -> buffer containing the parsed and remaining bytes
+ * @param uint64 size -> number of leading bytes to remove, no greater than the current size
+ *
+ * @return void
+ */
+static void _httpclient_internal__consume(http_buffer_t *buffer, uint64 size)
+{
+    // move remaining bytes
+    buffer->size -= size;
+    if (buffer->size != 0)
+    {
+        clib__memmove(buffer->data, buffer->data + size, buffer->size);
+    }
+
+    // write ending zero
+    if (buffer->data != NULL)
+    {
+        buffer->data[buffer->size] = 0;
+    }
+}
+
+/**
+ * @brief finds the carriage return and line feed that finish a complete HTTP line
+ *
+ * @param const uint8* bytes -> the received bytes to inspect
+ * @param uint64 size -> the number of bytes available
+ *
+ * @return int64 -> the position of the carriage return, or -1 when the line is incomplete
+ */
+static int64 _httpclient_internal__line(const uint8 *bytes, uint64 size)
+{
+    uint64 index = 0;
+
+    // find line ending
+    for (index = 0; index + 1 < size; index++)
+    {
+        if (bytes[index] == '\r' && bytes[index + 1] == '\n')
+        {
+            return (int64)index;
+        }
+    }
+    return -1;
+}
+
+/**
+ * @brief reads a decimal or hexadecimal number without allowing it to overflow a uint64
+ *
+ * @param const char* text -> the digits to read. No ending zero byte is required
+ * @param uint64 length -> the number of digits to read
+ * @param uint64 base -> 10 for decimal or 16 for hexadecimal
+ * @param uint64* value -> receives the parsed number when the digits are valid
+ *
+ * @return boole -> 1 for a nonempty valid number, otherwise 0
+ */
+static boole _httpclient_internal__number(const char *text, uint64 length, uint64 base, uint64 *value)
+{
+    uint64 index = 0;
+    uint64 digit = 0;
+    uint64 result = 0;
+    uint8 byte = 0;
+
+    // read every digit
+    for (index = 0; index < length; index++)
+    {
+        byte = (uint8)text[index];
+        digit = byte >= '0' && byte <= '9' ? (uint64)(byte - '0') : byte >= 'a' && byte <= 'f' ? (uint64)(byte - 'a' + 10) : byte >= 'A' && byte <= 'F' ? (uint64)(byte - 'A' + 10) : base;
+
+        // check numeric overflow
+        if (digit >= base || result > (UINT64_MAX - digit) / base)
+        {
+            return 0;
+        }
+        result = result * base + digit;
+    }
+
+    // store the number
+    *value = result;
+    return length != 0;
+}
+
+/**
+ * @brief checks whether a response forbids shared storage
+ *
+ * @param const char* value -> borrowed cache control field
+ * @param uint64 length_bytes -> length of this field without the line ending
+ *
+ * @return boole -> TRUE for private content or a request to avoid storage
+ */
+static boole _httpclient_internal__skip_shared_cache(const char *value, uint64 length_bytes)
+{
+    uint64 index = 0;
+    uint64 start = 0;
+    boole quoted = FALSE;
+
+    // read each directive
+    while (index < length_bytes)
+    {
+        while (index < length_bytes && (value[index] == ' ' || value[index] == '\t' || value[index] == ','))
+        {
+            index++;
+        }
+
+        // isolate the name
+        start = index;
+        while (index < length_bytes && value[index] != ',' && value[index] != '=' && value[index] != ' ' && value[index] != '\t')
+        {
+            index++;
+        }
+        if (_httpclient_internal__equal(value + start, index - start, "no-store") || _httpclient_internal__equal(value + start, index - start, "private"))
+        {
+            return TRUE;
+        }
+
+        // skip quoted arguments
+        while (index < length_bytes && (quoted || value[index] != ','))
+        {
+            if (quoted && value[index] == '\\' && index + 1 < length_bytes)
+            {
+                index++;
+            }
+            else if (value[index] == '"')
+            {
+                quoted = !quoted;
+            }
+            index++;
+        }
+    }
+
+    // reject incomplete quotes
+    return quoted;
+}
+
+/**
+ * @brief reads the HTTP status and headers and decides how the response body ends
+ *
+ * @param http_parser_t* parser -> holds the complete headers in pending and receives the body-reading state
+ * @param httpclient_response_t* response -> receives the final status and an allocated copy of the headers
+ * @param uint64 size -> the complete header size in bytes, including the ending empty line
+ *
+ * @return httpclient_error_t -> HTTPCLIENT_OK for accepted headers, or the parsing, size or allocation error
+ */
+static httpclient_error_t _httpclient_internal__headers(http_parser_t *parser, httpclient_response_t *response, uint64 size)
+{
+    char *text = NULL_POINTER;
+    uint64 position = 0;
+    uint64 length = 0;
+    uint64 colon = 0;
+    uint64 start = 0;
+    uint64 end = 0;
+    uint64 index = 0;
+    uint64 status = 0;
+    uint64 content_length = 0;
+    int64 line = 0;
+    boole has_length = FALSE;
+    boole chunked = FALSE;
+    boole no_body = FALSE;
+
+    text = (char *)parser->pending.data;
+
+    // check header limit
+    if (size > HTTP_HEADER_LIMIT - parser->metadata_bytes)
+    {
+        return HTTPCLIENT_LIMIT;
+    }
+    parser->metadata_bytes += size;
+
+    // read status line
+    line = _httpclient_internal__line(parser->pending.data, size);
+    if (line < 12 || (line > 12 && text[12] != ' ') || (!_httpclient_internal__equal(text, 8, "HTTP/1.1") && !_httpclient_internal__equal(text, 8, "HTTP/1.0")) || text[8] != ' ' || !_httpclient_internal__number(text + 9, 3, 10, &status) || status < 100 || status > 599)
+    {
+        return HTTPCLIENT_HTTP;
+    }
+
+    // refuse control characters
+    for (index = 12; index < (uint64)line; index++)
+    {
+        if (((uint8)text[index] < 32 && text[index] != '\t') || (uint8)text[index] == 127)
+        {
+            return HTTPCLIENT_HTTP;
+        }
+    }
+    position = (uint64)line + 2;
+
+    // read header fields
+    while (position + 2 < size)
+    {
+        // find line ending
+        line = _httpclient_internal__line(parser->pending.data + position, size - position);
+        if (line <= 0)
+        {
+            return HTTPCLIENT_HTTP;
+        }
+
+        // check header name
+        length = (uint64)line;
+        colon = 0;
+        while (colon < length && text[position + colon] != ':')
+        {
+            colon++;
+        }
+        if (colon == length || !_httpclient_internal__token(text + position, colon))
+        {
+            return HTTPCLIENT_HTTP;
+        }
+
+        // refuse control characters
+        start = position + colon + 1;
+        end = position + length;
+        for (index = start; index < end; index++)
+        {
+            if (((uint8)text[index] < 32 && text[index] != '\t') || (uint8)text[index] == 127)
+            {
+                return HTTPCLIENT_HTTP;
+            }
+        }
+
+        // trim surrounding spaces
+        while (start < end && (text[start] == ' ' || text[start] == '\t'))
+        {
+            start++;
+        }
+        while (end > start && (text[end - 1] == ' ' || text[end - 1] == '\t'))
+        {
+            end--;
+        }
+
+        // read known headers
+        if (_httpclient_internal__equal(text + position, colon, "Content-Length"))
+        {
+            if (has_length || !_httpclient_internal__number(text + start, end - start, 10, &content_length))
+            {
+                return HTTPCLIENT_HTTP;
+            }
+            has_length = 1;
+        }
+        else if (_httpclient_internal__equal(text + position, colon, "Transfer-Encoding"))
+        {
+            if (chunked || !_httpclient_internal__equal(text + start, end - start, "chunked"))
+            {
+                return HTTPCLIENT_UNSUPPORTED;
+            }
+            chunked = 1;
+        }
+        else if (_httpclient_internal__equal(text + position, colon, "Content-Encoding"))
+        {
+            if (_httpclient_internal__equal(text + start, end - start, "identity") == FALSE)
+            {
+                return HTTPCLIENT_UNSUPPORTED;
+            }
+        }
+
+        // honor every cache directive
+        else if (_httpclient_internal__equal(text + position, colon, "Cache-Control") && _httpclient_internal__skip_shared_cache(text + start, end - start))
+        {
+            response->skip_shared_cache = TRUE;
+        }
+
+        // go to next line
+        position += length + 2;
+    }
+
+    // reject conflicting lengths
+    if (has_length && chunked)
+    {
+        return HTTPCLIENT_HTTP;
+    }
+
+    // refuse protocol change
+    if (status == 101)
+    {
+        return HTTPCLIENT_UNSUPPORTED;
+    }
+
+    // skip interim response
+    if (status < 200)
+    {
+        if (++parser->informational > 16 || has_length || chunked)
+        {
+            return HTTPCLIENT_HTTP;
+        }
+        _httpclient_internal__consume(&parser->pending, size);
+        return HTTPCLIENT_OK;
+    }
+
+    // check body limit
+    no_body = (boole)(parser->head || status == 204 || status == 304);
+    if (!no_body && has_length && content_length > parser->limit)
+    {
+        return HTTPCLIENT_LIMIT;
+    }
+
+    // save response headers
+    response->headers = (char *)malloc(size + 1);
+    if (response->headers == NULL)
+    {
+        return HTTPCLIENT_MEMORY;
+    }
+    clib__memcpy(response->headers, text, size);
+    response->headers[size] = 0;
+    response->status_code = status;
+
+    // choose body format
+    parser->remaining = content_length;
+    parser->state = no_body ? 7 : chunked ? 3 : has_length ? (content_length == 0 ? 7 : 1) : 2;
+    _httpclient_internal__consume(&parser->pending, size);
+    return HTTPCLIENT_OK;
+}
+
+/**
+ * @brief writes the request method, path and headers for a URL preview download
+ *
+ * @param http_buffer_t* buffer -> receives the request line and headers, excluding the body
+ * @param const httpclient_request_t* request -> the method, extra headers and body size to validate and write
+ * @param const char* host -> the hostname or IP address without IPv6 brackets
+ * @param const char* port -> the destination port written as decimal text
+ * @param const char* target -> the request path and query, beginning with a slash
+ * @param boole ipv6 -> nonzero when the Host header needs brackets around host
+ *
+ * @return httpclient_error_t -> HTTPCLIENT_OK when the headers are ready, or an argument, size or allocation error
+ */
+static httpclient_error_t _httpclient_internal__request_head(http_buffer_t *buffer, const httpclient_request_t *request, const char *host, const char *port, const char *target, boole ipv6)
+{
+    static const char *methods[] = { "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS" };
+    const char *method = NULL_POINTER;
+    const char *parts[15] = { NULL_POINTER };
+    const char *name = NULL_POINTER;
+    const char *value = NULL_POINTER;
+    char number[21] = { 0 };
+    uint64 offset = 0;
+    uint64 remaining = 0;
+    uint64 index = 0;
+    uint64 field = 0;
+    uint64 length = 0;
+    uint64 name_length = 0;
+    uint64 value_length = 0;
+    uint8 byte = 0;
+    boole reserved = FALSE;
+    httpclient_error_t error = HTTPCLIENT_OK;
+
+    offset = sizeof(number) - 1;
+
+    // choose supported method
+    length = _httpclient_internal__length(request->method, 16);
+    for (index = 0; index < sizeof(methods) / sizeof(methods[0]); index++)
+    {
+        if (request->method == NULL || _httpclient_internal__equal(request->method, length, methods[index]))
+        {
+            method = methods[index];
+            break;
+        }
+    }
+
+    // check method and headers
+    if (method == NULL || request->header_count > 128 || (request->header_count != 0 && request->headers == NULL))
+    {
+        return HTTPCLIENT_ARGUMENT;
+    }
+
+    // write body length
+    number[sizeof(number) - 1] = 0;
+    remaining = request->body_size;
+    do
+    {
+        number[--offset] = (char)('0' + remaining % 10);
+        remaining /= 10;
+    } while (remaining != 0);
+
+    // build request headers
+    parts[0] = method;
+    parts[1] = " ";
+    parts[2] = target;
+    parts[3] = " HTTP/1.1\r\nHost: ";
+    parts[4] = ipv6 ? "[" : "";
+    parts[5] = host;
+    parts[6] = ipv6 ? "]" : "";
+    parts[7] = ":";
+    parts[8] = port;
+    parts[9] = "\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: ";
+    parts[10] = number + offset;
+    parts[11] = "\r\n";
+
+    // add parts to buffer
+    for (index = 0; index < 12; index++)
+    {
+        error = _httpclient_internal__append(buffer, parts[index], _httpclient_internal__length(parts[index], 8193), HTTP_HEADER_LIMIT);
+        if (error != HTTPCLIENT_OK)
+        {
+            return error;
+        }
+    }
+
+    // validate extra headers
+    for (field = 0; field < request->header_count; field++)
+    {
+        name = request->headers[field].name;
+        value = request->headers[field].value;
+        name_length = _httpclient_internal__length(name, 1024);
+        value_length = _httpclient_internal__length(value, 8192);
+
+        // check name and value
+        reserved = (boole)(_httpclient_internal__equal(name, name_length, "Host") || _httpclient_internal__equal(name, name_length, "Content-Length") || _httpclient_internal__equal(name, name_length, "Transfer-Encoding") || _httpclient_internal__equal(name, name_length, "Connection") || _httpclient_internal__equal(name, name_length, "Accept-Encoding") || _httpclient_internal__equal(name, name_length, "Expect") || _httpclient_internal__equal(name, name_length, "Upgrade"));
+        if (name == NULL || value == NULL || name_length == 1024 || value_length == 8192 || !_httpclient_internal__token(name, name_length) || reserved)
+        {
+            return HTTPCLIENT_ARGUMENT;
+        }
+
+        // refuse control characters
+        for (index = 0; index < value_length; index++)
+        {
+            byte = (uint8)value[index];
+            if ((byte < 32 && byte != '\t') || byte == 127)
+            {
+                return HTTPCLIENT_ARGUMENT;
+            }
+        }
+
+        // append extra header
+        parts[0] = name;
+        parts[1] = ": ";
+        parts[2] = value;
+        parts[3] = "\r\n";
+        for (index = 0; index < 4; index++)
+        {
+            error = _httpclient_internal__append(buffer, parts[index], _httpclient_internal__length(parts[index], 8192), HTTP_HEADER_LIMIT);
+            if (error != HTTPCLIENT_OK)
+            {
+                return error;
+            }
+        }
+    }
+
+    // add final empty line
+    return _httpclient_internal__append(buffer, "\r\n", 2, HTTP_HEADER_LIMIT);
 }

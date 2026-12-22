@@ -4,37 +4,15 @@
 #include "../../base.h"
 #include "../../../third-party/rxi-log/log.h"
 
-// declarations
-static void _server_msg_attachments_internal__send_attachment_to_channel(cJSON *root, uint64 channel_id, client_t *except, cstring receive_type);
-
 /**
- * @brief announces a channel attachment only to clients who will receive its data
- *
- * @param cJSON* root -> attachment details owned by the caller
- * @param uint64 channel_id -> receiving channel
- * @param client_t* except -> sender to skip
- * @param cstring receive_type -> channel_chat_picture or channel_chat_file
- * @attention the caller holds the clients lock
- *
- * @return void
- */
-static void _server_msg_attachments_internal__send_attachment_to_channel(cJSON *root, uint64 channel_id, client_t *except, cstring receive_type)
-{
-    char *plaintext = cJSON_PrintUnformatted(root);
-
-    server_msg__delivery__send_text_to_channel(plaintext, channel_id, except, receive_type);
-    cJSON_free(plaintext);
-}
-
-/**
- * @brief sends chat-picture metadata to all clients in the sender's channel
+ * @brief sends chat picture metadata to all clients in the sender's channel
  *
  * @param client_t* sender -> client that sent the picture
  * @param uint64 channel_id -> channel whose other members receive the picture details
  * @param uint64 server_chat_message_id -> server assigned id of the picture
  * @param uint64 encrypted_size -> encrypted picture length in bytes
  *
- * @attention this function is used within read lock on clinets array
+ * @attention the caller holds at least the clients read lock
  *
  * @return void
  */
@@ -58,21 +36,21 @@ void server_msg__attachments__send_channel_chat_picture_metadata_to_clients_in_s
     cJSON_AddNumberToObject(message, "size", (double)encrypted_size);
 
     // send to other members
-    _server_msg_attachments_internal__send_attachment_to_channel(root, channel_id, sender, "channel_chat_picture");
+    server_msg__delivery__send_json_to_channel_filtered(root, channel_id, sender, "channel_chat_picture");
 
     // free the message
     cJSON_Delete(root);
 }
 
 /**
- * @brief send chat message itself to all clients in same channel
+ * @brief sends a picture to all clients in the same channel
  *
  * @param client_t* sender -> the client that sent it
  * @param uint64 channel_id -> the channel whose members receive it
  * @param uint64 server_chat_message_id -> server assigned id of the picture message
  * @param char* chat_message_value -> self explanatory
  *
- * @attention this function is used within read lock on clinets array
+ * @attention the caller holds at least the clients read lock
  *
  * @return void
  */
@@ -102,13 +80,10 @@ void server_msg__attachments__send_channel_chat_picture_to_clients_in_same_chann
 }
 
 /**
- * @brief this function sends the image status to the client that SENT the image, so the client
- *        knows that the server received and sent its message to the other clients / client
+ * @brief tells the sender whether the server handled the image
  *
  * @param client_t* receiver -> self explanatory
  * @param char* status -> status string that is put into the "value" field of the image_sent_status message
- *
- * @attention thanks for your attention
  *
  * @return void
  */
@@ -139,7 +114,7 @@ void server_msg__attachments__send_image_status_to_single_client(client_t *recei
  * @param uint64 server_chat_message_id -> server assigned id of the picture
  * @param uint64 encrypted_size -> encrypted picture length in bytes
  *
- * @attention this function is used within read lock on clinets array
+ * @attention the caller holds at least the clients read lock
  *
  * @return void
  */
@@ -176,7 +151,7 @@ void server_msg__attachments__send_chat_picture_metadata_to_single_client(client
  * @param char* file_header -> the sender's encrypted header, forwarded as is
  * @param uint64 encrypted_size -> length of the encrypted body that follows in chunks
  *
- * @attention this function is used within read lock on clients array
+ * @attention the caller holds at least the clients read lock
  *
  * @return void
  */
@@ -199,15 +174,14 @@ void server_msg__attachments__send_channel_chat_file_metadata_to_clients_in_same
     cJSON_AddNumberToObject(message, "encrypted_size", (double)encrypted_size);
 
     // send to other members
-    _server_msg_attachments_internal__send_attachment_to_channel(root, channel_id, sender, "channel_chat_file");
+    server_msg__delivery__send_json_to_channel_filtered(root, channel_id, sender, "channel_chat_file");
 
     // free the message
     cJSON_Delete(root);
 }
 
 /**
- * @brief sends chat-file metadata to a single client (direct chat): the sender's encrypted
- *        name/size/mime header (opaque here) and the encrypted body length
+ * @brief sends the encrypted file header and body length to the direct recipient
  *
  * @param client_t* receiver -> the client that receives the message
  * @param client_t* sender -> the client that sent it
@@ -215,7 +189,7 @@ void server_msg__attachments__send_channel_chat_file_metadata_to_clients_in_same
  * @param char* file_header -> the sender's encrypted header, forwarded as is
  * @param uint64 encrypted_size -> length of the encrypted body that follows in chunks
  *
- * @attention this function is used within read lock on clients array
+ * @attention the caller holds at least the clients read lock
  *
  * @return void
  */
@@ -249,7 +223,7 @@ void server_msg__attachments__send_chat_file_metadata_to_single_client(client_t 
  * @param char* reason -> one of the reason strings above
  * @param uint64 local_message_id -> the sender's own id of the refused message, so it can mark that card
  *
- * @attention this function is used within acquired lock on clients array
+ * @attention the caller holds the clients lock
  *
  * @return void
  */
@@ -275,13 +249,11 @@ void server_msg__attachments__send_file_send_error_to_single_client(client_t *re
 }
 
 /**
- * @brief tells the client its file upload completed successfully, so it can send instructions on
- *        what to do with the file
+ * @brief tells the sender that the upload is complete and ready for delivery instructions
  *
  * @param client_t* receiver -> the client whose file upload completed
- * @todo make image file upload use this function
  *
- * @attention this function is used within acquired readlock within msg/client/ , multiple functions
+ * @attention the caller holds at least the clients read lock
  *
  * @return void
  */
@@ -302,12 +274,11 @@ void server_msg__attachments__send_file_send_completed_status_to_single_client(c
 }
 
 /**
- * @brief forwards an unchanged file chunk with its sender and transfer identifiers
- *        the outgoing message uses the receiver's transport encryption
+ * @brief queues an unchanged file chunk and its identifiers using the receiver's transport encryption
  *
  * @param client_t* receiver -> the client this chunk goes to
  * @param client_t* sender -> the client that sends the file
- * @param char* chunk -> the already prepared chunk payload, sent as the "value" field
+ * @param char* chunk -> prepared chunk payload for the value field
  * @param uint64 current_size -> size counter of the transfer so far, not written into the message
  * @param uint64 server_chat_message_id -> id of the chat message this file belongs to
  *
@@ -315,87 +286,94 @@ void server_msg__attachments__send_file_send_completed_status_to_single_client(c
  */
 int64 server_msg__attachments__send_file_by_chunk_to_single_client(client_t *receiver, client_t *sender, char *chunk, uint64 current_size, uint64 server_chat_message_id)
 {
-    char *plaintext = server_msg__attachments__prepare_file_chunk(sender->client_id, chunk, server_chat_message_id);
+    server_msg_shared_text_t *plaintext = NULL_POINTER;
     int64 result = -1;
+
+    plaintext = server_msg__attachments__prepare_file_chunk(sender->client_id, chunk, server_chat_message_id);
 
     // queue the chunk message
     if (plaintext != NULL_POINTER)
     {
-        result = server_msg__attachments__queue_file_chunk(receiver, plaintext);
+        result = server_msg__delivery__queue_shared_text(receiver, plaintext, TRUE);
     }
-    cJSON_free(plaintext);
+    server_msg__delivery__release_shared_text(plaintext);
     return result;
 }
 
 /**
- * @brief builds one file-piece message so it can be reused for every receiver
+ * @brief builds one file piece message so it can be reused for every receiver
  *
  * @param uint64 sender_id -> client sending the file
  * @param char* chunk -> encrypted file bytes, ending with a zero byte
  * @param uint64 server_chat_message_id -> message containing the file
  *
- * @return char* -> JSON text to release with cJSON_free, or NULL_POINTER on failure
+ * @return server_msg_shared_text_t* -> owned chunk reference or NULL_POINTER on failure
  */
-char *server_msg__attachments__prepare_file_chunk(uint64 sender_id, char *chunk, uint64 server_chat_message_id)
+server_msg_shared_text_t *server_msg__attachments__prepare_file_chunk(uint64 sender_id, char *chunk, uint64 server_chat_message_id)
 {
     cJSON *root = NULL_POINTER;
     cJSON *message = NULL_POINTER;
-    char *plaintext = NULL_POINTER;
+    server_msg_shared_text_t *plaintext = NULL_POINTER;
 
     // create file chunk message
     root = server_msg__delivery__new_message("file_receive_chunk", &message);
 
-    // add chunk and ids
-    cJSON_AddStringToObject(message, "value", chunk);
-    cJSON_AddNumberToObject(message, "sender_id", (double)sender_id);
-    cJSON_AddNumberToObject(message, "server_chat_message_id", server_chat_message_id);
-
-    // convert message to text
-    plaintext = cJSON_PrintUnformatted(root);
+    // require every chunk field
+    if (message != NULL_POINTER && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(message, "type")) && cJSON_AddStringToObject(message, "value", chunk) && cJSON_AddNumberToObject(message, "sender_id", (double)sender_id) && cJSON_AddNumberToObject(message, "server_chat_message_id", (double)server_chat_message_id))
+    {
+        plaintext = server_msg__delivery__prepare_shared_text(root);
+    }
     cJSON_Delete(root);
     return plaintext;
 }
 
 /**
- * @brief tries to queue a file piece without waiting for a slow receiver
+ * @brief prepares the completion notice once for the whole transfer
  *
- * @param client_t* receiver -> current connection, protected by the clients lock
- * @param const char* plaintext -> prepared message; the caller keeps its copy
+ * @param data_for_file_send_thread_t* info -> transfer owned by the worker
  *
- * @return int64 -> 0 queued, 1 retry later, -1 connection unavailable
+ * @return server_msg_shared_text_t* -> owned notice reference or NULL_POINTER on failure
  */
-int64 server_msg__attachments__queue_file_chunk(client_t *receiver, const char *plaintext)
+server_msg_shared_text_t *server_msg__attachments__prepare_file_completion(data_for_file_send_thread_t *info)
 {
-    return server_msg__delivery__queue_text(receiver->p_ws_connection, &receiver->session_keys, receiver->password_keys, plaintext, TRUE, FALSE);
+    cJSON *root = NULL_POINTER;
+    cJSON *message = NULL_POINTER;
+    server_msg_shared_text_t *plaintext = NULL_POINTER;
+
+    DBG_SERVER_MESSAGE_HIGH_LVL_PERSPECTIVE log_info("%s", __func__);
+
+    // require the complete notice
+    root = server_msg__delivery__new_message("file_receive_completed", &message);
+    if (message != NULL_POINTER && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(message, "type")) && cJSON_AddStringToObject(message, "receive_type", info->receive_type) && cJSON_AddNumberToObject(message, "sender_id", (double)info->client_sender_id) && cJSON_AddNumberToObject(message, "server_chat_message_id", (double)info->server_chat_message_id))
+    {
+        plaintext = server_msg__delivery__prepare_shared_text(root);
+    }
+    cJSON_Delete(root);
+    return plaintext;
 }
 
 /**
- * @brief sends the transfer type, sender and message identifiers when a file completes
- *        the outgoing message uses the receiver's transport encryption
+ * @brief tells the original recipient to discard an interrupted transfer
  *
- * @param client_t* receiver -> the client that gets the notification
- * @param data_for_file_send_thread_t* info -> the transfer descriptor, read for client_sender_id and server_chat_message_id
- * @param char* receive_type -> kind of transfer, sent as the "receive_type" field
+ * @param client_t* receiver -> borrowed recipient of the incomplete upload
+ * @param uint64 server_chat_message_id -> transfer to cancel
+ *
+ * @attention the caller holds the clients lock and checks the receiving session
  *
  * @return void
  */
-void server_msg__attachments__send_file_receive_completed_to_single_client(client_t *receiver, data_for_file_send_thread_t *info, char *receive_type)
+void server_msg__attachments__send_receive_cancelled(client_t *receiver, uint64 server_chat_message_id)
 {
     cJSON *root = NULL_POINTER;
     cJSON *message = NULL_POINTER;
 
-    // write the debug log
-    DBG_SERVER_MESSAGE_HIGH_LVL_PERSPECTIVE log_info("%s", __func__);
+    DBG_FILE_UPLOAD log_info("Cancelling incomplete direct transfer");
 
-    // create file completed message
-    root = server_msg__delivery__new_message("file_receive_completed", &message);
-
-    // add type and ids
-    cJSON_AddStringToObject(message, "receive_type", receive_type);
-    cJSON_AddNumberToObject(message, "sender_id", (double)info->client_sender_id);
-    cJSON_AddNumberToObject(message, "server_chat_message_id", info->server_chat_message_id);
-
-    // send to the receiver
-    server_msg__delivery__send_json_to_client(receiver, root);
+    // identify the partial transfer
+    root = server_msg__delivery__new_message("file_receive_cancelled", &message);
+    if (message != NULL_POINTER && cJSON_AddNumberToObject(message, "server_chat_message_id", (double)server_chat_message_id))
+    {
+        server_msg__delivery__send_json_to_client(receiver, root);
+    }
     cJSON_Delete(root);
 }

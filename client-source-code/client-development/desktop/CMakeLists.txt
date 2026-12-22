@@ -25,6 +25,16 @@ set(MEEK_UI_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third-party/meek-ui" CACHE P
 # Keep source locations useful without embedding the developer's checkout path.
 # These directory options also cover dependency libraries and the game overlay.
 include(CheckCCompilerFlag)
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+    # enable C11 atomic operations
+    add_compile_options("$<$<COMPILE_LANGUAGE:C>:/experimental:c11atomics>")
+
+    # recent MSVC versions require this for path mapping
+    check_c_compiler_flag("/experimental:deterministic" DESKTOP_HAS_DETERMINISTIC_COMPILATION)
+    if(DESKTOP_HAS_DETERMINISTIC_COMPILATION)
+        add_compile_options("/experimental:deterministic")
+    endif()
+endif()
 if(MSVC OR CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     set(desktop_path_map_option "/pathmap:")
     add_link_options("/PDBALTPATH:%_PDB%")
@@ -235,6 +245,11 @@ if(WIN32 AND LEMON_DESKTOP_OVERLAY)
     install(FILES "${minhook}/LICENSE.txt" DESTINATION licenses RENAME MinHook.txt)
 endif()
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/build_libraries.cmake" OPTIONAL)
+if(COMMAND lemon_desktop_libraries)
+    lemon_desktop_libraries()
+endif()
+
 include(CTest)
 
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/checks/connection_crypto_check.c"
@@ -339,6 +354,10 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/checks/core_check.c"
     set_tests_properties(desktop-audio PROPERTIES TIMEOUT 10)
     add_executable(lemon-desktop-music-buffer-check checks/music_buffer_check.c)
     target_link_libraries(lemon-desktop-music-buffer-check PRIVATE lemon_desktop_audio opus lemon_desktop_audio_devices)
+    if(MSVC)
+        # The test holds the entire audio queue and its sample buffers on the stack.
+        target_link_options(lemon-desktop-music-buffer-check PRIVATE /STACK:4194304)
+    endif()
     add_test(NAME desktop-music-buffer COMMAND lemon-desktop-music-buffer-check)
     set_tests_properties(desktop-music-buffer PROPERTIES TIMEOUT 10)
     add_executable(lemon-shared-libraries-check checks/shared_libraries_check.c)

@@ -12,7 +12,7 @@ Open this folder in Android Studio. You need SDK 36, Build Tools 35.0.0, NDK 27.
 
 On Linux/macOS, use `sh ./gradlew :app:assembleDebug`.
 
-APK: `app/build/outputs/apk/debug/app-debug.apk`
+The debug APK is `buildresult/android/server/lemon-server-debug.apk` at the repository root.
 
 For device checks beside an existing installation, add `-PverificationBuild=true`. This creates the separate debug app **Lemon Server Checks** with its own private settings and data. Normal builds keep `com.lemonchat.server`. Use `-PserverBuildRoot=D:/lemon-server-build` to put Gradle and native outputs on another drive.
 

@@ -13,6 +13,8 @@
 *.dll.a
 *.opus
 *.h264
+/server-source-code/main-server/third-party/stunnel/bundle.log
+*.bak
 
 # ignore ANY build directory
 /build/
@@ -59,6 +61,14 @@ CMakeUserPresets.json
 # ---- Package managers ----
 vcpkg_installed/
 conan/
+node_modules/
+
+# Local settings and saved music bot data.
+.env
+.env.local
+server_settings.json
+desktop.json
+music-bots-*.bin
 
 # ---- Compilation database (clangd, etc.) ----
 compile_commands.json
@@ -170,20 +180,18 @@ tools/selfhosting-tools/wireguard/lemon-wg0.conf
 /client-source-code/client-development/desktop/lemon-overlay-check
 /client-source-code/client-development/desktop/lemon-overlay-*-check
 
-# Logs, captures, crashes and local settings.
+# Logs, captures and crashes.
 /client-source-code/client-development/desktop/**/*.log
 /client-source-code/client-development/desktop/**/*.dmp
 /client-source-code/client-development/desktop/core
 /client-source-code/client-development/desktop/core.[0-9]*
 /client-source-code/client-development/desktop/desktop-*.bmp
 /client-source-code/client-development/desktop/desktop-*.png
-/client-source-code/client-development/desktop/desktop.json
 
 # Tool caches.
 /client-source-code/client-development/desktop/**/__pycache__/
 /client-source-code/client-development/desktop/**/*.pyc
 /client-source-code/client-development/desktop/**/*.pyo
-/client-source-code/client-development/desktop/**/node_modules/
 /client-source-code/client-development/desktop/**/.cache/
 
 # Local Android SDK configuration and Python cache.
@@ -234,11 +242,11 @@ tools/selfhosting-tools/wireguard/lemon-wg0.conf
 /server-source-code/main-server/third-party/stunnel/stunnel-5.75/src/env.lo
 /server-source-code/main-server/third-party/stunnel/stunnel-5.75/src/libstunnel.la
 /server-source-code/main-server/third-party/stunnel/stunnel-5.75/src/stunnel
-/server-source-code/main-server/third-party/libdatachannel-0.24.2/LibDataChannelConfigVersion.cmake
-/server-source-code/main-server/third-party/libdatachannel-0.24.2/LibDataChannelConfig.cmake
-/server-source-code/main-server/third-party/libdatachannel-0.24.2/LibJuiceConfigVersion.cmake
-/server-source-code/main-server/third-party/libdatachannel-0.24.2/LibJuiceConfig.cmake
-/server-source-code/main-server/third-party/libdatachannel-0.24.2/deps/usrsctp/usrsctplib/usrsctp.pc
+/server-source-code/main-server/third-party/libdatachannel-0.25.0/LibDataChannelConfigVersion.cmake
+/server-source-code/main-server/third-party/libdatachannel-0.25.0/LibDataChannelConfig.cmake
+/server-source-code/main-server/third-party/libdatachannel-0.25.0/LibJuiceConfigVersion.cmake
+/server-source-code/main-server/third-party/libdatachannel-0.25.0/LibJuiceConfig.cmake
+/server-source-code/main-server/third-party/libdatachannel-0.25.0/deps/usrsctp/usrsctplib/usrsctp.pc
 /server-source-code/main-server/third-party/libviolet-0.5.4/LibJuiceConfigVersion.cmake
 /server-source-code/main-server/third-party/libviolet-0.5.4/LibJuiceConfig.cmake
 /server-source-code/main-server/third-party/libtom/libtommath/CPackConfig.cmake
@@ -249,9 +257,9 @@ tools/selfhosting-tools/wireguard/lemon-wg0.conf
 /server-source-code/main-server/third-party/libmaxminddb-1.12.2/generated/
 /server-source-code/main-server/third-party/libmaxminddb-1.12.2/include/maxminddb_config.h
 /server-source-code/main-server/third-party/libmaxminddb-1.12.2/src/libmaxminddb.pc
-/server-source-code/main-server/third-party/mbedtls-3.6.6/cmake/MbedTLSConfig.cmake
-/server-source-code/main-server/third-party/mbedtls-3.6.6/cmake/MbedTLSConfigVersion.cmake
-/server-source-code/main-server/third-party/mbedtls-3.6.6/cmake/MbedTLSTargets.cmake
+/server-source-code/main-server/third-party/mbedtls-3.6.8/cmake/MbedTLSConfig.cmake
+/server-source-code/main-server/third-party/mbedtls-3.6.8/cmake/MbedTLSConfigVersion.cmake
+/server-source-code/main-server/third-party/mbedtls-3.6.8/cmake/MbedTLSTargets.cmake
 /client-source-code/client-development/desktop/third-party/freetype-2.15.0/docs/oldlogs/
 /client-source-code/client-development/desktop/third-party/freetype-2.15.0/tests/
 

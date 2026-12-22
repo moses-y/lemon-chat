@@ -1068,7 +1068,7 @@ a-toast:hover {
 }
 
 .single-channel {
-    padding-left: 15px;
+    padding-left: 5px;
     padding-top: 5px;
     padding-bottom: 5px;
     font-family: var(--set-font);
@@ -1287,6 +1287,11 @@ a-toast:hover {
 .local-single-chat-message-content-p:hover {
     border-radius: 5px;
     background-image: linear-gradient( 109.6deg, rgba(34, 47, 79,0.5) 11.2%, rgba(36,163,190,0.5) 91.1%);
+}
+
+:is(#channel-list-container, #idle-clients-container) > .connected-client
+{
+    padding-left: 18px;
 }
 
 .connected-client, .connected-local-client
@@ -2255,8 +2260,7 @@ div#local-settings-container .local-settings-row input[type="checkbox"] {
     transform: scale(1.35);
 }
 
-/* the settings-rows area scrolls; min-height:0 is needed because a flex item does not shrink below
-   content size by default, which would push the save button off-screen */
+/* allow the settings list to scroll */
 div#local-settings-container #local-settings-scroll {
     flex: 1 1 auto;
     min-height: 0;
@@ -2284,14 +2288,6 @@ div#local-settings-container #local-settings-mic-mode-segmented {
 div#local-settings-container .local-settings-segment.segment-selected {
     background: #4a9d5f;
     color: #ffffff;
-}
-
-div#local-settings-container #local-settings-close-button {
-    flex: 0 0 auto;
-    margin: 10px 20px 26px 20px;
-    padding: 12px 0;
-    width: calc(100% - 40px);
-    font-size: 16px;
 }
 
 @keyframes local-settings-slide-in {
@@ -2856,8 +2852,7 @@ div#local-settings-container div#menu-bar-container
 {
     :root #groups-dialog .groups-sidebar
     {
-        min-height: 210px;
-        max-height: 300px;
+        min-height: 0;
     }
 
     :root #groups-dialog .groups-details
@@ -2901,26 +2896,56 @@ div#local-settings-container div#menu-bar-container
     font-family: var(--set-font);
 }
 
-/* On a touch screen main.js hides the layout button. The buttons to its left then move one place to
-   the right, so the top row of buttons has no empty place. */
-:root:has(#layout-edit-button[style*="display: none"]) #choose-theme-button
+/* Match the toolbar height to the available space above the chat. */
+:root:has(#layout-edit-button[style*="display: none"]) #communication-system-head-menu
 {
-    right: 59px;
+    height: 40px;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
 }
 
-:root:has(#layout-edit-button[style*="display: none"]) #local-settings-button
+:root:has(#layout-edit-button[style*="display: none"]) #communication-system-head-menu > :is(#choose-theme-button, #local-settings-button, #hide-chat-button, #clear-chat-button, #show-secret-identity-string, #enter-server-settings)
 {
-    right: 87px;
-}
-
-:root:has(#layout-edit-button[style*="display: none"]) #show-secret-identity-string
-{
-    right: 116px;
+    position: relative;
+    inset: auto;
+    margin: 0;
+    width: clamp(32px, 10vw, 40px);
+    height: 40px;
+    transform: none;
+    flex-shrink: 0;
 }
 
 :root:has(#layout-edit-button[style*="display: none"]) #enter-server-settings
 {
-    right: 144px;
+    order: -1;
+}
+
+:root:has(#layout-edit-button[style*="display: none"]) :is(#clear-chat-button, #hide-chat-button)
+{
+    order: 1;
+}
+
+:root:has(#layout-edit-button[style*="display: none"]) #clear-chat-button
+{
+    order: 2;
+}
+
+:root:has(#layout-edit-button[style*="display: none"]) #show-hide-log-button
+{
+    inset: 4px auto auto 194px;
+    color: #d3dae2;
+    opacity: 1;
+    height: 32px;
+    width: 40px;
+    border-radius: 6px;
+    background: #303842;
+}
+
+:root:has(#layout-edit-button[style*="display: none"]) #space-devider4 .chat-controls-container
+{
+    right: 24px;
 }
 
 /* The message box follows the Default theme of a computer: grey buttons in place of the bright blue
@@ -2991,7 +3016,8 @@ div#local-settings-container div#menu-bar-container
 {
     display: grid !important;
     grid-template-columns: var(--mobile-tree-width, 30%) minmax(0, 1fr);
-    grid-template-rows: 100% auto;
+    height: calc(100dvh / var(--ui-display-scale, 1) - 40px);
+    grid-template-rows: minmax(0, 1fr) auto;
 }
 
 /* an empty part of the page between the panels; in a grid it would take a place of its own */
@@ -3140,17 +3166,17 @@ div#local-settings-container div#menu-bar-container
         white-space: nowrap;
     }
 
-    /* The number of unread private messages stands at the right end of the row. In the tree it stands
-       at the left, in the empty part that is not shown here, where it would cover the microphone picture. */
-    :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #channel-list-container > .connected-client > .connected-client-p-received-messages-number
-    {
-        right: 3px;
-        left: auto;
-    }
-
+    /* Leave the full name width in the narrow people list. */
     :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #channel-list-container > .connected-client:has(> .connected-client-p-received-messages-number:not([hidden]))
     {
-        padding-right: 26px;
+        padding-bottom: 22px;
+    }
+
+    :root:has(#layout-edit-button[style*="display: none"]):not(:has(#hide-chat-button.chat-hidden)) #channel-list-container > .connected-client > .connected-client-p-received-messages-number
+    {
+        position: absolute;
+        inset: auto auto 3px 28px;
+        margin: 0;
     }
 
     /* the row of a person who talks: a green line at the left edge and a lighter background */
@@ -3283,4 +3309,44 @@ div#local-settings-container div#menu-bar-container
 {
     opacity: 0.4;
     cursor: not-allowed;
+}
+
+:root:has(#layout-edit-button[style*="display: none"]) #space-devider4 > div:first-child
+{
+    display: none;
+}
+
+@media (max-height: 500px) and (min-width: 520px)
+{
+    #space-devider4 #chat-input-file-input-container
+    {
+        padding: 5px 220px 5px 8px;
+    }
+
+    #space-devider4 #chat-input-container-text-input
+    {
+        height: 46px;
+        min-height: 46px;
+    }
+
+    #space-devider4 .chat-controls-container
+    {
+        top: 50%;
+        bottom: auto;
+        transform: translateY(-55%);
+    }
+}
+
+@media (max-width: 620px)
+{
+    :root:has(#layout-edit-button[style*="display: none"]) #show-hide-log-button
+    {
+        left: 92px;
+        width: 34px;
+    }
+
+    :root #head-menu-left-group .head-menu-dropdown-button
+    {
+        height: 36px;
+    }
 }

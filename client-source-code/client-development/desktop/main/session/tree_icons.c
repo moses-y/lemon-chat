@@ -1,3 +1,5 @@
+// this file decodes channel icons and flags into bounded pixel buffers
+
 #include "session/tree_icons.h"
 #include "attachments/attachments_internal.h"
 #include "attachments/attachment_file.h"
@@ -6,32 +8,36 @@
 #include <stdlib.h>
 #include <setjmp.h>
 
+// local defines
+#ifdef _MSC_VER
+#define LOCAL_DEFINE__THREAD_LOCAL __declspec(thread)
+#else
+#define LOCAL_DEFINE__THREAD_LOCAL _Thread_local
+#endif
+
+// local structs
 typedef struct desktop_svg_allocation_t
 {
     void *pointer;
     uint64 capacity;
 } desktop_svg_allocation_t;
 
-// each decoder thread has a bounded, short lived allocation ledger for NanoSVG
-#ifdef _MSC_VER
-#define DESKTOP_TREE_LOCAL __declspec(thread)
-#else
-#define DESKTOP_TREE_LOCAL _Thread_local
-#endif
-static DESKTOP_TREE_LOCAL desktop_svg_allocation_t g_svg_allocations[2048];
-static DESKTOP_TREE_LOCAL uint64 g_svg_bytes;
-static DESKTOP_TREE_LOCAL boole g_svg_failed;
-static DESKTOP_TREE_LOCAL boole g_svg_active;
-static DESKTOP_TREE_LOCAL jmp_buf g_svg_abort;
-
-// declarations
+// static function declarations
 static void _tree_icons_internal__abort(void);
 static void *_tree_icons_internal__allocate(uint64 capacity);
 static void _tree_icons_internal__release(void *pointer);
 static void *_tree_icons_internal__resize(void *pointer, uint64 capacity);
 static boole _tree_icons_internal__svg(char *source, ubyte *pixels);
 
-// private copies of the unchanged Meek decoders. No callbacks, scripts or external resources
+// file globals
+// each decoder thread has a bounded, short lived allocation ledger for NanoSVG
+static LOCAL_DEFINE__THREAD_LOCAL desktop_svg_allocation_t g_svg_allocations[2048];
+static LOCAL_DEFINE__THREAD_LOCAL uint64 g_svg_bytes;
+static LOCAL_DEFINE__THREAD_LOCAL boole g_svg_failed;
+static LOCAL_DEFINE__THREAD_LOCAL boole g_svg_active;
+static LOCAL_DEFINE__THREAD_LOCAL jmp_buf g_svg_abort;
+
+// route the embedded SVG decoder through the bounded allocation helpers
 #define nuint meek_ui_nuint
 #define nint meek_ui_nint
 #define NSVG_MALLOC _tree_icons_internal__allocate
@@ -49,6 +55,140 @@ static boole _tree_icons_internal__svg(char *source, ubyte *pixels);
 #include "third_party/nanosvgrast.h"
 #undef nint
 #undef nuint
+
+/**
+ * @brief decodes only inline server icons, with byte, geometry and allocation limits
+ *
+ * @param const char* data -> borrowed data URI from the authenticated server
+ * @param ubyte* pixels -> caller owned 32x32 RGBA output
+ * @param uint64 capacity -> actual output capacity
+ *
+ * @return boole -> TRUE on complete decoding. No network or filesystem access occurs
+ */
+boole desktop_tree_icons__decode(const char *data, ubyte *pixels, uint64 capacity)
+{
+    const char *payload = NULL_POINTER;
+    ubyte *bytes = NULL_POINTER;
+    ubyte *image = NULL_POINTER;
+    size_t decoded_size = 0;
+    uint64 length = 0;
+    int64 width = 0;
+    int64 height = 0;
+    int64 row = 0;
+    int64 x = 0;
+    int64 y = 0;
+    boole valid = FALSE;
+
+    // check arguments
+    if (!pixels || capacity < 4096 || !data)
+    {
+        return FALSE;
+    }
+
+    // clear the pixels
+    clib__null_memory(pixels, capacity);
+
+    // check length and prefix
+    length = clib__strlen(data);
+    if (length >= 90000 || clib__strncmp(data, "data:image/", 11) != 0)
+    {
+        return FALSE;
+    }
+
+    // find the base64 text
+    payload = clib__strstr(data, ";base64,");
+    if (!payload || payload - data > 40)
+    {
+        return FALSE;
+    }
+    payload += 8;
+
+    // decode the base64 text
+    bytes = calloc(1, 65537);
+    if (!bytes || mbedtls_base64_decode(bytes, 65536, &decoded_size, (const ubyte *)payload, length - (uint64)(payload - data)) != 0 || !decoded_size)
+    {
+        goto label_finished;
+    }
+
+    // choose the image decoder
+    if (clib__strncmp(data, "data:image/svg+xml;base64,", 26) == 0)
+    {
+        valid = !clib__memchr(bytes, 0, decoded_size) && _tree_icons_internal__svg((char *)bytes, pixels);
+    }
+    else
+    {
+        // decode the bitmap image
+        image = desktop_attachment_image__decode_bounded(bytes, decoded_size, &width, &height, 256, 32);
+        if (image)
+        {
+            // center the image
+            x = (32 - width) / 2;
+            y = (32 - height) / 2;
+            for (row = 0; row < height; row++)
+            {
+                clib__memcpy(pixels + ((row + y) * 32 + x) * 4, image + row * width * 4, width * 4);
+            }
+            valid = TRUE;
+        }
+    }
+label_finished:
+    // erase and free buffers
+    desktop_memory__erase(image, (uint64)width * (uint64)height * 4);
+    free(image);
+    desktop_memory__erase(bytes, 65537);
+    free(bytes);
+    return valid;
+}
+
+/**
+ * @brief loads one packaged country flag
+ *
+ * @param const char* country -> exactly two lowercase ASCII letters
+ * @param ubyte* pixels -> caller owned RGBA output
+ * @param uint64 capacity -> output capacity, at least 4096 bytes
+ *
+ * @return boole -> TRUE when the bundled flag was rasterized
+ */
+boole desktop_tree_icons__flag(const char *country, ubyte *pixels, uint64 capacity)
+{
+    char path[64] = { 0 };
+    ubyte *bytes = NULL_POINTER;
+    char *text = NULL_POINTER;
+    uint64 size = 0;
+    boole valid = FALSE;
+
+    // check arguments
+    if (!pixels || capacity < 4096 || !country || clib__strlen(country) != 2 || country[0] < 'a' || country[0] > 'z' || country[1] < 'a' || country[1] > 'z')
+    {
+        return FALSE;
+    }
+
+    // clear the pixels
+    clib__null_memory(pixels, capacity);
+
+    // read the flag file
+    clib__string_format(path, sizeof(path), "assets/flags/%s.svg", country);
+    bytes = desktop_attachment_file__read(path, 65536, &size);
+
+    // draw the flag SVG
+    if (bytes && size && !clib__memchr(bytes, 0, size))
+    {
+        text = calloc(1, size + 1);
+        if (text)
+        {
+            clib__memcpy(text, bytes, size);
+            valid = _tree_icons_internal__svg(text, pixels);
+        }
+    }
+
+    // erase and free buffers
+    desktop_memory__erase(text, size + 1);
+    free(text);
+    desktop_memory__erase(bytes, size);
+    free(bytes);
+    desktop_memory__erase(path, sizeof(path));
+    return valid;
+}
 
 /**
  * @brief stops the private decoder before it can use a failed allocation
@@ -69,7 +209,7 @@ static void _tree_icons_internal__abort(void)
  *
  * @param uint64 capacity -> requested bytes from the vendor decoder
  *
- * @return void* -> cleared allocation, or NULL when the 8 MiB budget is exhausted
+ * @return void* -> cleared allocation, or NULL_POINTER when the 8 MiB budget is exhausted
  */
 static void *_tree_icons_internal__allocate(uint64 capacity)
 {
@@ -80,7 +220,7 @@ static void *_tree_icons_internal__allocate(uint64 capacity)
     if (!capacity || capacity > 8 * 1024 * 1024 - g_svg_bytes)
     {
         _tree_icons_internal__abort();
-        return NULL;
+        return NULL_POINTER;
     }
 
     // find an empty slot
@@ -102,13 +242,13 @@ static void *_tree_icons_internal__allocate(uint64 capacity)
 
     // stop the decoder
     _tree_icons_internal__abort();
-    return NULL;
+    return NULL_POINTER;
 }
 
 /**
  * @brief wipes one tracked vendor allocation before releasing it
  *
- * @param void* pointer -> owned pointer, or NULL
+ * @param void* pointer -> owned pointer, or NULL_POINTER
  *
  * @return void
  */
@@ -139,7 +279,7 @@ static void _tree_icons_internal__release(void *pointer)
 /**
  * @brief grows a vendor buffer without leaving the old capacity unwiped
  *
- * @param void* pointer -> tracked old allocation, or NULL
+ * @param void* pointer -> tracked old allocation, or NULL_POINTER
  * @param uint64 capacity -> new capacity
  *
  * @return void* -> replacement on success. Old allocation remains owned on failure
@@ -172,7 +312,7 @@ static void *_tree_icons_internal__resize(void *pointer, uint64 capacity)
 
     // refuse unknown pointer
     _tree_icons_internal__abort();
-    return NULL;
+    return NULL_POINTER;
 }
 
 /**
@@ -266,139 +406,5 @@ label_finished:
     {
         desktop_memory__erase(pixels, 4096);
     }
-    return valid;
-}
-
-/**
- * @brief decodes only inline server icons, with byte, geometry and allocation limits
- *
- * @param const char* data -> borrowed data URI from the authenticated server
- * @param ubyte* pixels -> caller owned 32x32 RGBA output
- * @param uint64 capacity -> actual output capacity
- *
- * @return boole -> TRUE on complete decoding. No network or filesystem access occurs
- */
-boole desktop_tree_icons__decode(const char *data, ubyte *pixels, uint64 capacity)
-{
-    const char *payload = NULL_POINTER;
-    ubyte *bytes = NULL_POINTER;
-    ubyte *image = NULL_POINTER;
-    size_t decoded_size = 0;
-    uint64 length = 0;
-    int64 width = 0;
-    int64 height = 0;
-    int64 row = 0;
-    int64 x = 0;
-    int64 y = 0;
-    boole valid = FALSE;
-
-    // check arguments
-    if (!pixels || capacity < 4096 || !data)
-    {
-        return FALSE;
-    }
-
-    // clear the pixels
-    clib__null_memory(pixels, capacity);
-
-    // check length and prefix
-    length = clib__strlen(data);
-    if (length >= 90000 || clib__strncmp(data, "data:image/", 11) != 0)
-    {
-        return FALSE;
-    }
-
-    // find the base64 text
-    payload = clib__strstr(data, ";base64,");
-    if (!payload || payload - data > 40)
-    {
-        return FALSE;
-    }
-    payload += 8;
-
-    // decode the base64 text
-    bytes = calloc(1, 65537);
-    if (!bytes || mbedtls_base64_decode(bytes, 65536, &decoded_size, (const ubyte *)payload, length - (uint64)(payload - data)) != 0 || !decoded_size)
-    {
-        goto label_finished;
-    }
-
-    // choose the image decoder
-    if (clib__strncmp(data, "data:image/svg+xml;base64,", 26) == 0)
-    {
-        valid = !clib__memchr(bytes, 0, decoded_size) && _tree_icons_internal__svg((char *)bytes, pixels);
-    }
-    else
-    {
-        // decode the bitmap image
-        image = desktop_attachment_image__decode_bounded(bytes, decoded_size, &width, &height, 256, 32);
-        if (image)
-        {
-            // center the image
-            x = (32 - width) / 2;
-            y = (32 - height) / 2;
-            for (row = 0; row < height; row++)
-            {
-                clib__memcpy(pixels + ((row + y) * 32 + x) * 4, image + row * width * 4, width * 4);
-            }
-            valid = TRUE;
-        }
-    }
-label_finished:
-    // erase and free buffers
-    desktop_memory__erase(image, (uint64)width * (uint64)height * 4);
-    free(image);
-    desktop_memory__erase(bytes, 65537);
-    free(bytes);
-    return valid;
-}
-
-/**
- * @brief loads one packaged country flag. A country code cannot select an arbitrary path
- *
- * @param const char* country -> exactly two lowercase ASCII letters
- * @param ubyte* pixels -> caller owned RGBA output
- * @param uint64 capacity -> output capacity, at least 4096 bytes
- *
- * @return boole -> TRUE when the bundled flag was rasterized
- */
-boole desktop_tree_icons__flag(const char *country, ubyte *pixels, uint64 capacity)
-{
-    char path[64] = { 0 };
-    ubyte *bytes = NULL_POINTER;
-    char *text = NULL_POINTER;
-    uint64 size = 0;
-    boole valid = FALSE;
-
-    // check arguments
-    if (!pixels || capacity < 4096 || !country || clib__strlen(country) != 2 || country[0] < 'a' || country[0] > 'z' || country[1] < 'a' || country[1] > 'z')
-    {
-        return FALSE;
-    }
-
-    // clear the pixels
-    clib__null_memory(pixels, capacity);
-
-    // read the flag file
-    clib__string_format(path, sizeof(path), "assets/flags/%s.svg", country);
-    bytes = desktop_attachment_file__read(path, 65536, &size);
-
-    // draw the flag SVG
-    if (bytes && size && !clib__memchr(bytes, 0, size))
-    {
-        text = calloc(1, size + 1);
-        if (text)
-        {
-            clib__memcpy(text, bytes, size);
-            valid = _tree_icons_internal__svg(text, pixels);
-        }
-    }
-
-    // erase and free buffers
-    desktop_memory__erase(text, size + 1);
-    free(text);
-    desktop_memory__erase(bytes, size);
-    free(bytes);
-    desktop_memory__erase(path, sizeof(path));
     return valid;
 }

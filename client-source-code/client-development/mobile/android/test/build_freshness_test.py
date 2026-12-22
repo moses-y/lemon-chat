@@ -9,10 +9,10 @@ import subprocess
 import time
 
 android = Path(__file__).resolve().parent.parent
-node = android.parent / 'nodejs-client'
-source = android.parents[1] / 'browser/main/wasm/rsa_keygen.wasm'
-bundle = node / 'bundle.js'
-fingerprint = android / 'app/build/generated/nodejs/bundle-fingerprint.json'
+output = android.parents[3] / 'buildresult'
+source = output / 'intermediate/browser/wasm/rsa_keygen.wasm'
+bundle = output / 'node/bundle.js'
+fingerprint = output / 'intermediate/android/hybrid/app/generated/nodejs/bundle-fingerprint.json'
 assert source.is_file() and bundle.is_file() and fingerprint.is_file(), 'run assembleDebug first'
 
 source_stat = source.stat()

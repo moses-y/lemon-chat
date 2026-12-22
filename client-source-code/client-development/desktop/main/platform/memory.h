@@ -1,3 +1,5 @@
+// this file erases sensitive memory before release
+
 #ifndef LEMON_DESKTOP_MEMORY_H
 #define LEMON_DESKTOP_MEMORY_H
 

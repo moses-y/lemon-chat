@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Build the lemon-chat server + bundled stunnel into ../../buildresult/.
+# Package the server and its dependencies in buildresult/server.
 #   ./build-linux.sh          normal Linux build
 #   ./build-linux.sh --wsl    building inside WSL on /mnt/c with a modern
 #                                    toolchain (GCC 15 / CMake 4)
@@ -29,6 +29,13 @@ warning ()
 
 ROOT_DIRECTORY="$(cd "$(dirname "$0")" && pwd)"
 THIRD_PARTY_DIRECTORY="$ROOT_DIRECTORY/third-party"
+PROJECT_DIR="$(cd "$ROOT_DIRECTORY/../.." && pwd)"
+TARGET_NAME=$(sh "$PROJECT_DIR/tools/native-target.sh" linux gcc)
+WORK="$PROJECT_DIR/buildresult/intermediate/server/$TARGET_NAME"
+DEPS="$WORK/dependencies"
+LINK_DIR="$WORK/libraries"
+OUTPUT_DIR="$PROJECT_DIR/buildresult/server/$TARGET_NAME"
+CLIENT_PAGE="$PROJECT_DIR/buildresult/browser/client.html"
 
 
 # =============================================================================
@@ -44,7 +51,7 @@ BUILD_CONFIG="Release"
 
 #BUILD_CONFIG="Debug"
 # optional WSL mode: ./build-linux.sh --wsl  (modern toolchain on /mnt/c: -std=gnu17,
-# a CMake policy floor, fewer parallel jobs, libmaxminddb autotools regen, /mnt metadata check)
+# a CMake policy floor, /mnt metadata check)
 WSL_MODE=0
 case "${1:-}" in
     --wsl|-w)
@@ -52,24 +59,48 @@ case "${1:-}" in
     ;;
 esac
 
-# parallel build jobs (-j); override with: JOBS=8 ./build-linux.sh
-JOBS="${JOBS:-32}"
+# Keep explicit job counts on both Linux and WSL.
+if [ "$WSL_MODE" = "1" ] && [ -n "${NJOBS:-}" ]
+then
+    JOBS="$NJOBS"
+fi
+JOBS="${JOBS:-${CMAKE_BUILD_PARALLEL_LEVEL:-}}"
+if [ -z "$JOBS" ]
+then
+    JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '1')
+    # Leave memory for the system during C++ compilation.
+    if [ -r /proc/meminfo ]
+    then
+        available_kib=$(sed -n 's/^MemAvailable:[[:space:]]*\([0-9]*\).*/\1/p' /proc/meminfo)
+        if [ -n "$available_kib" ]
+        then
+            memory_jobs=$(( (available_kib - 1048576) / 1572864 ))
+            if [ "$memory_jobs" -lt "$JOBS" ]
+            then
+                JOBS="$memory_jobs"
+            fi
+            if [ "$JOBS" -lt 1 ]
+            then
+                JOBS=1
+            fi
+        fi
+    fi
+fi
+case "$JOBS" in
+    ''|*[!0-9]*|0*)
+        printf 'Invalid parallel job count: %s\n' "$JOBS" >&2
+        exit 1
+        ;;
+esac
 
 message "Debian/Ubuntu: install the build packages with: apt install build-essential cmake ninja-build pkg-config perl curl tar autoconf automake libtool"
 
-# =============================================================================
-# OUTPUT | Recreate the runtime output directory
-# =============================================================================
+cmake "-DLEMON_SERVER_BUILD=$ROOT_DIRECTORY/build-linux.sh" -DLEMON_BUILD_STUNNEL=ON \
+    -P "$PROJECT_DIR/tools/build_libraries.cmake"
 
-# This existing step removes buildresult, including saved runtime files.
-rm -f -v -r "$ROOT_DIRECTORY/../../buildresult/"
-mkdir -p "$ROOT_DIRECTORY/../../buildresult/"
-
-# =============================================================================
-# CLEAN | Optional removal of dependency build artifacts
-# =============================================================================
-
-printf 'delete build files? '
+message "Server package: $OUTPUT_DIR"
+message "Build files: $WORK"
+printf 'Clean previous build files for %s? (y/n) [n]: ' "$TARGET_NAME"
 answer=''
 if [ -t 0 ]
 then
@@ -82,53 +113,8 @@ else
     read -r answer || :
 fi
 echo    # (optional) move to a new line
-if [ "$answer" = y ] || [ "$answer" = Y ]
-then
-    rm -fv "$ROOT_DIRECTORY"/*.o
-    rm -rfv "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/CMakeFiles"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/CMakeFiles"
-    rm -fv "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/CMakeCache.txt"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/output"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/libmbedtls.a"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/libmbedcrypto.a"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/libmbedx509.a"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/CMakeFiles"
-    rm -fv "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/CMakeCache.txt"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/libdatachannel-static.a"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/libdatachannel.dll"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/libdatachannel.dll.a"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/libtom/libtommath/cmake-build-release"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/libtom/libtommath/CMakeFiles"
-    rm -fv "$THIRD_PARTY_DIRECTORY/libtom/libtommath/CMakeCache.txt"
-    rm -fv "$THIRD_PARTY_DIRECTORY/libtom/libtommath/libtommath.a"
-    rm -fv "$THIRD_PARTY_DIRECTORY/libtom/libtomcrypt/libtomcrypt.a"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/theldus-websocket/CMakeFiles"
-    rm -fv "$THIRD_PARTY_DIRECTORY/theldus-websocket/CMakeCache.txt"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/libviolet-0.5.4/CMakeFiles"
-    rm -fv "$THIRD_PARTY_DIRECTORY/libviolet-0.5.4/CMakeCache.txt"
-    rm -fv "$THIRD_PARTY_DIRECTORY/libviolet-0.5.4/libviolet.a"
-    rm -rfv "$ROOT_DIRECTORY/build/linkage-files/windows/"*
-    rm -rfv "$ROOT_DIRECTORY/build/linkage-files/linux/"*
-    rm -rfv "$ROOT_DIRECTORY/build/linux"
-    rm -rfv "$ROOT_DIRECTORY/main/CMakeFiles"
-    rm -fv "$ROOT_DIRECTORY/main/CMakeCache.txt"
-    rm -fv "$ROOT_DIRECTORY/main/cmake_install.cmake"
-    rm -fv "$ROOT_DIRECTORY/main/build.ninja"
-    rm -fv "$ROOT_DIRECTORY/main/.ninja_deps"
-    rm -fv "$ROOT_DIRECTORY/main/.ninja_log"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/libopus-1.6.1/CMakeFiles"
-    rm -fv "$THIRD_PARTY_DIRECTORY/libopus-1.6.1/CMakeCache.txt"
-    rm -fv "$ROOT_DIRECTORY/../../buildresult/"*
-    # stunnel + its OpenSSL dependency (binaries + build trees)
-    ( cd "$THIRD_PARTY_DIRECTORY/stunnel/stunnel-5.75" && make distclean ) >/dev/null 2>&1
-    rm -rfv "$THIRD_PARTY_DIRECTORY/stunnel/openssl"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/stunnel/win-build"
-    rm -fv "$THIRD_PARTY_DIRECTORY/stunnel/stunnel-5.75/src/stunnel"
-    rm -fv "$THIRD_PARTY_DIRECTORY/stunnel/stunnel-5.75/bin/MGW32/stunnel.exe"
-    rm -fv "$ROOT_DIRECTORY/../../buildresult/stunnel"
-fi
-
-# Dependency cleanup is complete; continue with the selected build settings.
+cmake "-DTARGET_NAME=$TARGET_NAME" "-DCLEAN_BUILD=$answer" -DBUILD_STUNNEL=ON \
+    -P "$PROJECT_DIR/tools/prepare_server_build.cmake"
 
 # =============================================================================
 # SETUP | WSL compatibility adjustments
@@ -137,7 +123,6 @@ fi
 WSL_CMAKE_POLICY=''
 if [ "$WSL_MODE" = "1" ]
 then
-    JOBS="${NJOBS:-4}"
     WSL_CMAKE_POLICY='-DCMAKE_POLICY_VERSION_MINIMUM=3.5'     # CMake 4 dropped <3.5 compat
     CMAKE_C_FLAGS_RELEASE="$CMAKE_C_FLAGS_RELEASE -std=gnu17"  # GCC 15 defaults to C23
     case "$ROOT_DIRECTORY" in
@@ -157,8 +142,7 @@ fi
 echo
 printf '%s ====================================================================%s\n' "$LCYAN" "$NC"
 printf '%s   parallel build jobs (-j): %s%s%s\n' "$LCYAN" "$GREEN" "$JOBS" "$NC"
-printf '%s   to change, edit JOBS (or NJOBS for --wsl) near the top of this%s\n' "$LCYAN" "$NC"
-printf '%s   script, or set it as an env var: %sJOBS=N ./build-linux.sh%s\n' "$LCYAN" "$GREEN" "$NC"
+printf '%s   To override the detected count, use %sJOBS=N ./build-linux.sh%s\n' "$LCYAN" "$GREEN" "$NC"
 printf '%s ====================================================================%s\n' "$LCYAN" "$NC"
 echo
 
@@ -166,11 +150,7 @@ echo
 # HELPERS | Shared CMake configuration
 # =============================================================================
 
-# CMake and configure record the folder they ran in. The folder can have another path later, for example after the
-# repository or the server folder was moved, or a Windows build can have configured the same library folder. The
-# recorded configuration then names files at the other path. CMake stops with "CMakeCache.txt directory ... is
-# different", and old dependency files name headers that no longer exist. This function removes only that generated
-# configuration, so that the next configure writes a new one.
+# Discard configuration that refers to a previous checkout location.
 remove_configuration_of_other_folder()
 {
     configured_folder=$1
@@ -211,15 +191,26 @@ remove_configuration_of_other_folder()
 # Additional options remain separate arguments, so paths and flags keep their spaces.
 cmake_lib()
 {
-    # old configuration
-    remove_configuration_of_other_folder "$(pwd)"
+    source_dir="$1"
+    shift
+    if [ "$source_dir" = main ]
+    then
+        source_dir="$ROOT_DIRECTORY/main"
+        build_dir="$WORK/cmake"
+    else
+        build_dir="$DEPS/$source_dir"
+        source_dir="$THIRD_PARTY_DIRECTORY/$source_dir"
+    fi
+    remove_configuration_of_other_folder "$build_dir"
+    mkdir -p "$build_dir"
+    cd "$build_dir"
 
     # policy floor of WSL mode
     if [ -n "$WSL_CMAKE_POLICY" ]
     then
         set -- "$WSL_CMAKE_POLICY" "$@"
     fi
-    cmake -G Ninja . \
+    cmake -G Ninja -S "$source_dir" -B "$build_dir" \
         -DCMAKE_BUILD_TYPE="$BUILD_CONFIG" \
         -DCMAKE_LINKER="$CMAKE_LINKER" \
         -DCMAKE_C_COMPILER="$CMAKE_C_COMPILER" \
@@ -229,140 +220,89 @@ cmake_lib()
 }
 
 # =============================================================================
-# DEPENDENCY 1/8 | Mbed TLS: TLS and RSA libraries
+# DEPENDENCY 1/7 | Mbed TLS: TLS and RSA libraries
 # =============================================================================
 
 message "building mbedtls (libmbedtls.a, libmbedx509.a, libmbedcrypto.a)"
-cd "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6"
-cmake_lib -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC"
+cmake_lib mbedtls-3.6.8 -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC"
 cmake --build . -j"$JOBS" --target mbedtls
 message "mbedtls build finished, moving some mbedtls files to their destination"
 
-# Stage Mbed TLS headers and libraries for libdatachannel.
-# The lib directory may not exist in a fresh checkout.
-mkdir -p "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/deps/mbedtls/lib"
-rm -rf "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/deps/mbedtls/include"
-cp -R "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/include" "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/deps/mbedtls/"
-cp -v \
-    "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/libmbedtls.a" \
-    "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/deps/mbedtls/lib/libmbedtls.a"
-cp -v \
-    "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/libmbedx509.a" \
-    "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/deps/mbedtls/lib/libmbedx509.a"
-cp -v \
-    "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/libmbedcrypto.a" \
-    "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/deps/mbedtls/lib/libmbedcrypto.a"
-
-# The server also links Mbed TLS directly for RSA and media encryption.
-mkdir -p "$ROOT_DIRECTORY/build/linkage-files/linux"
-cp -v "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/libmbedtls.a" "$ROOT_DIRECTORY/build/linkage-files/linux/libmbedtls.a"
-cp -v "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/libmbedx509.a" "$ROOT_DIRECTORY/build/linkage-files/linux/libmbedx509.a"
-cp -v "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/libmbedcrypto.a" "$ROOT_DIRECTORY/build/linkage-files/linux/libmbedcrypto.a"
+cp -v "$DEPS/mbedtls-3.6.8/library/libmbedtls.a" "$LINK_DIR/libmbedtls.a"
+cp -v "$DEPS/mbedtls-3.6.8/library/libmbedx509.a" "$LINK_DIR/libmbedx509.a"
+cp -v "$DEPS/mbedtls-3.6.8/library/libmbedcrypto.a" "$LINK_DIR/libmbedcrypto.a"
 
 # =============================================================================
-# DEPENDENCY 2/8 | libdatachannel: WebRTC transport
+# DEPENDENCY 2/7 | libdatachannel: WebRTC transport
 # =============================================================================
 
 message "building libdatachannel.so and its dependencies (libjuice, libsrtp, usrsctp)"
-cd "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2"
-cmake_lib
+cmake_lib libdatachannel-0.25.0 -C "$PROJECT_DIR/tools/mbedtls_paths.cmake"
 cmake --build . -j"$JOBS" --target datachannel
-cp -v "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/libdatachannel.so" "$ROOT_DIRECTORY/build/linkage-files/linux/libdatachannel.so"
-cp -v "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/libdatachannel.so" "$ROOT_DIRECTORY/../../buildresult/"
+cp -v "$DEPS/libdatachannel-0.25.0/libdatachannel.so" "$LINK_DIR/libdatachannel.so"
 
 # =============================================================================
-# DEPENDENCY 3/8 | LibTomMath: integer arithmetic
+# DEPENDENCY 3/7 | LibTomMath: integer arithmetic
 # =============================================================================
 
 message "building libtommath.a"
-cd "$THIRD_PARTY_DIRECTORY/libtom/libtommath"
-cmake_lib
+cmake_lib libtom/libtommath
 cmake --build . -j"$JOBS"  --target libtommath
-cp -v "$THIRD_PARTY_DIRECTORY/libtom/libtommath/libtommath.a" "$ROOT_DIRECTORY/build/linkage-files/linux/libtommath.a"
+cp -v "$DEPS/libtom/libtommath/libtommath.a" "$LINK_DIR/libtommath.a"
 
 # =============================================================================
-# DEPENDENCY 4/8 | LibTomCrypt: cryptographic primitives
+# DEPENDENCY 4/7 | LibTomCrypt: cryptographic primitives
 # =============================================================================
 
 message "building libtomcrypt.a"
-cd "$THIRD_PARTY_DIRECTORY/libtom/libtomcrypt"
+cd "$DEPS/libtom/libtomcrypt"
 make -f makefile.unix -j"$JOBS"
-cp -v "$THIRD_PARTY_DIRECTORY/libtom/libtomcrypt/libtomcrypt.a" "$ROOT_DIRECTORY/build/linkage-files/linux/libtomcrypt.a"
+cp -v "$DEPS/libtom/libtomcrypt/libtomcrypt.a" "$LINK_DIR/libtomcrypt.a"
 
 # =============================================================================
-# DEPENDENCY 5/8 | WebSocket transport
-# =============================================================================
-
-message "building theldus-websocket (libws.a)"
-cd "$THIRD_PARTY_DIRECTORY/theldus-websocket"
-cmake_lib
-cmake --build . -j"$JOBS"  --target ws
-cp -v "$THIRD_PARTY_DIRECTORY/theldus-websocket/libws.a" "$ROOT_DIRECTORY/build/linkage-files/linux/libws.a"
-
-# =============================================================================
-# DEPENDENCY 6/8 | Violet
+# DEPENDENCY 5/7 | Violet
 # =============================================================================
 
 message "building libviolet.a"
-cd "$THIRD_PARTY_DIRECTORY/libviolet-0.5.4"
-cmake_lib
+cmake_lib libviolet-0.5.4
 cmake --build . -j"$JOBS"  --target violet
-cp -v "$THIRD_PARTY_DIRECTORY/libviolet-0.5.4/libviolet.a" "$ROOT_DIRECTORY/build/linkage-files/linux/libviolet.a"
+cp -v "$DEPS/libviolet-0.5.4/libviolet.a" "$LINK_DIR/libviolet.a"
 
 # =============================================================================
-# DEPENDENCY 7/8 | MaxMind DB: country lookup
+# DEPENDENCY 6/7 | MaxMind DB: country lookup
 # =============================================================================
 
 message "building libmaxminddb-1.12.2"
-cd "$THIRD_PARTY_DIRECTORY/libmaxminddb-1.12.2"
-remove_configuration_of_other_folder "$THIRD_PARTY_DIRECTORY/libmaxminddb-1.12.2"
-if [ "$WSL_MODE" = "1" ]
-then
-    autoreconf -fi          # regen so stale /mnt/c timestamps don't trigger maintainer-mode
-    ./configure
-    make -C src -j"$JOBS"   # src/ only; the vendored tree lacks the test suite
-else
-    # A new checkout has no Makefile yet, so a failing clean does not stop the build.
-    make clean ACLOCAL=: AUTOCONF=: AUTOHEADER=: AUTOMAKE=: || :
-    chmod +x configure
-    ./configure
-    # Keep the committed configure files. Fresh checkout timestamps can otherwise
-    # trigger unavailable autotools versions; the colon makes regeneration a no-op.
-    # Only src/ is built, as in WSL mode. The test folder t/ needs the Makefile of the
-    # test library t/libtap, which is not in the repository.
-    make -C src -j"$JOBS" ACLOCAL=: AUTOCONF=: AUTOHEADER=: AUTOMAKE=:
-fi
-
-cp -v "$THIRD_PARTY_DIRECTORY/libmaxminddb-1.12.2/src/.libs/libmaxminddb.a" "$ROOT_DIRECTORY/build/linkage-files/linux/"
+cmake_lib libmaxminddb-1.12.2
+cmake --build . -j"$JOBS" --target maxminddb
+cp -v libmaxminddb.a "$LINK_DIR/"
 
 # =============================================================================
-# DEPENDENCY 8/8 | Opus: audio codec
+# DEPENDENCY 7/7 | Opus: audio codec
 # =============================================================================
 
 message "building libopus-1.6.1"
-cd "$THIRD_PARTY_DIRECTORY/libopus-1.6.1"
 # Restore upstream CPU detection defaults, including runtime SSE4.1/AVX2 selection.
-cmake_lib -DOPUS_DISABLE_INTRINSICS=OFF "-UOPUS_X86_*"
+cmake_lib libopus-1.6.1 -DOPUS_DISABLE_INTRINSICS=OFF "-UOPUS_X86_*"
 cmake --build . -j"$JOBS"  --target opus
-cp -v "$THIRD_PARTY_DIRECTORY/libopus-1.6.1/libopus.a" "$ROOT_DIRECTORY/build/linkage-files/linux/libopus.a"
+cp -v "$DEPS/libopus-1.6.1/libopus.a" "$LINK_DIR/libopus.a"
 
 # =============================================================================
 # CLIENT | Generate the browser page
 # =============================================================================
 
-# the bundled http server serves client.html out of the buildresult directory, so build it here
-# and copy it in next to the server binary below.
+# Build a fresh browser page when Node is available.
 if command -v node >/dev/null 2>&1
 then
     message "building the browser client (client.html)"
-    if ! node "$ROOT_DIRECTORY/../../client-source-code/client-development/browser/build.cjs" --no-download-tools
+    if ! node "$ROOT_DIRECTORY/../../client-source-code/client-development/browser/build.cjs" --no-download-tools --no-server-copy
     then
         warning "browser client build failed; continuing the server build"
-        warning "The existing client-source-code/client.html will be packaged if available; it may be outdated"
+        warning "The existing browser page will be packaged if available; it may be outdated"
     fi
 else
     warning "Node.js not found; skipping browser client rebuild and continuing the server build"
-    warning "The existing client-source-code/client.html will be packaged if available; it may be outdated"
+    warning "The existing browser page will be packaged if available; it may be outdated"
 fi
 
 # =============================================================================
@@ -370,31 +310,35 @@ fi
 # =============================================================================
 
 message "building chat server executable"
-cd "$ROOT_DIRECTORY/main"
-# Keep compiler output and CMake's cache outside the source directory.
-remove_configuration_of_other_folder "$ROOT_DIRECTORY/build/linux"
-cmake_lib -B "$ROOT_DIRECTORY/build/linux"
-cmake --build "$ROOT_DIRECTORY/build/linux" -j"$JOBS"
+cmake_lib main "-DLEMON_PACKAGE_TARGET=$TARGET_NAME"
+cmake --build "$WORK/cmake" -j"$JOBS"
 
 # =============================================================================
 # PACKAGE | Server, shared library, launcher, and browser page
 # =============================================================================
 
-cp -v "$ROOT_DIRECTORY/build/linux/chat-server" "$ROOT_DIRECTORY/../../buildresult/chat-server.bin"
-cp -v "$ROOT_DIRECTORY/build/linkage-files/linux/libdatachannel.so" "$ROOT_DIRECTORY/../../buildresult/libdatachannel.so"
+cp -v "$WORK/cmake/chat-server" "$OUTPUT_DIR/chat-server.bin"
+cp -v "$LINK_DIR/libdatachannel.so" "$OUTPUT_DIR/libdatachannel.so"
 
 # The loader looks for the versioned SONAME; its target must stay relative.
-ln -s libdatachannel.so "$ROOT_DIRECTORY/../../buildresult/libdatachannel.so.0.24"
+if [ ! -e "$OUTPUT_DIR/libdatachannel.so.0.25" ] || [ -L "$OUTPUT_DIR/libdatachannel.so.0.25" ]
+then
+    ln -sfn libdatachannel.so "$OUTPUT_DIR/libdatachannel.so.0.25"
+fi
 
 # Include the launcher that sets the shared-library path and handles restarts.
-cp -v "$ROOT_DIRECTORY/templates/unix_start_template" "$ROOT_DIRECTORY/../../buildresult/start_server.sh"
-chmod +x "$ROOT_DIRECTORY/../../buildresult/start_server.sh"
-cp -v "$THIRD_PARTY_DIRECTORY/libmaxminddb-1.12.2/dbip-country-lite-2025-06.mmdb" "$ROOT_DIRECTORY/../../buildresult/"
+cp -v "$ROOT_DIRECTORY/templates/unix_start_template" "$OUTPUT_DIR/start_server.sh"
+chmod +x "$OUTPUT_DIR/start_server.sh"
+cp -v "$THIRD_PARTY_DIRECTORY/libmaxminddb-1.12.2/dbip-country-lite-2025-06.mmdb" "$OUTPUT_DIR/"
 
 # Package the rebuilt page, or the existing page if the client rebuild was skipped or failed.
-if [ -f "$ROOT_DIRECTORY/../../client-source-code/client.html" ]
+if [ ! -f "$CLIENT_PAGE" ]
 then
-    cp -v "$ROOT_DIRECTORY/../../client-source-code/client.html" "$ROOT_DIRECTORY/../../buildresult/"
+    CLIENT_PAGE="$PROJECT_DIR/client-source-code/client.html"
+fi
+if [ -f "$CLIENT_PAGE" ]
+then
+    cp -v "$CLIENT_PAGE" "$OUTPUT_DIR/"
 else
     warning "client.html not found - the bundled http server will have no page to serve"
 fi
@@ -403,11 +347,9 @@ fi
 # TLS FRONT-END | Build and collect stunnel
 # =============================================================================
 
-# main.c can launch this to serve wss alongside ws, so the stunnel binary must
-# sit next to chat-server.bin in buildresult. buildresult is wiped at the top of
-# this script, so stunnel has to be (re)built and copied here on every build.
+# Package stunnel beside the server.
 message "building + collecting bundled stunnel (wss front-end)"
-STUNNEL_DIRECTORY="$THIRD_PARTY_DIRECTORY/stunnel"
+STUNNEL_DIRECTORY="$DEPS/stunnel"
 if [ -f "$STUNNEL_DIRECTORY/_bundle_and_build.sh" ]
 then
     remove_configuration_of_other_folder "$STUNNEL_DIRECTORY/stunnel-5.75"
@@ -419,11 +361,11 @@ then
         message "removing the bundled OpenSSL installed for $openssl_recorded, it is built again"
         rm -rf "$STUNNEL_DIRECTORY/openssl"
     fi
-    sh "$STUNNEL_DIRECTORY/_bundle_and_build.sh"
-    cp -v "$STUNNEL_DIRECTORY/stunnel-5.75/src/stunnel" "$ROOT_DIRECTORY/../../buildresult/stunnel"
-    chmod +x "$ROOT_DIRECTORY/../../buildresult/stunnel"
+    LEMON_OPENSSL_BUILD_ROOT="$DEPS/openssl-src" sh "$STUNNEL_DIRECTORY/_bundle_and_build.sh"
+    cp -v "$STUNNEL_DIRECTORY/stunnel-5.75/src/stunnel" "$OUTPUT_DIR/stunnel"
+    chmod +x "$OUTPUT_DIR/stunnel"
 else
     warning "stunnel/_bundle_and_build.sh not found - wss auto-launch will be unavailable"
 fi
 
-message "build finished. Try running start_server.sh in buildresult directory"
+message "Build finished. Run $OUTPUT_DIR/start_server.sh"

@@ -57,9 +57,7 @@ final class ServerSettings
         int slots = json.getInt("server_slots");
         AudioTransport(json);
         JoinPassword(json);
-        if (json.getDouble("websocket_port") != port || json.getDouble("server_slots") != slots || port < 1024 ||
-            port > 65535 || slots < 1 || slots > 100000 ||
-            !json.getString("admin_password").matches("[A-Za-z0-9+/]{43}="))
+        if (json.getDouble("websocket_port") != port || json.getDouble("server_slots") != slots || port < 1024 || port > 65535 || slots < 1 || slots > 100000 || !json.getString("admin_password").matches("[A-Za-z0-9+/]{43}="))
         {
             throw new IllegalArgumentException("Invalid server settings.");
         }

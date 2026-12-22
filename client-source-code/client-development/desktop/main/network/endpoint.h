@@ -1,3 +1,5 @@
+// this file parses and builds WebSocket addresses for the desktop client
+
 #ifndef LEMON_DESKTOP_ENDPOINT_H
 #define LEMON_DESKTOP_ENDPOINT_H
 

@@ -107,7 +107,7 @@ public final class SetupDraftTest
         SetupDraft draft = Complete();
         draft.requireJoin = true;
         draft.join = "friends fixture";
-        for (String cipher : new String[]{null, "", "aes", "AES256", "unknown"})
+        for (String cipher : new String[] {null, "", "aes", "AES256", "unknown"})
         {
             draft.joinCipher = cipher;
             assertEquals("Choose a supported password type.", draft.Problem(2));
@@ -130,14 +130,14 @@ public final class SetupDraftTest
     public void CapacityAndAdvancedFieldsMatchServerLimits() throws Exception
     {
         SetupDraft draft = Complete();
-        for (String value : new String[]{"", "0", "100001", "1.5", "-1", "99999999999"})
+        for (String value : new String[] {"", "0", "100001", "1.5", "-1", "99999999999"})
         {
             draft.slots = value;
             assertNotNull(value, draft.Problem(3));
         }
         draft.slots = "100000";
         assertNull(draft.Problem(3));
-        for (String value : new String[]{"", "1023", "65536", "1111.5", "-1"})
+        for (String value : new String[] {"", "1023", "65536", "1111.5", "-1"})
         {
             draft.port = value;
             assertNotNull(value, draft.Problem(SetupDraft.STEP_REVIEW));
@@ -160,7 +160,7 @@ public final class SetupDraftTest
     {
         for (String key : ServerFeatures.KEYS)
         {
-            for (boolean isEnabled : new boolean[]{true, false})
+            for (boolean isEnabled : new boolean[] {true, false})
             {
                 SetupDraft draft = Complete();
                 draft.features.SetEnabled(key, isEnabled);
@@ -189,7 +189,7 @@ public final class SetupDraftTest
         draft.webPage = "ftp";
         assertNotNull(draft.Problem(SetupDraft.STEP_WEB_PAGE));
         draft.webPage = HostingSettings.PAGE_HTTP;
-        for (String value : new String[]{"", "80", "1023", "65536", "8080.5", "-1"})
+        for (String value : new String[] {"", "80", "1023", "65536", "8080.5", "-1"})
         {
             draft.webPagePort = value;
             assertNotNull(value, draft.Problem(SetupDraft.STEP_WEB_PAGE));
@@ -241,7 +241,7 @@ public final class SetupDraftTest
     public void CustomCapacityRejectsInvalidValuesBeforeSaving() throws Exception
     {
         SetupDraft draft = Complete();
-        for (String value : new String[]{"", "0", "100001", "-1", "1.5", "500 ", "five hundred", "2147483648"})
+        for (String value : new String[] {"", "0", "100001", "-1", "1.5", "500 ", "five hundred", "2147483648"})
         {
             draft.slots = value;
             assertEquals("Enter a whole number of people from 1 to 100,000.", draft.Problem(3));
@@ -255,7 +255,7 @@ public final class SetupDraftTest
                 assertEquals(draft.Problem(3), expected.getMessage());
             }
         }
-        for (String value : new String[]{"1", "500", "100000"})
+        for (String value : new String[] {"1", "500", "100000"})
         {
             draft.slots = value;
             assertNull(draft.Problem(3));
@@ -296,7 +296,7 @@ public final class SetupDraftTest
         try
         {
             assertFalse(ServerSettings.Exists(directory));
-            for (String suffix : new String[]{"", ".bak", ".new"})
+            for (String suffix : new String[] {"", ".bak", ".new"})
             {
                 File existing = new File(directory, "server_settings.json" + suffix);
                 Files.write(existing.toPath(), original);

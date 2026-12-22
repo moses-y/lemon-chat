@@ -1,6 +1,9 @@
+// this file reads selected files and saves attachments to new paths
+
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #endif
+
 #include "attachments/attachment_file.h"
 #include <stdlib.h>
 #include "mbedtls/platform_util.h"
@@ -14,14 +17,27 @@
 #include <errno.h>
 #endif
 
+// local defines
+#ifdef _WIN32
+#define LOCAL_DEFINE__IS_FILE_OPEN(file) ((file) != INVALID_HANDLE_VALUE)
+#define LOCAL_DEFINE__FLUSH_FILE(file) (FlushFileBuffers(file) != 0)
+#define LOCAL_DEFINE__CLOSE_FILE CloseHandle
+#define LOCAL_DEFINE__ERASE_WIDE_PATH(path) mbedtls_platform_zeroize((path), sizeof(path))
+#else
+#define LOCAL_DEFINE__IS_FILE_OPEN(file) ((file) >= 0)
+#define LOCAL_DEFINE__FLUSH_FILE(file) (fsync(file) == 0)
+#define LOCAL_DEFINE__CLOSE_FILE close
+#define LOCAL_DEFINE__ERASE_WIDE_PATH(path) ((void)0)
+#endif
+
 /**
- * @brief reads only a regular, bounded file selected by the user. Called on the attachment worker
+ * @brief reads a regular file within the requested size limit
  *
- * @param const char* path -> terminated user selected UTF-8 path
+ * @param const char* path -> user selected path encoded in UTF8
  * @param uint64 limit -> maximum accepted byte count
  * @param uint64* size -> receives the exact count on success
  *
- * @return ubyte* -> owned bytes or NULL. Release with free
+ * @return ubyte* -> owned bytes to release with free, or NULL_POINTER
  */
 ubyte *desktop_attachment_file__read(const char *path, uint64 limit, uint64 *size)
 {
@@ -43,14 +59,14 @@ ubyte *desktop_attachment_file__read(const char *path, uint64 limit, uint64 *siz
     // check the size pointer
     if (!size)
     {
-        return NULL;
+        return NULL_POINTER;
     }
     *size = 0;
 
     // check path and limit
     if (!path || !path[0] || !limit)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 #ifdef _WIN32
     // convert the path
@@ -60,7 +76,7 @@ ubyte *desktop_attachment_file__read(const char *path, uint64 limit, uint64 *siz
     }
 
     // open and measure file
-    file = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    file = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, NULL_POINTER, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL_POINTER);
     if (file == INVALID_HANDLE_VALUE || GetFileType(file) != FILE_TYPE_DISK || !GetFileSizeEx(file, &measured) || measured.QuadPart <= 0)
     {
         goto label_finished;
@@ -89,7 +105,7 @@ ubyte *desktop_attachment_file__read(const char *path, uint64 limit, uint64 *siz
 #ifdef _WIN32
         // read one chunk
         chunk = (DWORD)(length - offset > 65536 ? 65536 : length - offset);
-        if (!ReadFile(file, bytes + offset, chunk, &received, NULL) || !received)
+        if (!ReadFile(file, bytes + offset, chunk, &received, NULL_POINTER) || !received)
         {
             break;
         }
@@ -110,20 +126,11 @@ ubyte *desktop_attachment_file__read(const char *path, uint64 limit, uint64 *siz
         offset += (uint64)received;
     }
 label_finished:
-#ifdef _WIN32
-    // erase path, close file
-    mbedtls_platform_zeroize(wide, sizeof(wide));
-    if (file != INVALID_HANDLE_VALUE)
+    LOCAL_DEFINE__ERASE_WIDE_PATH(wide);
+    if (LOCAL_DEFINE__IS_FILE_OPEN(file))
     {
-        CloseHandle(file);
+        LOCAL_DEFINE__CLOSE_FILE(file);
     }
-#else
-    // close the file
-    if (file >= 0)
-    {
-        close(file);
-    }
-#endif
 
     // refuse a partial read
     if (!bytes || offset != length)
@@ -133,8 +140,10 @@ label_finished:
             mbedtls_platform_zeroize(bytes, length);
         }
         free(bytes);
-        return NULL;
+        return NULL_POINTER;
     }
+
+    DBG_DESKTOP_LOG("Attachment file read complete");
 
     // store the size
     *size = length;
@@ -142,9 +151,9 @@ label_finished:
 }
 
 /**
- * @brief saves to a user chosen new path. An existing file is never overwritten or opened automatically
+ * @brief writes an attachment to a new file without overwriting an existing file
  *
- * @param const char* path -> exact user selected UTF-8 destination
+ * @param const char* path -> user selected destination encoded in UTF8
  * @param const ubyte* bytes -> borrowed completed attachment
  * @param uint64 size -> byte count
  *
@@ -173,13 +182,13 @@ boole desktop_attachment_file__save(const char *path, const ubyte *bytes, uint64
     // convert the path
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 32768))
     {
-        mbedtls_platform_zeroize(wide, sizeof(wide));
+        LOCAL_DEFINE__ERASE_WIDE_PATH(wide);
         return FALSE;
     }
 
     // create a new file
-    file = CreateFileW(wide, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-    mbedtls_platform_zeroize(wide, sizeof(wide));
+    file = CreateFileW(wide, GENERIC_WRITE, 0, NULL_POINTER, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL_POINTER);
+    LOCAL_DEFINE__ERASE_WIDE_PATH(wide);
     if (file == INVALID_HANDLE_VALUE)
     {
         return FALSE;
@@ -188,8 +197,8 @@ boole desktop_attachment_file__save(const char *path, const ubyte *bytes, uint64
     // check the file type
     if (GetFileType(file) != FILE_TYPE_DISK)
     {
-        CloseHandle(file);
-        mbedtls_platform_zeroize(wide, sizeof(wide));
+        LOCAL_DEFINE__CLOSE_FILE(file);
+        LOCAL_DEFINE__ERASE_WIDE_PATH(wide);
         return FALSE;
     }
 #else
@@ -207,7 +216,7 @@ boole desktop_attachment_file__save(const char *path, const ubyte *bytes, uint64
 #ifdef _WIN32
         // write one chunk
         chunk = (DWORD)(size - offset > 65536 ? 65536 : size - offset);
-        if (!WriteFile(file, bytes + offset, chunk, &written, NULL) || !written)
+        if (!WriteFile(file, bytes + offset, chunk, &written, NULL_POINTER) || !written)
         {
             break;
         }
@@ -227,20 +236,17 @@ boole desktop_attachment_file__save(const char *path, const ubyte *bytes, uint64
         // count the written bytes
         offset += (uint64)written;
     }
-#ifdef _WIN32
+
     // flush and close file
-    complete = offset == size && FlushFileBuffers(file);
-    CloseHandle(file);
-#else
-    // flush and close file
-    complete = offset == size && fsync(file) == 0;
-    close(file);
-#endif
+    complete = offset == size && LOCAL_DEFINE__FLUSH_FILE(file);
+    LOCAL_DEFINE__CLOSE_FILE(file);
+    DBG_DESKTOP_LOG(complete ? "Attachment saved" : "Attachment write failed");
+
     return complete;
 }
 
 /**
- * @brief extracts a display basename, rejecting path separators and control characters from remote names
+ * @brief extracts the file name and replaces unsupported characters
  *
  * @param char* name -> destination
  * @param uint64 capacity -> actual destination capacity
@@ -250,9 +256,11 @@ boole desktop_attachment_file__save(const char *path, const ubyte *bytes, uint64
  */
 void desktop_attachment_file__name(char *name, uint64 capacity, const char *source)
 {
-    const char *start = source;
-    uint64 index = 0;
-    uint64 length = 0;
+    const char *start = NULL_POINTER;
+    int64 index = 0;
+    int64 length = 0;
+
+    start = source;
 
     // check the destination
     if (!name || !capacity)
@@ -277,9 +285,9 @@ void desktop_attachment_file__name(char *name, uint64 capacity, const char *sour
 
         // limit the name length
         length = clib__strlen(start);
-        if (length >= capacity)
+        if ((uint64)length >= capacity)
         {
-            length = capacity - 1;
+            length = (int64)capacity - 1;
             while (length && ((ubyte)start[length] & 0xc0) == 0x80)
             {
                 length--;
@@ -324,15 +332,20 @@ boole desktop_attachment_file__home(char *path, uint64 capacity)
 {
 #ifdef _WIN32
     wchar_t wide[32768] = { 0 };
-    DWORD length = GetEnvironmentVariableW(L"USERPROFILE", wide, 32768);
+    DWORD length = 0;
     boole copied = FALSE;
 
+    length = GetEnvironmentVariableW(L"USERPROFILE", wide, 32768);
+
     // convert the home path
-    copied = length && length < 32768 && capacity <= 2147483647 && WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, path, (int)capacity, NULL, NULL) > 0;
-    mbedtls_platform_zeroize(wide, sizeof(wide));
+    copied = length && length < 32768 && capacity <= 2147483647 && WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, path, (int)capacity, NULL_POINTER, NULL_POINTER) > 0;
+    LOCAL_DEFINE__ERASE_WIDE_PATH(wide);
     return copied;
 #else
-    const char *home = getenv("HOME");
+    const char *home = NULL_POINTER;
+
+    home = getenv("HOME");
+
     return clib__string_copy(path, capacity, home ? home : "/");
 #endif
 }

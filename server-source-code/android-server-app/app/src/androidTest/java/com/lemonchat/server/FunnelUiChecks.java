@@ -27,8 +27,7 @@ final class FunnelUiChecks
         try
         {
             FunnelActivity initial = activity;
-            instrumentation.runOnMainSync(() ->
-            {
+            instrumentation.runOnMainSync(() -> {
                 Require(Find(initial, "Step 1 of 4") != null, "guide starts at the explanation");
                 Require(before.equals(preferences.getAll()), "opening the guide preserves hosting preferences");
                 Require(!ServerService.active, "opening the guide leaves the service stopped");
@@ -41,8 +40,7 @@ final class FunnelUiChecks
             FunnelActivity recreated = (FunnelActivity)instrumentation.waitForMonitorWithTimeout(monitor, 10000);
             Require(recreated != null, "guide returns after rotation");
             activity = recreated;
-            instrumentation.runOnMainSync(() ->
-            {
+            instrumentation.runOnMainSync(() -> {
                 Require(Find(recreated, "Step 2 of 4") != null, "rotation preserves the current step");
                 Click(recreated, "Next");
                 Require(Find(recreated, "Step 3 of 4") != null, "connection step follows account preparation");
@@ -64,8 +62,7 @@ final class FunnelUiChecks
                 instrumentation.removeMonitor(monitor);
             }
             FunnelActivity remaining = activity;
-            instrumentation.runOnMainSync(() ->
-            {
+            instrumentation.runOnMainSync(() -> {
                 if (!remaining.isFinishing())
                 {
                     remaining.finish();

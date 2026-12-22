@@ -1,3 +1,5 @@
+// this file prepares outgoing attachments and validates incoming files and offers
+
 #include "attachments/attachments_internal.h"
 #include "attachments/attachment_file.h"
 #include "cJSON.h"
@@ -6,212 +8,12 @@
 #include "mbedtls/platform_util.h"
 #include <stdlib.h>
 
-// declarations
+// static function declarations
+static cJSON *_attachment_codec_internal__parse(const char *text);
+static char *_attachment_codec_internal__base64(const ubyte *bytes, uint64 size);
 static char *_attachment_codec_internal__seal(desktop_attachment_record_t *record, desktop_crypto_t *crypto, const char *text, uint64 padding);
 static char *_attachment_codec_internal__open(desktop_attachment_record_t *record, desktop_crypto_t *crypto, const char *text, const desktop_content_keys_t *keys);
-static char *_attachment_codec_internal__base64(const ubyte *bytes, uint64 size);
 static boole _attachment_codec_internal__body(desktop_attachment_record_t *record, const char *plaintext, const char *header);
-static cJSON *_attachment_codec_internal__parse(const char *text);
-
-/**
- * @brief limits JSON structure before cJSON can allocate nodes. Attachment envelopes contain only small flat objects
- *
- * @param const char* text -> bounded, terminated decrypted text
- *
- * @return cJSON* -> owned tree or NULL
- */
-static cJSON *_attachment_codec_internal__parse(const char *text)
-{
-    uint64 index = 0;
-    int64 depth = 0;
-    int64 tokens = 0;
-    boole quoted = FALSE;
-    boole escaped = FALSE;
-
-    // check the text
-    if (!text)
-    {
-        return NULL;
-    }
-
-    // count depth and tokens
-    for (index = 0; text[index]; index++)
-    {
-        // refuse too long text
-        if (index >= DESKTOP_ATTACHMENT_WIRE_LIMIT)
-        {
-            return NULL;
-        }
-
-        // read one character
-        if (quoted)
-        {
-            // read inside a string
-            if (escaped)
-            {
-                // refuse escaped zero character
-                if (text[index] == 'u' && clib__strncmp(text + index, "u0000", 5) == 0)
-                {
-                    return NULL;
-                }
-                escaped = FALSE;
-            }
-            else if (text[index] == '\\')
-            {
-                escaped = TRUE;
-            }
-            else if (text[index] == '"')
-            {
-                quoted = FALSE;
-            }
-        }
-        else if (text[index] == '"')
-        {
-            // a string starts
-            quoted = TRUE;
-            tokens++;
-        }
-        else if (text[index] == '{' || text[index] == '[')
-        {
-            // increase the depth
-            depth++;
-            tokens++;
-        }
-        else if (text[index] == '}' || text[index] == ']')
-        {
-            // decrease the depth
-            depth--;
-        }
-        else if (text[index] == ',' || text[index] == ':')
-        {
-            // count a separator
-            tokens++;
-        }
-
-        // check the limits
-        if (depth < 0 || depth > 4 || tokens > 64)
-        {
-            return NULL;
-        }
-    }
-
-    // read the JSON
-    return !quoted && !depth ? desktop_protocol__parse_json(text, index, DESKTOP_ATTACHMENT_WIRE_LIMIT, 4) : NULL;
-}
-
-/**
- * @brief encodes bounded attachment bytes without depending on a locale or text encoding
- *
- * @param const ubyte* bytes -> borrowed source
- * @param uint64 size -> source length
- *
- * @return char* -> owned base64 string, or NULL
- */
-static char *_attachment_codec_internal__base64(const ubyte *bytes, uint64 size)
-{
-    uint64 capacity = (size + 2) / 3 * 4 + 1;
-    size_t written = 0;
-    char *result = calloc(1, capacity);
-
-    // encode the bytes
-    if (result && mbedtls_base64_encode((ubyte *)result, capacity, &written, bytes, size) != 0)
-    {
-        mbedtls_platform_zeroize(result, capacity);
-        free(result);
-        result = NULL;
-    }
-    return result;
-}
-
-/**
- * @brief encrypts channel attachments with a hidden message IV and direct attachments with fresh key IVs
- *
- * @param desktop_attachment_record_t* record -> worker-owned transfer
- * @param desktop_crypto_t* crypto -> attachment worker's identity and RNG
- * @param const char* text -> plaintext
- * @param uint64 padding -> protocol padding floor
- *
- * @return char* -> owned wire string or NULL
- */
-static char *_attachment_codec_internal__seal(desktop_attachment_record_t *record, desktop_crypto_t *crypto, const char *text, uint64 padding)
-{
-    desktop_content_keys_t keys = { 0 };
-    char *encrypted_body = NULL_POINTER;
-    char *result = NULL_POINTER;
-
-    // encrypt for a channel
-    if (record->view.peer < 0)
-    {
-        encrypted_body = record->view.picture ? crypto_session__picture_encrypt(crypto, &record->keys, text, padding) : crypto_session__attachment_encrypt(crypto, &record->keys, text, padding);
-        result = encrypted_body ? crypto_session__channel_seal(&record->keys, encrypted_body) : NULL;
-        crypto_session__free_text(encrypted_body);
-        return result;
-    }
-
-    // encrypt for one client
-    if (crypto_session__content_keys(crypto, &keys))
-    {
-        encrypted_body = crypto_session__direct_content_encrypt(&keys, text, padding, !record->view.picture);
-    }
-    if (encrypted_body)
-    {
-        result = crypto_session__direct_seal(crypto, record->public_key, &keys, encrypted_body);
-    }
-
-    // free and erase buffers
-    crypto_session__free_text(encrypted_body);
-    mbedtls_platform_zeroize(&keys, sizeof(keys));
-    return result;
-}
-
-/**
- * @brief opens the browser attachment envelope using only the intended recipient's copied identity
- *
- * @param desktop_attachment_record_t* record -> worker-owned transfer
- * @param desktop_crypto_t* crypto -> worker-owned identity
- * @param const char* text -> bounded encrypted body
- * @param const desktop_content_keys_t* keys -> captured channel key candidate
- *
- * @return char* -> owned plaintext or NULL
- */
-static char *_attachment_codec_internal__open(desktop_attachment_record_t *record, desktop_crypto_t *crypto, const char *text, const desktop_content_keys_t *keys)
-{
-    cJSON *envelope = NULL_POINTER;
-    desktop_content_keys_t direct = { 0 };
-    char *encrypted_body = NULL_POINTER;
-    char *result = NULL_POINTER;
-
-    // check the text size
-    if (!text || clib__strlen(text) > DESKTOP_ATTACHMENT_WIRE_LIMIT)
-    {
-        return NULL;
-    }
-
-    // decrypt channel or direct
-    if (record->view.peer < 0)
-    {
-        encrypted_body = crypto_session__channel_open(keys, text);
-        if (encrypted_body)
-        {
-            result = record->view.picture ? crypto_session__attachment_decrypt(keys, encrypted_body) : crypto_session__file_decrypt(keys, encrypted_body);
-        }
-    }
-    else
-    {
-        envelope = _attachment_codec_internal__parse(text);
-        encrypted_body = crypto_session__direct_open(crypto, envelope, &direct);
-        if (encrypted_body)
-        {
-            result = crypto_session__direct_content_decrypt(&direct, encrypted_body, !record->view.picture);
-        }
-    }
-
-    // free and erase buffers
-    crypto_session__free_text(encrypted_body);
-    crypto_session__free_json(envelope);
-    mbedtls_platform_zeroize(&direct, sizeof(direct));
-    return result;
-}
 
 /**
  * @brief reads, validates and encrypts one selected file on the attachment worker
@@ -231,7 +33,7 @@ void desktop_attachment_codec__pack(desktop_attachment_record_t *record, desktop
     cJSON *root = NULL_POINTER;
     ubyte random[16] = { 0 };
     static const char hex[] = "0123456789abcdef";
-    uint64 index = 0;
+    int64 index = 0;
     uint64 capacity = 0;
     boole complete = FALSE;
 
@@ -292,14 +94,14 @@ void desktop_attachment_codec__pack(desktop_attachment_record_t *record, desktop
 
         // free the JSON
         crypto_session__free_json(root);
-        root = NULL;
+        root = NULL_POINTER;
 
         // encrypt the header
-        record->header = header ? _attachment_codec_internal__seal(record, crypto, header, 1024) : NULL;
+        record->header = header ? _attachment_codec_internal__seal(record, crypto, header, 1024) : NULL_POINTER;
     }
 
     // encrypt the body
-    record->wire = plaintext ? _attachment_codec_internal__seal(record, crypto, plaintext, 4096) : NULL;
+    record->wire = plaintext ? _attachment_codec_internal__seal(record, crypto, plaintext, 4096) : NULL_POINTER;
     complete = record->wire && (record->view.picture || record->header);
 
     // build the direct offer
@@ -307,7 +109,7 @@ void desktop_attachment_codec__pack(desktop_attachment_record_t *record, desktop
     {
         // create the offer ID
         complete = crypto_session__random(crypto, random, sizeof(random));
-        for (index = 0; index < sizeof(random); index++)
+        for (index = 0; index < (int64)sizeof(random); index++)
         {
             record->view.offer[index * 2] = hex[random[index] >> 4];
             record->view.offer[index * 2 + 1] = hex[random[index] & 15];
@@ -321,7 +123,7 @@ void desktop_attachment_codec__pack(desktop_attachment_record_t *record, desktop
         }
 
         // encrypt the offer
-        record->preview = offer ? _attachment_codec_internal__seal(record, crypto, offer, 1024) : NULL;
+        record->preview = offer ? _attachment_codec_internal__seal(record, crypto, offer, 1024) : NULL_POINTER;
         complete = complete && record->preview;
     }
 
@@ -347,6 +149,8 @@ label_finished:
     // store the result state
     if (complete)
     {
+        DBG_DESKTOP_LOG("Prepared outgoing attachment");
+
         record->view.state = record->view.peer >= 0 ? DESKTOP_ATTACHMENT_WAITING : DESKTOP_ATTACHMENT_UPLOADING;
         clib__string_copy(record->view.detail, sizeof(record->view.detail), record->view.peer >= 0 ? "Waiting for acceptance" : "Uploading");
     }
@@ -357,11 +161,324 @@ label_finished:
 }
 
 /**
+ * @brief decrypts a complete transfer with the keys captured when its metadata arrived
+ *
+ * @param desktop_attachment_record_t* record -> owned ciphertext and metadata
+ * @param desktop_crypto_t* crypto -> worker recipient identity
+ *
+ * @return void
+ */
+void desktop_attachment_codec__decode(desktop_attachment_record_t *record, desktop_crypto_t *crypto)
+{
+    char *plaintext = NULL_POINTER;
+    char *header = NULL_POINTER;
+    const desktop_content_keys_t *keys = NULL_POINTER;
+    int64 attempt = 0;
+    boole valid = FALSE;
+
+    // try each key set
+    for (attempt = 0; attempt < (record->view.peer < 0 && record->have_previous ? 2 : 1); attempt++)
+    {
+        keys = attempt ? &record->previous : &record->keys;
+        plaintext = _attachment_codec_internal__open(record, crypto, record->wire, keys);
+        header = record->header ? _attachment_codec_internal__open(record, crypto, record->header, keys) : NULL_POINTER;
+        valid = _attachment_codec_internal__body(record, plaintext, header);
+        crypto_session__free_text(plaintext);
+        crypto_session__free_text(header);
+        if (valid)
+        {
+            break;
+        }
+    }
+
+    // free the encrypted text
+    crypto_session__free_text(record->wire);
+    crypto_session__free_text(record->header);
+    record->wire = NULL_POINTER;
+    record->header = NULL_POINTER;
+    record->wire_size = 0;
+    record->wire_capacity = 0;
+    record->received = 0;
+
+    // erase the keys
+    mbedtls_platform_zeroize(&record->keys, sizeof(record->keys));
+    mbedtls_platform_zeroize(&record->previous, sizeof(record->previous));
+
+    // store the result state
+    if (valid)
+    {
+        DBG_DESKTOP_LOG("Decoded incoming attachment");
+
+        record->view.state = DESKTOP_ATTACHMENT_READY;
+        record->view.progress = 100;
+        clib__string_copy(record->view.detail, sizeof(record->view.detail), "Received");
+    }
+    else
+    {
+        desktop_attachment_record__fail(record, "Could not decrypt or validate this attachment.");
+    }
+}
+
+/**
+ * @brief validates a direct offer before exposing Accept to the user
+ *
+ * @param desktop_attachment_record_t* record -> incoming offer with copied peer lifetime
+ * @param desktop_crypto_t* crypto -> worker recipient identity
+ *
+ * @return void
+ */
+void desktop_attachment_codec__offer(desktop_attachment_record_t *record, desktop_crypto_t *crypto)
+{
+    char *plaintext = NULL_POINTER;
+    cJSON *root = NULL_POINTER;
+    const cJSON *id = NULL_POINTER;
+    const cJSON *name = NULL_POINTER;
+    const cJSON *size = NULL_POINTER;
+    const cJSON *picture = NULL_POINTER;
+    uint64 maximum = 0;
+
+    // decrypt the offer and read its fields
+    plaintext = _attachment_codec_internal__open(record, crypto, record->preview, NULL_POINTER);
+    root = plaintext ? _attachment_codec_internal__parse(plaintext) : NULL_POINTER;
+    id = cJSON_GetObjectItemCaseSensitive(root, "offer_id");
+    name = cJSON_GetObjectItemCaseSensitive(root, "name");
+    size = cJSON_GetObjectItemCaseSensitive(root, "size");
+    picture = cJSON_GetObjectItemCaseSensitive(root, "is_picture");
+    maximum = record->view.picture ? DESKTOP_ATTACHMENT_IMAGE_LIMIT : DESKTOP_ATTACHMENT_RAW_LIMIT;
+
+    // check the offer fields
+    if (cJSON_IsString(id) && clib__strcmp(id->valuestring, record->view.offer) == 0 && cJSON_IsString(name) && clib__strlen(name->valuestring) <= 255 && cJSON_IsBool(picture) && cJSON_IsTrue(picture) == record->view.picture && cJSON_IsNumber(size) && size->valuedouble > 0 && size->valuedouble <= (double)maximum && size->valuedouble == (double)(uint64)size->valuedouble)
+    {
+        desktop_attachment_file__name(record->view.name, sizeof(record->view.name), name->valuestring);
+        record->view.size = (uint64)size->valuedouble;
+
+        DBG_DESKTOP_LOG("Validated attachment offer");
+
+        record->view.state = DESKTOP_ATTACHMENT_OFFERED;
+        clib__string_copy(record->view.detail, sizeof(record->view.detail), "Accept or reject this attachment");
+    }
+    else
+    {
+        desktop_attachment_record__fail(record, "Invalid or oversized attachment offer.");
+        record->decision = 2;
+    }
+
+    // free the buffers
+    crypto_session__free_json(root);
+    crypto_session__free_text(plaintext);
+    crypto_session__free_text(record->preview);
+    record->preview = NULL_POINTER;
+}
+
+/**
+ * @brief checks attachment JSON depth and token limits before parsing
+ *
+ * @param const char* text -> bounded, terminated decrypted text
+ *
+ * @return cJSON* -> owned tree or NULL_POINTER
+ */
+static cJSON *_attachment_codec_internal__parse(const char *text)
+{
+    int64 index = 0;
+    int64 depth = 0;
+    int64 tokens = 0;
+    boole quoted = FALSE;
+    boole escaped = FALSE;
+
+    // check the text
+    if (!text)
+    {
+        return NULL_POINTER;
+    }
+
+    // count depth and tokens
+    for (index = 0; text[index]; index++)
+    {
+        // refuse too long text
+        if (index >= (int64)DESKTOP_ATTACHMENT_WIRE_LIMIT)
+        {
+            return NULL_POINTER;
+        }
+
+        // read one character
+        if (quoted)
+        {
+            // read inside a string
+            if (escaped)
+            {
+                // refuse escaped zero character
+                if (text[index] == 'u' && clib__strncmp(text + index, "u0000", 5) == 0)
+                {
+                    return NULL_POINTER;
+                }
+                escaped = FALSE;
+            }
+            else if (text[index] == '\\')
+            {
+                escaped = TRUE;
+            }
+            else if (text[index] == '"')
+            {
+                quoted = FALSE;
+            }
+        }
+        else if (text[index] == '"')
+        {
+            // a string starts
+            quoted = TRUE;
+            tokens++;
+        }
+        else if (text[index] == '{' || text[index] == '[')
+        {
+            // increase the depth
+            depth++;
+            tokens++;
+        }
+        else if (text[index] == '}' || text[index] == ']')
+        {
+            // decrease the depth
+            depth--;
+        }
+        else if (text[index] == ',' || text[index] == ':')
+        {
+            // count a separator
+            tokens++;
+        }
+
+        // check the limits
+        if (depth < 0 || depth > 4 || tokens > 64)
+        {
+            return NULL_POINTER;
+        }
+    }
+
+    // read the JSON
+    return !quoted && !depth ? desktop_protocol__parse_json(text, index, DESKTOP_ATTACHMENT_WIRE_LIMIT, 4) : NULL_POINTER;
+}
+
+/**
+ * @brief encodes bounded attachment bytes without depending on a locale or text encoding
+ *
+ * @param const ubyte* bytes -> borrowed source
+ * @param uint64 size -> source length
+ *
+ * @return char* -> owned base64 string, or NULL_POINTER
+ */
+static char *_attachment_codec_internal__base64(const ubyte *bytes, uint64 size)
+{
+    uint64 capacity = 0;
+    size_t written = 0;
+    char *result = NULL_POINTER;
+
+    capacity = (size + 2) / 3 * 4 + 1;
+    result = calloc(1, capacity);
+
+    // encode the bytes
+    if (result && mbedtls_base64_encode((ubyte *)result, capacity, &written, bytes, size) != 0)
+    {
+        mbedtls_platform_zeroize(result, capacity);
+        free(result);
+        result = NULL_POINTER;
+    }
+    return result;
+}
+
+/**
+ * @brief encrypts channel attachments with a hidden message IV and direct attachments with fresh key IVs
+ *
+ * @param desktop_attachment_record_t* record -> worker transfer
+ * @param desktop_crypto_t* crypto -> attachment worker's identity and RNG
+ * @param const char* text -> plaintext
+ * @param uint64 padding -> protocol padding floor
+ *
+ * @return char* -> owned wire string or NULL_POINTER
+ */
+static char *_attachment_codec_internal__seal(desktop_attachment_record_t *record, desktop_crypto_t *crypto, const char *text, uint64 padding)
+{
+    desktop_content_keys_t keys = { 0 };
+    char *encrypted_body = NULL_POINTER;
+    char *result = NULL_POINTER;
+
+    // encrypt for a channel
+    if (record->view.peer < 0)
+    {
+        encrypted_body = record->view.picture ? crypto_session__picture_encrypt(crypto, &record->keys, text, padding) : crypto_session__attachment_encrypt(crypto, &record->keys, text, padding);
+        result = encrypted_body ? crypto_session__channel_seal(&record->keys, encrypted_body) : NULL_POINTER;
+        crypto_session__free_text(encrypted_body);
+        return result;
+    }
+
+    // encrypt for one client
+    if (crypto_session__content_keys(crypto, &keys))
+    {
+        encrypted_body = crypto_session__direct_content_encrypt(&keys, text, padding, !record->view.picture);
+    }
+    if (encrypted_body)
+    {
+        result = crypto_session__direct_seal(crypto, record->public_key, &keys, encrypted_body);
+    }
+
+    // free and erase buffers
+    crypto_session__free_text(encrypted_body);
+    mbedtls_platform_zeroize(&keys, sizeof(keys));
+    return result;
+}
+
+/**
+ * @brief opens the browser attachment envelope using only the intended recipient's copied identity
+ *
+ * @param desktop_attachment_record_t* record -> worker transfer
+ * @param desktop_crypto_t* crypto -> worker identity
+ * @param const char* text -> bounded encrypted body
+ * @param const desktop_content_keys_t* keys -> captured channel key candidate
+ *
+ * @return char* -> owned plaintext or NULL_POINTER
+ */
+static char *_attachment_codec_internal__open(desktop_attachment_record_t *record, desktop_crypto_t *crypto, const char *text, const desktop_content_keys_t *keys)
+{
+    cJSON *envelope = NULL_POINTER;
+    desktop_content_keys_t direct = { 0 };
+    char *encrypted_body = NULL_POINTER;
+    char *result = NULL_POINTER;
+
+    // check the text size
+    if (!text || clib__strlen(text) > DESKTOP_ATTACHMENT_WIRE_LIMIT)
+    {
+        return NULL_POINTER;
+    }
+
+    // decrypt channel or direct
+    if (record->view.peer < 0)
+    {
+        encrypted_body = crypto_session__channel_open(keys, text);
+        if (encrypted_body)
+        {
+            result = record->view.picture ? crypto_session__attachment_decrypt(keys, encrypted_body) : crypto_session__file_decrypt(keys, encrypted_body);
+        }
+    }
+    else
+    {
+        envelope = _attachment_codec_internal__parse(text);
+        encrypted_body = crypto_session__direct_open(crypto, envelope, &direct);
+        if (encrypted_body)
+        {
+            result = crypto_session__direct_content_decrypt(&direct, encrypted_body, !record->view.picture);
+        }
+    }
+
+    // free and erase buffers
+    crypto_session__free_text(encrypted_body);
+    crypto_session__free_json(envelope);
+    mbedtls_platform_zeroize(&direct, sizeof(direct));
+    return result;
+}
+
+/**
  * @brief validates metadata and decoded length before retaining incoming bytes or allocating an image preview
  *
- * @param desktop_attachment_record_t* record -> worker-owned incoming transfer
+ * @param desktop_attachment_record_t* record -> worker incoming transfer
  * @param const char* plaintext -> decrypted picture data URL or file JSON
- * @param const char* header -> decrypted file header, NULL for pictures
+ * @param const char* header -> decrypted file header, NULL_POINTER for pictures
  *
  * @return boole -> TRUE for a complete validated body
  */
@@ -379,13 +496,15 @@ static boole _attachment_codec_internal__body(desktop_attachment_record_t *recor
     const char *mime = NULL_POINTER;
     uint64 length = 0;
     uint64 capacity = 0;
-    uint64 maximum = record->view.picture ? DESKTOP_ATTACHMENT_IMAGE_LIMIT : DESKTOP_ATTACHMENT_RAW_LIMIT;
+    uint64 maximum = 0;
     size_t written = 0;
     ubyte *bytes = NULL_POINTER;
     ubyte *pixels = NULL_POINTER;
     int64 width = 0;
     int64 height = 0;
     boole valid = FALSE;
+
+    maximum = record->view.picture ? DESKTOP_ATTACHMENT_IMAGE_LIMIT : DESKTOP_ATTACHMENT_RAW_LIMIT;
 
     // check the plaintext
     if (!plaintext)
@@ -408,7 +527,7 @@ static boole _attachment_codec_internal__body(desktop_attachment_record_t *recor
     {
         // read body and header
         root = _attachment_codec_internal__parse(plaintext);
-        metadata = header ? _attachment_codec_internal__parse(header) : NULL;
+        metadata = header ? _attachment_codec_internal__parse(header) : NULL_POINTER;
         name = cJSON_GetObjectItemCaseSensitive(root, "name");
         size = cJSON_GetObjectItemCaseSensitive(root, "size");
         data = cJSON_GetObjectItemCaseSensitive(root, "data");
@@ -466,11 +585,11 @@ static boole _attachment_codec_internal__body(desktop_attachment_record_t *recor
     record->bytes = bytes;
     record->bytes_capacity = capacity;
     record->pixels = pixels;
-    bytes = NULL;
-    pixels = NULL;
+    bytes = NULL_POINTER;
+    pixels = NULL_POINTER;
     valid = TRUE;
 
-// clear and release any data that was not accepted
+    // release unaccepted data
 label_finished:
     if (bytes)
     {
@@ -485,100 +604,4 @@ label_finished:
     crypto_session__free_json(root);
     crypto_session__free_json(metadata);
     return valid;
-}
-
-/**
- * @brief decrypts a complete transfer with the keys captured when its metadata arrived
- *
- * @param desktop_attachment_record_t* record -> owned ciphertext and metadata
- * @param desktop_crypto_t* crypto -> worker-owned recipient identity
- *
- * @return void
- */
-void desktop_attachment_codec__decode(desktop_attachment_record_t *record, desktop_crypto_t *crypto)
-{
-    char *plaintext = NULL_POINTER;
-    char *header = NULL_POINTER;
-    const desktop_content_keys_t *keys = NULL_POINTER;
-    int64 attempt = 0;
-    boole valid = FALSE;
-
-    // try each key set
-    for (attempt = 0; attempt < (record->view.peer < 0 && record->have_previous ? 2 : 1); attempt++)
-    {
-        keys = attempt ? &record->previous : &record->keys;
-        plaintext = _attachment_codec_internal__open(record, crypto, record->wire, keys);
-        header = record->header ? _attachment_codec_internal__open(record, crypto, record->header, keys) : NULL;
-        valid = _attachment_codec_internal__body(record, plaintext, header);
-        crypto_session__free_text(plaintext);
-        crypto_session__free_text(header);
-        if (valid)
-        {
-            break;
-        }
-    }
-
-    // free the encrypted text
-    crypto_session__free_text(record->wire);
-    crypto_session__free_text(record->header);
-    record->wire = NULL;
-    record->header = NULL;
-    record->wire_size = 0;
-    record->wire_capacity = 0;
-    record->received = 0;
-
-    // erase the keys
-    mbedtls_platform_zeroize(&record->keys, sizeof(record->keys));
-    mbedtls_platform_zeroize(&record->previous, sizeof(record->previous));
-
-    // store the result state
-    if (valid)
-    {
-        record->view.state = DESKTOP_ATTACHMENT_READY;
-        record->view.progress = 100;
-        clib__string_copy(record->view.detail, sizeof(record->view.detail), "Received");
-    }
-    else
-    {
-        desktop_attachment_record__fail(record, "Could not decrypt or validate this attachment.");
-    }
-}
-
-/**
- * @brief validates a direct offer before exposing Accept to the user
- *
- * @param desktop_attachment_record_t* record -> incoming offer with copied peer lifetime
- * @param desktop_crypto_t* crypto -> worker-owned recipient identity
- *
- * @return void
- */
-void desktop_attachment_codec__offer(desktop_attachment_record_t *record, desktop_crypto_t *crypto)
-{
-    char *plaintext = _attachment_codec_internal__open(record, crypto, record->preview, NULL);
-    cJSON *root = plaintext ? _attachment_codec_internal__parse(plaintext) : NULL;
-    const cJSON *id = cJSON_GetObjectItemCaseSensitive(root, "offer_id");
-    const cJSON *name = cJSON_GetObjectItemCaseSensitive(root, "name");
-    const cJSON *size = cJSON_GetObjectItemCaseSensitive(root, "size");
-    const cJSON *picture = cJSON_GetObjectItemCaseSensitive(root, "is_picture");
-    uint64 maximum = record->view.picture ? DESKTOP_ATTACHMENT_IMAGE_LIMIT : DESKTOP_ATTACHMENT_RAW_LIMIT;
-
-    // check the offer fields
-    if (cJSON_IsString(id) && clib__strcmp(id->valuestring, record->view.offer) == 0 && cJSON_IsString(name) && clib__strlen(name->valuestring) <= 255 && cJSON_IsBool(picture) && cJSON_IsTrue(picture) == record->view.picture && cJSON_IsNumber(size) && size->valuedouble > 0 && size->valuedouble <= (double)maximum && size->valuedouble == (double)(uint64)size->valuedouble)
-    {
-        desktop_attachment_file__name(record->view.name, sizeof(record->view.name), name->valuestring);
-        record->view.size = (uint64)size->valuedouble;
-        record->view.state = DESKTOP_ATTACHMENT_OFFERED;
-        clib__string_copy(record->view.detail, sizeof(record->view.detail), "Accept or reject this attachment");
-    }
-    else
-    {
-        desktop_attachment_record__fail(record, "Invalid or oversized attachment offer.");
-        record->decision = 2;
-    }
-
-    // free the buffers
-    crypto_session__free_json(root);
-    crypto_session__free_text(plaintext);
-    crypto_session__free_text(record->preview);
-    record->preview = NULL;
 }

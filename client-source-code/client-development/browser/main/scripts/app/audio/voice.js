@@ -10,6 +10,32 @@ var PTT_RELEASE_HANGOVER_MS = 250;
 
 var ptt_pending_stop_timer = null;
 
+function voice__stop_channel_microphone()
+{
+    clearTimeout(ptt_pending_stop_timer);
+    ptt_pending_stop_timer = null;
+    g_is_continuous_transmission_active = false;
+    document.getElementById("microphone-push-to-talk-button-touch-device").classList.remove("mic-continuous-active", "ptt-pressed");
+    if (g_last_sent_value_microphone_usage === 1)
+    {
+        voice__process_stop_sending_audio_now();
+        voice__show_local_talking(false);
+    }
+    for (const track of g_local_audio_stream?.getAudioTracks() || [])
+    {
+        track.enabled = false;
+    }
+}
+
+// keep individual mute choices
+function voice__set_channel_paused(paused)
+{
+    voice_channel_paused = paused;
+    voice__stop_channel_microphone();
+    audio__audio_player_clear();
+    audio__sync_local_mutes(true);
+}
+
 /**
  * @brief sets the microphone mode without starting capture
  * UI code applies microphone and Android side effects
@@ -66,6 +92,10 @@ function voice__datachannel_retry_sleep(ms)
  */
 function voice__process_start_sending_audio()
 {
+    if (voice_channel_paused)
+    {
+        return;
+    }
     if (!groups__can_send_to_channel("talk", g_current_channel_id))
     {
         groups__notify_channel_power_denied("talk");
@@ -510,6 +540,11 @@ function voice__create_new_peer_connection_object_for_use(is_this_reconnect = fa
  */
 function voice__update_microphone_button()
 {
+    if (typeof member_conversations !== "undefined" && member_conversations.inbox)
+    {
+        member_conversations__schedule_refresh();
+    }
+    head_menu__refresh_desktop_controls();
     let hide_in_mobile_theme = connection__current_theme_name() === "default-mobile" && g_hide_mobile_microphone_button;
     document.body.classList.toggle("hide-mobile-microphone-button", hide_in_mobile_theme);
 
@@ -559,7 +594,7 @@ function voice__activate_microphone()
         microphone_constraints = { audio: { deviceId: { ideal: g_selected_microphone_device_id } } };
     }
 
-    navigator.mediaDevices.getUserMedia(microphone_constraints)
+    return navigator.mediaDevices.getUserMedia(microphone_constraints)
         .then(
             function(stream)
             {
@@ -656,6 +691,7 @@ function voice__activate_microphone()
             console.log(errorMessage);
             sounds__play("error");
             document.getElementById("toggle-microphone").checked = false;
+            head_menu__refresh_desktop_controls();
         });
 }
 
@@ -687,6 +723,10 @@ function voice__process_audio_state_of_single_client(client)
     }
 
     g_client_list[client_index].audio_state = client.audio_state;
+    if (typeof member_conversations !== "undefined" && member_conversations.inbox && Number(g_client_list[client_index].channel_id) === Number(g_current_channel_id))
+    {
+        member_conversations__refresh_voice(channel_tree__get_channel_by_id(g_channel_list, g_current_channel_id));
+    }
 
     if (client.audio_state == G_AUDIO_STATE.PUSH_TO_TALK_ACTIVE)
     {

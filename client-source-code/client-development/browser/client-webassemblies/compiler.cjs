@@ -1,12 +1,17 @@
 // Shared build plumbing only. Each WebAssembly project owns its C sources and libraries.
 const fs = require('node:fs');
 const path = require('node:path');
-const {spawnSync} = require('node:child_process');
+const { spawnSync } = require('node:child_process');
+
+function moduleOutput(name)
+{
+    return path.resolve(__dirname, '../../../../buildresult/intermediate/browser/modules', name);
+}
 
 function compile(directory, name, arguments_)
 {
-    const output = path.resolve(process.argv[2] || path.join(directory, 'build', name));
-    fs.mkdirSync(path.dirname(output), {recursive: true});
+    const output = path.resolve(process.argv[2] || moduleOutput(name));
+    fs.mkdirSync(path.dirname(output), { recursive: true });
     const compiler = process.env.ZIG || 'zig';
     const args = ['-O2', '-g0', '-fno-ident', ...arguments_, '-Wl,--strip-all', '-o', output];
     // Response files avoid Windows' command line length limit for the Opus sources.
@@ -14,7 +19,7 @@ function compile(directory, name, arguments_)
     fs.writeFileSync(response, args.map(argument => JSON.stringify(argument.replaceAll('\\', '/'))).join('\n'));
     try
     {
-        const result = spawnSync(compiler, ['cc', '@' + response], {stdio: 'inherit', windowsHide: true});
+        const result = spawnSync(compiler, ['cc', '@' + response], { stdio: 'inherit', windowsHide: true });
         if (result.error || result.status !== 0)
         {
             throw result.error || new Error(name + ': compiler exited with ' + result.status);
@@ -29,8 +34,8 @@ function compile(directory, name, arguments_)
     }
     finally
     {
-        fs.rmSync(response, {force: true});
+        fs.rmSync(response, { force: true });
     }
 }
 
-module.exports = {compile};
+module.exports = { compile, moduleOutput };

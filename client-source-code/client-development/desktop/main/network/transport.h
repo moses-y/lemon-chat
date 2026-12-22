@@ -1,3 +1,5 @@
+// this file connects the desktop client to WebSocket endpoints
+
 #ifndef LEMON_DESKTOP_TRANSPORT_H
 #define LEMON_DESKTOP_TRANSPORT_H
 

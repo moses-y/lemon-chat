@@ -1,30 +1,7 @@
+// this file queues link previews for the requesting session
+
 #include "../util.h"
-// this file starts URL preview lookups when a client posts a website link in
-// chat. The feature must be enabled in the server settings. It arranges for
-// the page's title, description and picture to be downloaded and sent back
-// to the client, which displays them below the message
-//
-// four background threads fetch pages while normal chat messages continue to
-// be handled. A small queue limits how many lookups can wait, and a cache keeps
-// recent results so repeated links do not need to be downloaded again
-//
-// the administrator can enable "show link previews" in the general server
-// settings, or set is_link_preview_allowed to true in server_settings.json. It is
-// off by default. Clients send a resolve_url message containing a URL and a
-// request_id. The server replies with url_resolved and the same request_id,
-// using the normal metadata encryption between that client and this server
-// the reply's status is ok, disabled, or unavailable. Successful replies can
-// contain a title, description, site name and image bytes for the preview card
-//
-// the server learns the requested URL, including when it came from a private
-// message or a password-protected channel. The chat message itself keeps its
-// existing encryption. The result goes only to the client that requested it
-// no website lookup holds the chat server's client lock while waiting
-//
-// there can be 32 waiting requests, and one client can submit a request every
-// 500 ms. The cache holds 16 results: successful lookups stay for ten minutes,
-// and failed lookups stay for one minute. A queued result is discarded if its
-// client disconnected or replaced the connection while the lookup was running
+#include "../../third-party/rxi-log/log.h"
 #include "../definitions.h"
 #include "../clib/clib.h"
 #include "../../third-party/dave-g-json/cJSON.h"
@@ -37,10 +14,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define URL_RESOLVER_WORKERS 4
-#define URL_RESOLVER_QUEUE_LIMIT 32
-#define URL_RESOLVER_CACHE_SIZE 16
+// local defines
+#define LOCAL_DEFINE__URL_RESOLVER_WORKERS 4
+#define LOCAL_DEFINE__URL_RESOLVER_QUEUE_LIMIT 32
+#define LOCAL_DEFINE__URL_RESOLVER_CACHE_SIZE 16
 
+// the server receives the requested URL even for links in private messages
+// only the requesting session receives the result
+
+// local structs
 typedef struct url_resolver_job_t
 {
     struct url_resolver_job_t *next;
@@ -54,32 +36,141 @@ typedef struct url_resolver_job_t
 typedef struct url_resolver_cache_t
 {
     char url[2049];
-    uint64 expires;
+    uint64 expires_at_ms;
     cJSON *result;
 } url_resolver_cache_t;
 
-static pthread_mutex_t g_url_resolver_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_url_resolver_changed = PTHREAD_COND_INITIALIZER;
-static pthread_once_t g_url_resolver_once = PTHREAD_ONCE_INIT;
-static url_resolver_job_t *g_url_resolver_head = NULL_POINTER;
-static url_resolver_job_t *g_url_resolver_tail = NULL_POINTER;
-static uint64 g_url_resolver_queued = 0;
-static uint64 g_url_resolver_workers = 0;
-static url_resolver_cache_t g_url_resolver_cache[URL_RESOLVER_CACHE_SIZE];
-static uint64 g_url_resolver_cache_next = 0;
-
-// declarations
+// static function declarations
 static boole _url_resolver_internal__same_session(const url_resolver_job_t *job);
 static cJSON *_url_resolver_internal__result(const char *url);
 static void *_url_resolver_internal__worker(void *unused);
 static void _url_resolver_internal__start(void);
 
+// file globals
+static pthread_mutex_t g_url_resolver_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_url_resolver_changed = PTHREAD_COND_INITIALIZER;
+static uint64 g_url_resolver_retry_ms = 0;
+static url_resolver_job_t *g_url_resolver_head = NULL_POINTER;
+static url_resolver_job_t *g_url_resolver_tail = NULL_POINTER;
+static uint64 g_url_resolver_queued = 0;
+static uint64 g_url_resolver_workers = 0;
+static url_resolver_cache_t g_url_resolver_cache[LOCAL_DEFINE__URL_RESOLVER_CACHE_SIZE];
+static uint64 g_url_resolver_cache_next = 0;
+
 /**
- * @brief checks whether the client that requested a URL preview still has the same connection and
- *        keys
+ * @brief queues a page lookup and sends its result to the connection that requested it
  *
- * the client array can reuse a disconnected client's slot. Checking its socket and keys
- * prevents a finished preview from reaching another person or a replacement connection
+ * @param cstring url -> checked HTTP or HTTPS URL, no more than 2048 characters
+ * @param cstring request_id -> checked request ID, from 1 to 64 characters
+ * @param uint64 client_id -> client requesting the preview
+ * @param ws_cli_conn_t* socket -> connection that sent the request
+ *
+ * @attention the caller must not hold the clients lock. The queue copies the strings
+ *
+ * @return void
+ */
+void url_resolver__queue_lookup(cstring url, cstring request_id, uint64 client_id, ws_cli_conn_t *socket)
+{
+    client_t *client = NULL_POINTER;
+    uint64 now_ms = 0;
+    url_resolver_job_t *job = NULL_POINTER;
+
+    // validate requesting session
+    clib__write_lock(&g_clients_global_rwlock_guard);
+    if (client_id >= g_server_settings.max_client_count || !g_clients_array[client_id].is_existing || !g_clients_array[client_id].is_authenticated || !g_clients_array[client_id].session_keys.is_ready || g_clients_array[client_id].p_ws_connection != socket)
+    {
+        clib__unlock(&g_clients_global_rwlock_guard);
+        return;
+    }
+    client = &g_clients_array[client_id];
+    now_ms = util__get_timestamp_ms();
+
+    // previews are disabled
+    if (!g_server_settings.is_link_preview_allowed)
+    {
+        server_msg__chat__send_url_resolved_to_single_client(client, request_id, url, NULL_POINTER);
+        clib__unlock(&g_clients_global_rwlock_guard);
+        return;
+    }
+
+    // limit request frequency
+    if (now_ms - client->timestamp_last_url_lookup < 500)
+    {
+        server_msg__chat__send_url_resolved_to_single_client(client, request_id, url, NULL_POINTER);
+        clib__unlock(&g_clients_global_rwlock_guard);
+        return;
+    }
+    client->timestamp_last_url_lookup = now_ms;
+
+    // copy request details
+    job = calloc(1, sizeof(*job));
+    if (job != NULL_POINTER)
+    {
+        job->client_id = client_id;
+        job->socket = client->p_ws_connection;
+        job->session_authentication = client->session_keys.authentication;
+        clib__string_copy(job->url, sizeof(job->url), url);
+        clib__string_copy(job->request_id, sizeof(job->request_id), request_id);
+    }
+    else
+    {
+        server_msg__chat__send_url_resolved_to_single_client(client, request_id, url, NULL_POINTER);
+    }
+
+    // unlock the clients
+    clib__unlock(&g_clients_global_rwlock_guard);
+
+    // allocation failed
+    if (job == NULL_POINTER)
+    {
+        return;
+    }
+
+    // start workers under lock
+    pthread_mutex_lock(&g_url_resolver_mutex);
+    if (g_url_resolver_workers == 0)
+    {
+        _url_resolver_internal__start();
+    }
+
+    // check queue capacity
+    if (g_url_resolver_workers == 0 || g_url_resolver_queued >= LOCAL_DEFINE__URL_RESOLVER_QUEUE_LIMIT)
+    {
+        pthread_mutex_unlock(&g_url_resolver_mutex);
+
+        // answer without preview
+        clib__read_lock(&g_clients_global_rwlock_guard);
+        if (_url_resolver_internal__same_session(job) != FALSE)
+        {
+            server_msg__chat__send_url_resolved_to_single_client(&g_clients_array[job->client_id], job->request_id, job->url, NULL_POINTER);
+        }
+        clib__unlock(&g_clients_global_rwlock_guard);
+
+        // free the job
+        clib__memset(&job->session_authentication, 0, sizeof(job->session_authentication));
+        free(job);
+        return;
+    }
+
+    // append queued request
+    if (g_url_resolver_tail == NULL_POINTER)
+    {
+        g_url_resolver_head = job;
+    }
+    else
+    {
+        g_url_resolver_tail->next = job;
+    }
+    g_url_resolver_tail = job;
+    g_url_resolver_queued++;
+
+    // wake waiting worker
+    pthread_cond_signal(&g_url_resolver_changed);
+    pthread_mutex_unlock(&g_url_resolver_mutex);
+}
+
+/**
+ * @brief checks whether the preview request still belongs to this session
  *
  * @param const url_resolver_job_t* job -> the queued request and the connection details saved with it
  *
@@ -103,8 +194,7 @@ static boole _url_resolver_internal__same_session(const url_resolver_job_t *job)
 }
 
 /**
- * @brief gets a URL preview from the cache, or downloads the page and saves a copy for later
- *        requests
+ * @brief looks up a URL preview or downloads it on a cache miss
  *
  * @param const char* url -> the website URL to look up, limited to 2048 characters by the request handler
  *
@@ -119,14 +209,16 @@ static cJSON *_url_resolver_internal__result(const char *url)
     boole succeeded = FALSE;
     cJSON *result = NULL_POINTER;
     url_resolver_cache_t *entry = NULL_POINTER;
-    uint64 now = util__get_timestamp_ms();
+    uint64 now_ms = 0;
+
+    now_ms = util__get_timestamp_ms();
 
     // check cached preview
     pthread_mutex_lock(&g_url_resolver_mutex);
-    for (index = 0; index < URL_RESOLVER_CACHE_SIZE; index++)
+    for (index = 0; index < LOCAL_DEFINE__URL_RESOLVER_CACHE_SIZE; index++)
     {
         cached_entry = &g_url_resolver_cache[index];
-        if (cached_entry->result != NULL_POINTER && cached_entry->expires > now && clib__strcmp(cached_entry->url, url) == 0)
+        if (cached_entry->result != NULL_POINTER && cached_entry->expires_at_ms > now_ms && clib__strcmp(cached_entry->url, url) == 0)
         {
             cached_result = cJSON_Duplicate(cached_entry->result, TRUE);
             pthread_mutex_unlock(&g_url_resolver_mutex);
@@ -154,28 +246,30 @@ static cJSON *_url_resolver_internal__result(const char *url)
         }
     }
 
-    // free the preview
+    // keep restricted results private
+    if (preview.skip_shared_cache)
+    {
+        DBG_URL_PREVIEW log_info("Shared preview caching disabled by response");
+        url_preview__free(&preview);
+        return result;
+    }
     url_preview__free(&preview);
 
     // lock the cache
     pthread_mutex_lock(&g_url_resolver_mutex);
 
     // cache preview result
-    entry = &g_url_resolver_cache[g_url_resolver_cache_next++ % URL_RESOLVER_CACHE_SIZE];
+    entry = &g_url_resolver_cache[g_url_resolver_cache_next++ % LOCAL_DEFINE__URL_RESOLVER_CACHE_SIZE];
     cJSON_Delete(entry->result);
     clib__string_copy(entry->url, sizeof(entry->url), url);
-    entry->expires = util__get_timestamp_ms() + (succeeded ? 600000 : 60000);
+    entry->expires_at_ms = util__get_timestamp_ms() + (succeeded ? 600000 : 60000);
     entry->result = cJSON_Duplicate(result, TRUE);
     pthread_mutex_unlock(&g_url_resolver_mutex);
     return result;
 }
 
 /**
- * @brief waits for URL preview requests and sends each result only to the session that requested
- *        it
- *
- * website downloads run without the clients lock. The connection is checked before
- * downloading and again before replying because the client may disconnect meanwhile
+ * @brief delivers each preview to the session that requested it
  *
  * @param void* unused -> unused thread argument, passed as NULL_POINTER when the worker starts
  *
@@ -188,6 +282,7 @@ static void *_url_resolver_internal__worker(void *unused)
     cJSON *result = NULL_POINTER;
 
     (void)unused;
+    DBG_URL_PREVIEW log_info("%s", "preview worker started");
 
     // repeat for every request
     for (;;)
@@ -242,16 +337,26 @@ static void *_url_resolver_internal__worker(void *unused)
 /**
  * @brief starts the background threads that handle queued URL preview requests
  *
- * called once through pthread_once. The worker count records how many threads
- * started successfully, so requests can be refused when no worker is available
+ * @attention The caller holds the queue mutex
  *
  * @return void
  */
 static void _url_resolver_internal__start(void)
 {
     uint64 index = 0;
+    uint64 now_ms = 0;
     pthread_t thread = 0;
     pthread_attr_t attributes;
+
+    // delay failed startup retries
+    if (util__get_monotonic_ms(&now_ms))
+    {
+        if (now_ms < g_url_resolver_retry_ms)
+        {
+            return;
+        }
+        g_url_resolver_retry_ms = now_ms + 1000;
+    }
 
     // create thread attributes
     if (pthread_attr_init(&attributes) != 0)
@@ -262,7 +367,7 @@ static void _url_resolver_internal__start(void)
     // start detached workers
     if (pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED) == 0)
     {
-        for (index = 0; index < URL_RESOLVER_WORKERS; index++)
+        for (index = 0; index < LOCAL_DEFINE__URL_RESOLVER_WORKERS; index++)
         {
             if (pthread_create(&thread, &attributes, _url_resolver_internal__worker, NULL_POINTER) == 0)
             {
@@ -273,112 +378,5 @@ static void _url_resolver_internal__start(void)
 
     // free thread attributes
     pthread_attr_destroy(&attributes);
-}
-
-/**
- * @brief queues a page lookup and sends its result to the connection that requested it
- *
- * @param cstring url -> checked HTTP or HTTPS URL, no more than 2048 characters
- * @param cstring request_id -> checked request ID, from 1 to 64 characters
- * @param uint64 client_id -> client requesting the preview
- * @param ws_cli_conn_t* socket -> connection that sent the request
- * @attention the caller must not hold the clients lock. The queue copies the strings
- */
-void url_resolver__queue_lookup(cstring url, cstring request_id, uint64 client_id, ws_cli_conn_t *socket)
-{
-    client_t *client = NULL_POINTER;
-    uint64 now = 0;
-    url_resolver_job_t *job = NULL_POINTER;
-
-    // validate requesting session
-    clib__write_lock(&g_clients_global_rwlock_guard);
-    if (client_id >= g_server_settings.max_client_count || !g_clients_array[client_id].is_existing || !g_clients_array[client_id].is_authenticated || !g_clients_array[client_id].session_keys.is_ready || g_clients_array[client_id].p_ws_connection != socket)
-    {
-        clib__unlock(&g_clients_global_rwlock_guard);
-        return;
-    }
-    client = &g_clients_array[client_id];
-    now = util__get_timestamp_ms();
-
-    // previews are disabled
-    if (!g_server_settings.is_link_preview_allowed)
-    {
-        server_msg__chat__send_url_resolved_to_single_client(client, request_id, url, NULL_POINTER);
-        clib__unlock(&g_clients_global_rwlock_guard);
-        return;
-    }
-
-    // limit request frequency
-    if (now - client->timestamp_last_url_lookup < 500)
-    {
-        server_msg__chat__send_url_resolved_to_single_client(client, request_id, url, NULL_POINTER);
-        clib__unlock(&g_clients_global_rwlock_guard);
-        return;
-    }
-    client->timestamp_last_url_lookup = now;
-
-    // copy request details
-    job = calloc(1, sizeof(*job));
-    if (job != NULL_POINTER)
-    {
-        job->client_id = client_id;
-        job->socket = client->p_ws_connection;
-        job->session_authentication = client->session_keys.authentication;
-        clib__string_copy(job->url, sizeof(job->url), url);
-        clib__string_copy(job->request_id, sizeof(job->request_id), request_id);
-    }
-    else
-    {
-        server_msg__chat__send_url_resolved_to_single_client(client, request_id, url, NULL_POINTER);
-    }
-
-    // unlock the clients
-    clib__unlock(&g_clients_global_rwlock_guard);
-
-    // allocation failed
-    if (job == NULL_POINTER)
-    {
-        return;
-    }
-
-    // start workers once
-    pthread_once(&g_url_resolver_once, _url_resolver_internal__start);
-
-    // lock the queue
-    pthread_mutex_lock(&g_url_resolver_mutex);
-
-    // check queue capacity
-    if (g_url_resolver_workers == 0 || g_url_resolver_queued >= URL_RESOLVER_QUEUE_LIMIT)
-    {
-        pthread_mutex_unlock(&g_url_resolver_mutex);
-
-        // answer without preview
-        clib__read_lock(&g_clients_global_rwlock_guard);
-        if (_url_resolver_internal__same_session(job) != FALSE)
-        {
-            server_msg__chat__send_url_resolved_to_single_client(&g_clients_array[job->client_id], job->request_id, job->url, NULL_POINTER);
-        }
-        clib__unlock(&g_clients_global_rwlock_guard);
-
-        // free the job
-        clib__memset(&job->session_authentication, 0, sizeof(job->session_authentication));
-        free(job);
-        return;
-    }
-
-    // append queued request
-    if (g_url_resolver_tail == NULL_POINTER)
-    {
-        g_url_resolver_head = job;
-    }
-    else
-    {
-        g_url_resolver_tail->next = job;
-    }
-    g_url_resolver_tail = job;
-    g_url_resolver_queued++;
-
-    // wake waiting worker
-    pthread_cond_signal(&g_url_resolver_changed);
-    pthread_mutex_unlock(&g_url_resolver_mutex);
+    DBG_URL_PREVIEW log_info("preview workers running %llu", g_url_resolver_workers);
 }

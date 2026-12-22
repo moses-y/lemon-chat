@@ -11,12 +11,17 @@ public final class ServerSettingsTest
 {
     private static JSONObject Existing() throws Exception
     {
-        return new JSONObject().put("admin_password", "a".repeat(43) + "=").put("websocket_port", 1111).put("server_slots", 500)
-            .put("keys", new JSONArray().put(new JSONObject().put("type", "chacha20").put("password", "first"))
-                .put(new JSONObject().put("type", "aes256").put("password", "second")))
+        return new JSONObject()
+            .put("admin_password", "a".repeat(43) + "=")
+            .put("websocket_port", 1111)
+            .put("server_slots", 500)
+            .put("keys", new JSONArray().put(new JSONObject().put("type", "chacha20").put("password", "first")).put(new JSONObject().put("type", "aes256").put("password", "second")))
             .put("channels", new JSONArray().put(new JSONObject().put("channel_id", 0).put("channel_name", "Root")))
-            .put("max_channel_count", 128).put("music_bot_snapshot", "music-bots-" + "a".repeat(32) + ".bin")
-            .put("is_audio_over_websocket_allowed", true).put("is_audio_over_webrtc_allowed", false);
+            .put("max_channel_count", 128)
+            .put("music_bot_snapshot", "music-bots-"
+                                           + "a".repeat(32) + ".bin")
+            .put("is_audio_over_websocket_allowed", true)
+            .put("is_audio_over_webrtc_allowed", false);
     }
 
     @Test
@@ -120,13 +125,13 @@ public final class ServerSettingsTest
     @Test
     public void SavedMusicRefusesOfflinePasswordChanges() throws Exception
     {
-        for (String reference : new String[] { "music_bot_snapshot", "music_bot_snapshot_previous" })
+        for (String reference : new String[] {"music_bot_snapshot", "music_bot_snapshot_previous"})
         {
             JSONObject existing = Existing();
             String snapshot = existing.getString("music_bot_snapshot");
             existing.remove("music_bot_snapshot");
             existing.put(reference, snapshot);
-            for (String password : new String[] { "changed", "" })
+            for (String password : new String[] {"changed", ""})
             {
                 try
                 {

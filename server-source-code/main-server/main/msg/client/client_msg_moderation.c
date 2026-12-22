@@ -1,5 +1,6 @@
-#include "../../clib/clib.h"
 // this file checks requests to moderate clients and manage channel assignments and bans
+
+#include "../../clib/clib.h"
 #include "client_msg.h"
 #include "../server/server_msg.h"
 #include "../../base.h"
@@ -12,33 +13,44 @@
 #include "../../core/video_channel.h"
 #include "../../../third-party/eteran-cvector/cvector.h"
 #include <string.h>
+#include "../../../third-party/rxi-log/log.h"
 
+// static function declarations
 static boole _client_msg_moderation_internal__read_index(cJSON *object, cstring name, uint64 limit, uint64 *result);
 static boole _client_msg_moderation_internal__save(void);
 
 /**
  * @brief creates, edits or deletes a channel group without granting server rights
  *
- * @param json_root Complete group definition and requested action
- * @param sender_client_id Authenticated client making the change
+ * @param cJSON* json_root -> Complete group definition and requested action
+ * @param uint64 sender_client_id -> authenticated client making the change
+ *
+ * @return void
  */
 void client_msg__moderation__process_channel_group(cJSON *json_root, uint64 sender_client_id)
 {
-    boole status0 = FALSE;
-    cJSON *message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    cJSON *action = cJSON_GetObjectItemCaseSensitive(message, "action");
-    cJSON *name = cJSON_GetObjectItemCaseSensitive(message, "name");
-    cJSON *icon = cJSON_GetObjectItemCaseSensitive(message, "icon_id");
+    boole creating = FALSE;
+    boole updating = FALSE;
+    boole deleting = FALSE;
+    boole has_valid_name = FALSE;
+    boole has_valid_icon = FALSE;
+    cJSON *message = NULL_POINTER;
+    cJSON *action = NULL_POINTER;
+    cJSON *name = NULL_POINTER;
+    cJSON *icon = NULL_POINTER;
     channel_group_t proposed = { 0 };
-    channel_group_t previous;
+    channel_group_t previous = { 0 };
     client_t *actor = NULL_POINTER;
     client_t *client = NULL_POINTER;
     uint64 id = 0;
     uint64 i = 0;
-    uint64 j = 0;
-    boole deleting = FALSE;
     boole saved = FALSE;
     permission_t permission = PERMISSION_CREATE_CHANNEL_GROUPS;
+
+    message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    action = cJSON_GetObjectItemCaseSensitive(message, "action");
+    name = cJSON_GetObjectItemCaseSensitive(message, "name");
+    icon = cJSON_GetObjectItemCaseSensitive(message, "icon_id");
 
     // check the action field
     if (!cJSON_IsString(action))
@@ -47,30 +59,26 @@ void client_msg__moderation__process_channel_group(cJSON *json_root, uint64 send
     }
 
     // choose the permission
+    creating = !clib__strcmp(action->valuestring, "create");
+    updating = !clib__strcmp(action->valuestring, "update");
     deleting = !clib__strcmp(action->valuestring, "delete");
-    permission = deleting ? PERMISSION_DELETE_CHANNEL_GROUPS : !clib__strcmp(action->valuestring, "create") ? PERMISSION_CREATE_CHANNEL_GROUPS : PERMISSION_EDIT_CHANNEL_GROUPS;
+    if (deleting)
+    {
+        permission = PERMISSION_DELETE_CHANNEL_GROUPS;
+    }
+    else if (updating)
+    {
+        permission = PERMISSION_EDIT_CHANNEL_GROUPS;
+    }
 
     // read the proposed group
     if (!deleting)
     {
-        // check name, icon, permissions
-        status0 = (((((!clib__strcmp(action->valuestring, "create") || !clib__strcmp(action->valuestring, "update")) == FALSE) || (!cJSON_IsString(name))) || (!name->valuestring[0])) || (clib__strlen(name->valuestring) >= sizeof(proposed.name))) || (!cJSON_IsNumber(icon));
-        if (status0 == FALSE)
-        {
-            status0 = (icon->valuedouble >= -2) && (icon->valuedouble < MAX_ICONS);
-            status0 = status0 == FALSE;
-        }
-        if (status0 == FALSE)
-        {
-            status0 = icon->valuedouble != icon->valueint;
-        }
-        if (status0 == FALSE)
-        {
-            status0 = !channel_groups__read_permissions(cJSON_GetObjectItemCaseSensitive(message, "permissions"), &proposed.permissions);
-        }
+        has_valid_name = cJSON_IsString(name) && name->valuestring[0] && clib__strlen(name->valuestring) < sizeof(proposed.name);
+        has_valid_icon = cJSON_IsNumber(icon) && icon->valuedouble >= -2 && icon->valuedouble < MAX_ICONS && icon->valuedouble == icon->valueint;
 
         // report invalid settings
-        if (status0 == TRUE)
+        if ((!creating && !updating) || !has_valid_name || !has_valid_icon || !channel_groups__read_permissions(cJSON_GetObjectItemCaseSensitive(message, "permissions"), &proposed.permissions))
         {
             clib__read_lock(&g_clients_global_rwlock_guard);
             if (base__is_current_client_request(sender_client_id) == FALSE)
@@ -89,11 +97,13 @@ void client_msg__moderation__process_channel_group(cJSON *json_root, uint64 send
         clib__string_copy(proposed.name, sizeof(proposed.name), name->valuestring);
     }
 
-    // check the group id
-    status0 = ((clib__strcmp(action->valuestring, "create")) != FALSE) && (((!_client_msg_moderation_internal__read_index(message, "group_id", CHANNEL_GROUP_LIMIT, &id)) || (id == 0)) || (((deleting) != FALSE) && (id == CHANNEL_GROUP_ADMIN)));
-    if (status0 == TRUE)
+    // check existing groups
+    if (!creating)
     {
-        return;
+        if (!_client_msg_moderation_internal__read_index(message, "group_id", CHANNEL_GROUP_LIMIT, &id) || id == 0 || (deleting && id == CHANNEL_GROUP_ADMIN))
+        {
+            return;
+        }
     }
 
     // lock the clients
@@ -116,7 +126,7 @@ void client_msg__moderation__process_channel_group(cJSON *json_root, uint64 send
     }
 
     // find the group slot
-    if (!clib__strcmp(action->valuestring, "create"))
+    if (creating)
     {
         for (id = CHANNEL_GROUP_ADMIN + 1; id < CHANNEL_GROUP_LIMIT; id++)
         {
@@ -172,13 +182,7 @@ void client_msg__moderation__process_channel_group(cJSON *json_root, uint64 send
         {
             for (i = 0; i < g_server_settings.max_channel_count; i++)
             {
-                for (j = 0; j < cvector_size(g_channel_array[i].group_members); j++)
-                {
-                    if (g_channel_array[i].group_members[j].role == id)
-                    {
-                        g_channel_array[i].group_members[j].role = CHANNEL_GROUP_MEMBER;
-                    }
-                }
+                channel_groups__prune_members(&g_channel_array[i], id);
             }
         }
 
@@ -199,6 +203,7 @@ void client_msg__moderation__process_channel_group(cJSON *json_root, uint64 send
     }
 end:
     // send the result
+    DBG_CLIENT_MESSAGE log_info("Channel group save completed, success %d", (int)saved);
     server_msg__moderation__send_result(actor, saved ? "Channel group saved." : "The channel group was not saved.", saved);
 
     // unlock the channels
@@ -220,15 +225,17 @@ end:
 /**
  * @brief persists emoji changes without accepting other server settings
  *
- * @param json_root Request without settings fields
- * @param sender_client_id Authenticated requester
+ * @param cJSON* json_root -> request without settings fields
+ * @param uint64 sender_client_id -> authenticated requester
+ *
+ * @return void
  */
 void client_msg__moderation__process_save_emojis(cJSON *json_root, uint64 sender_client_id)
 {
     client_t *actor = NULL_POINTER;
     boole saved = FALSE;
 
-    // JSON is not used
+    // ignore the request body
     (void)json_root;
 
     // lock the clients
@@ -246,6 +253,7 @@ void client_msg__moderation__process_save_emojis(cJSON *json_root, uint64 sender
         clib__read_lock(&g_channels_global_rwlock_guard);
         saved = _client_msg_moderation_internal__save();
         clib__unlock(&g_channels_global_rwlock_guard);
+        DBG_CLIENT_MESSAGE log_info("Emoji save completed, success %d", (int)saved);
         server_msg__server_settings__send_saved(actor, saved);
     }
     else
@@ -260,16 +268,23 @@ void client_msg__moderation__process_save_emojis(cJSON *json_root, uint64 sender
 /**
  * @brief applies a permitted playback control to a music bot
  *
- * @param json_root Request containing bot_id and play, pause or next
- * @param sender_client_id Authenticated requester
+ * @param cJSON* json_root -> request containing bot_id and play, pause or next
+ * @param uint64 sender_client_id -> authenticated requester
+ *
+ * @return void
  */
 void client_msg__moderation__process_music_control(cJSON *json_root, uint64 sender_client_id)
 {
-    cJSON *message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    cJSON *action = cJSON_GetObjectItemCaseSensitive(message, "action");
+    cJSON *message = NULL_POINTER;
+    cJSON *action = NULL_POINTER;
     uint64 bot_id = 0;
+    int64 index = 0;
     client_t *actor = NULL_POINTER;
     client_t *bot = NULL_POINTER;
+    music_bot_single_song_data_t *song = NULL_POINTER;
+
+    message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    action = cJSON_GetObjectItemCaseSensitive(message, "action");
 
     // check the request fields
     if (!cJSON_IsString(action) || !_client_msg_moderation_internal__read_index(message, "bot_id", g_server_settings.max_client_count, &bot_id))
@@ -307,11 +322,21 @@ void client_msg__moderation__process_music_control(cJSON *json_root, uint64 send
         }
         else if (!clib__strcmp(action->valuestring, "next"))
         {
-            atomic_store(&bot->music_bot_client_extension.is_skip_requested, TRUE);
+            // skip only the playing song
+            for (index = 0; index < MUSIC_BOT_MAX_FILE_COUNT; index++)
+            {
+                song = &bot->music_bot_client_extension.songs[index];
+                if (song->is_existing && song->is_currently_playing)
+                {
+                    song->is_skip_requested = TRUE;
+                    break;
+                }
+            }
         }
 
         // send the song list
-        server_msg__musicbot__send_song_list_to_single_client(actor, bot);
+        DBG_CLIENT_MESSAGE log_info("Music control processed");
+        server_msg__musicbot__send_song_list_to_single_client(actor, bot, NULL_POINTER);
     }
 
     // unlock the clients
@@ -319,79 +344,21 @@ void client_msg__moderation__process_music_control(cJSON *json_root, uint64 send
 }
 
 /**
- * @brief reads an integer before it is used as an array index
- *
- * @param object Request fields
- * @param name Field to read
- * @param limit Exclusive upper bound
- * @param result Validated index
- *
- * @return TRUE if the field is an integer within the limit
- */
-static boole _client_msg_moderation_internal__read_index(cJSON *object, cstring name, uint64 limit, uint64 *result)
-{
-    boole status0 = FALSE;
-    cJSON *value = cJSON_GetObjectItemCaseSensitive(object, name);
-
-    // value must be number
-    status0 = !cJSON_IsNumber(value);
-
-    // check the range
-    if (status0 == FALSE)
-    {
-        status0 = (value->valuedouble >= 0) && (value->valuedouble < limit);
-        status0 = status0 == FALSE;
-    }
-
-    // check for whole number
-    if (status0 == FALSE)
-    {
-        status0 = value->valuedouble != (double)(uint64)value->valuedouble;
-    }
-
-    // refuse a wrong value
-    if (status0 == TRUE)
-    {
-        return FALSE;
-    }
-
-    // return the index
-    *result = (uint64)value->valuedouble;
-    return TRUE;
-}
-
-/**
- * @brief saves a channel assignment while the clients and channels locks are held
- *
- * @return boole -> TRUE if the server settings were saved successfully
- */
-static boole _client_msg_moderation_internal__save(void)
-{
-    boole saved = FALSE;
-
-    // save the settings file
-    clib__read_lock(&g_icons_global_rwlock_guard);
-    clib__read_lock(&g_groups_global_rwlock_guard);
-    clib__read_lock(&g_bans_global_rwlock_guard);
-    saved = settings__save_server_settings_to_file();
-    clib__unlock(&g_bans_global_rwlock_guard);
-    clib__unlock(&g_groups_global_rwlock_guard);
-    clib__unlock(&g_icons_global_rwlock_guard);
-    return saved;
-}
-
-/**
  * @brief returns the sender's current rights for a channel
  *
- * @param json_root Request containing channel_id
- * @param sender_client_id Authenticated requester
+ * @param cJSON* json_root -> request containing channel_id
+ * @param uint64 sender_client_id -> authenticated requester
+ *
+ * @return void
  */
 void client_msg__moderation__process_channel_access(cJSON *json_root, uint64 sender_client_id)
 {
     uint64 target_id = 0;
     cJSON *identity = NULL_POINTER;
-    cJSON *message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    cJSON *message = NULL_POINTER;
     uint64 channel_id = 0;
+
+    message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
 
     // check the channel id
     if (_client_msg_moderation_internal__read_index(message, "channel_id", g_server_settings.max_channel_count, &channel_id) == FALSE)
@@ -419,7 +386,7 @@ void client_msg__moderation__process_channel_access(cJSON *json_root, uint64 sen
         target_id = 0;
         identity = cJSON_GetObjectItemCaseSensitive(message, "identity");
         if ((_client_msg_moderation_internal__read_index(message, "client_id", g_server_settings.max_client_count, &target_id)) != FALSE && (cJSON_IsString(identity)) != FALSE && (base__is_client_valid(target_id)) != FALSE && g_clients_array[target_id].channel_id == channel_id &&
-            // without this check the answer would tell a client, who may not see the members of the channel, that the target is in it
+            // hide membership from clients without permission to see the channel
             channel__is_client_location_visible(&g_clients_array[sender_client_id], &g_clients_array[target_id]) == TRUE && !clib__strcmp(g_clients_array[target_id].public_key, identity->valuestring))
         {
             server_msg__moderation__send_client_access(&g_clients_array[sender_client_id], &g_clients_array[target_id], &g_channel_array[channel_id]);
@@ -434,20 +401,22 @@ void client_msg__moderation__process_channel_access(cJSON *json_root, uint64 sen
 /**
  * @brief applies a permitted action to a client in the specified channel
  *
- * @param json_root Request containing the action and the target's current identity
- * @param sender_client_id Authenticated requester
+ * @param cJSON* json_root -> request containing the action and the target's current identity
+ * @param uint64 sender_client_id -> authenticated requester
+ *
+ * @return void
  */
 void client_msg__moderation__process_client_action(cJSON *json_root, uint64 sender_client_id)
 {
-    cJSON *message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    cJSON *action = cJSON_GetObjectItemCaseSensitive(message, "action");
-    cJSON *identity = cJSON_GetObjectItemCaseSensitive(message, "identity");
+    cJSON *message = NULL_POINTER;
+    cJSON *action = NULL_POINTER;
+    cJSON *identity = NULL_POINTER;
     uint64 target_id = 0;
     uint64 channel_id = 0;
     uint64 destination_id = 0;
-    uint64 duration = 0;
+    uint64 duration_seconds = 0;
     uint64 role = 0;
-    uint64 now = 0;
+    uint64 now_ms = 0;
     uint64 old_role = 0;
     client_t *actor = NULL_POINTER;
     client_t *target = NULL_POINTER;
@@ -456,6 +425,10 @@ void client_msg__moderation__process_client_action(cJSON *json_root, uint64 send
     boole succeeded = FALSE;
     boole delete_temp = FALSE;
     char identity_hash[IDENTITY_HASH_MAX_LENGTH] = { 0 };
+
+    message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    action = cJSON_GetObjectItemCaseSensitive(message, "action");
+    identity = cJSON_GetObjectItemCaseSensitive(message, "identity");
 
     // check the request fields
     if (!cJSON_IsString(action) || !cJSON_IsString(identity) || !_client_msg_moderation_internal__read_index(message, "client_id", g_server_settings.max_client_count, &target_id) || !_client_msg_moderation_internal__read_index(message, "channel_id", g_server_settings.max_channel_count, &channel_id))
@@ -480,7 +453,7 @@ void client_msg__moderation__process_client_action(cJSON *json_root, uint64 send
     else if (!clib__strcmp(action->valuestring, "mute"))
     {
         permission = PERMISSION_MUTE_CLIENTS;
-        if (_client_msg_moderation_internal__read_index(message, "duration_seconds", 86401, &duration) == FALSE)
+        if (_client_msg_moderation_internal__read_index(message, "duration_seconds", 86401, &duration_seconds) == FALSE)
         {
             return;
         }
@@ -525,7 +498,7 @@ void client_msg__moderation__process_client_action(cJSON *json_root, uint64 send
 
     // check the target client
     channel = &g_channel_array[channel_id];
-    if (!base__is_client_valid(sender_client_id) || !base__is_client_valid(target_id) || !channel->is_existing == TRUE || (target->is_music_bot) != FALSE || target->channel_id != channel_id || (clib__strcmp(target->public_key, identity->valuestring)) != FALSE)
+    if (!base__is_client_valid(sender_client_id) || !base__is_client_valid(target_id) || channel->is_existing == FALSE || (target->is_music_bot) != FALSE || target->channel_id != channel_id || (clib__strcmp(target->public_key, identity->valuestring)) != FALSE)
     {
         goto end;
     }
@@ -606,15 +579,15 @@ void client_msg__moderation__process_client_action(cJSON *json_root, uint64 send
         else if (permission == PERMISSION_MUTE_CLIENTS)
         {
             // read the monotonic time
-            if (util__get_monotonic_ms(&now) == FALSE)
+            if (util__get_monotonic_ms(&now_ms) == FALSE)
             {
                 goto end;
             }
 
             // set or remove mute
-            succeeded = channel_groups__mute(channel, identity_hash, duration ? now + duration * 1000 : 0);
+            succeeded = channel_groups__mute(channel, identity_hash, duration_seconds ? now_ms + duration_seconds * 1000 : 0);
             channel_groups__refresh(target);
-            server_msg__moderation__send_result(target, duration ? "A moderator muted your microphone in this channel." : "Your channel mute was removed.", TRUE);
+            server_msg__moderation__send_result(target, duration_seconds ? "A moderator muted your microphone in this channel." : "Your channel mute was removed.", TRUE);
         }
         else if (channel->is_video_stream_active && channel->video_streamer_client_id == target_id)
         {
@@ -634,6 +607,7 @@ end:
     // send the result
     if (base__is_client_valid(sender_client_id) != FALSE)
     {
+        DBG_CLIENT_MESSAGE log_info("Moderation action processed, success %d", (int)succeeded);
         server_msg__moderation__send_result(actor, succeeded ? "Change applied." : "The change could not be applied.", succeeded);
     }
 
@@ -652,18 +626,23 @@ end:
 /**
  * @brief lists bans or removes a selected ban without requiring its IP address
  *
- * @param json_root Request with an optional removal token
- * @param sender_client_id Authenticated requester
+ * @param cJSON* json_root -> request with an optional removal token
+ * @param uint64 sender_client_id -> authenticated requester
+ *
+ * @return void
  */
 void client_msg__moderation__process_bans(cJSON *json_root, uint64 sender_client_id)
 {
-    cJSON *message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
-    cJSON *token = cJSON_GetObjectItemCaseSensitive(message, "remove_token");
+    cJSON *message = NULL_POINTER;
+    cJSON *token = NULL_POINTER;
     client_t *actor = NULL_POINTER;
     ban_entry_t saved;
     uint64 i = 0;
     boole show_addresses = FALSE;
     boole removed = FALSE;
+
+    message = cJSON_GetObjectItemCaseSensitive(json_root, "message");
+    token = cJSON_GetObjectItemCaseSensitive(message, "remove_token");
 
     // check the removal token
     if (token != NULL_POINTER && (!cJSON_IsString(token) || clib__strlen(token->valuestring) != 32))
@@ -720,6 +699,7 @@ void client_msg__moderation__process_bans(cJSON *json_root, uint64 sender_client
         }
 
         // send the result
+        DBG_CLIENT_MESSAGE log_info("Ban removal processed, success %d", (int)removed);
         server_msg__moderation__send_result(actor, removed ? "Ban removed." : "The ban was not removed.", removed);
     }
 
@@ -732,4 +712,61 @@ void client_msg__moderation__process_bans(cJSON *json_root, uint64 sender_client
     clib__unlock(&g_icons_global_rwlock_guard);
     clib__unlock(&g_channels_global_rwlock_guard);
     clib__unlock(&g_clients_global_rwlock_guard);
+}
+
+/**
+ * @brief reads an integer before it is used as an array index
+ *
+ * @param cJSON* object -> request fields
+ * @param cstring name -> Field to read
+ * @param uint64 limit -> Exclusive upper bound
+ * @param uint64* result -> Validated index
+ *
+ * @return boole -> TRUE if the field is an integer within the limit
+ */
+static boole _client_msg_moderation_internal__read_index(cJSON *object, cstring name, uint64 limit, uint64 *result)
+{
+    boole is_in_range = FALSE;
+    cJSON *value = NULL_POINTER;
+
+    value = cJSON_GetObjectItemCaseSensitive(object, name);
+
+    // check the field type
+    if (!cJSON_IsNumber(value))
+    {
+        return FALSE;
+    }
+
+    // require a whole index
+    is_in_range = value->valuedouble >= 0 && value->valuedouble < limit;
+    if (!is_in_range || value->valuedouble != (double)(uint64)value->valuedouble)
+    {
+        return FALSE;
+    }
+
+    // return the index
+    *result = (uint64)value->valuedouble;
+    return TRUE;
+}
+
+/**
+ * @brief saves the channel assignment
+ *
+ * @attention the caller holds the clients and channels locks
+ *
+ * @return boole -> TRUE if the server settings were saved successfully
+ */
+static boole _client_msg_moderation_internal__save(void)
+{
+    boole saved = FALSE;
+
+    // save the settings file
+    clib__read_lock(&g_icons_global_rwlock_guard);
+    clib__read_lock(&g_groups_global_rwlock_guard);
+    clib__read_lock(&g_bans_global_rwlock_guard);
+    saved = settings__save_server_settings_to_file();
+    clib__unlock(&g_bans_global_rwlock_guard);
+    clib__unlock(&g_groups_global_rwlock_guard);
+    clib__unlock(&g_icons_global_rwlock_guard);
+    return saved;
 }

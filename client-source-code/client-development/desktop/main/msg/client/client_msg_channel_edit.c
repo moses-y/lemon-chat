@@ -1,62 +1,41 @@
+// this file checks channel changes and sends settings and access requests
+
 #include "clib.h"
 #include "session/session_internal.h"
 #include "msg/client/client_msg.h"
 
-// declarations
+// static function declarations
 static boole _client_msg_channel_edit_internal__allowed(const desktop_channel_t *current, const desktop_channel_request_t *request);
-
-/**
- * @brief checks changed fields against the server's current hints. The server remains authoritative
- *
- * @param const desktop_channel_t* current -> current worker-owned channel
- * @param const desktop_channel_request_t* request -> explicit saved draft
- *
- * @return boole -> nonzero when every changed field is currently permitted
- */
-static boole _client_msg_channel_edit_internal__allowed(const desktop_channel_t *current, const desktop_channel_request_t *request)
-{
-    const desktop_channel_t *draft = &request->channel;
-    uint64 changed = 0;
-
-    // collect the changed fields
-    changed |= clib__strcmp(current->name, draft->name) ? DESKTOP_CHANNEL_NAME : 0;
-    changed |= clib__strcmp(current->description, draft->description) ? DESKTOP_CHANNEL_DESCRIPTION : 0;
-    changed |= request->replace_password ? DESKTOP_CHANNEL_PASSWORD : 0;
-    changed |= clib__memcmp(current->powers, draft->powers, sizeof(current->powers)) ? DESKTOP_CHANNEL_POWERS : 0;
-    changed |= current->audio != draft->audio || current->video != draft->video || current->limited != draft->limited || current->capacity != draft->capacity ? DESKTOP_CHANNEL_OPTIONS : 0;
-
-    // check the temporary flag
-    if (current->temporary != draft->temporary && !(draft->temporary ? current->can_temporary : current->can_permanent))
-    {
-        return 0;
-    }
-
-    // check the access bits
-    return current->access_known && !(changed & ~current->access);
-}
 
 /**
  * @brief sends channel creation, an explicit edit, deletion or an access query using existing messages
  *
- * @param desktop_session_t* session -> authenticated worker-owned connection
+ * @param desktop_session_t* session -> authenticated worker connection
  * @param const desktop_channel_request_t* request -> copied draft with original channel revision
  *
  * @return void
  */
 void client_msg__channel__send_change(desktop_session_t *session, const desktop_channel_request_t *request)
 {
-    int64 slot = desktop_session__channel(session, request->channel.id);
-    const desktop_channel_t *current = slot >= 0 ? &session->model.channels[slot] : NULL;
-    const desktop_channel_t *draft = &request->channel;
+    int64 slot = 0;
+    const desktop_channel_t *current = NULL_POINTER;
+    const desktop_channel_t *draft = NULL_POINTER;
     cJSON *message = NULL_POINTER;
-    boole complete = 0;
+    boole complete = FALSE;
     int64 index = 0;
     const char *type = NULL_POINTER;
     const char *names[4] = { "required_talk_power", "required_message_power", "required_picture_power", "required_stream_power" };
 
+    // find the original channel
+    slot = desktop_session__channel(session, request->channel.id);
+    current = slot >= 0 ? &session->model.channels[slot] : NULL_POINTER;
+    draft = &request->channel;
+
     // check channel and revision
     if (!current || current->revision != draft->revision || session->model.idle)
     {
+        DBG_DESKTOP_LOG("Channel changes refused because the channel changed");
+
         desktop_session__detail(session, "This channel changed or was removed. Reopen its settings before saving.", 0);
         return;
     }
@@ -162,6 +141,40 @@ void client_msg__channel__send_change(desktop_session_t *session, const desktop_
     // send the request
     if (client_msg__delivery__send(session, message, complete))
     {
+        DBG_DESKTOP_LOG("Channel changes queued");
+
         desktop_session__detail(session, "Channel changes sent. Waiting for the server.", 0);
     }
+}
+
+/**
+ * @brief checks changed fields against the permissions reported by the server
+ *
+ * @param const desktop_channel_t* current -> current worker channel
+ * @param const desktop_channel_request_t* request -> explicit saved draft
+ *
+ * @return boole -> TRUE when every changed field is currently permitted
+ */
+static boole _client_msg_channel_edit_internal__allowed(const desktop_channel_t *current, const desktop_channel_request_t *request)
+{
+    const desktop_channel_t *draft = NULL_POINTER;
+    uint64 changed = 0;
+
+    draft = &request->channel;
+
+    // collect the changed fields
+    changed |= clib__strcmp(current->name, draft->name) ? DESKTOP_CHANNEL_NAME : 0;
+    changed |= clib__strcmp(current->description, draft->description) ? DESKTOP_CHANNEL_DESCRIPTION : 0;
+    changed |= request->replace_password ? DESKTOP_CHANNEL_PASSWORD : 0;
+    changed |= clib__memcmp(current->powers, draft->powers, sizeof(current->powers)) ? DESKTOP_CHANNEL_POWERS : 0;
+    changed |= current->audio != draft->audio || current->video != draft->video || current->limited != draft->limited || current->capacity != draft->capacity ? DESKTOP_CHANNEL_OPTIONS : 0;
+
+    // check the temporary flag
+    if (current->temporary != draft->temporary && !(draft->temporary ? current->can_temporary : current->can_permanent))
+    {
+        return FALSE;
+    }
+
+    // check the access bits
+    return current->access_known && !(changed & ~current->access);
 }

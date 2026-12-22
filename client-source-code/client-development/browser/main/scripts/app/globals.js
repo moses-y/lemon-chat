@@ -45,8 +45,8 @@ var g_worker_connection_ended = false;
 var g_connection_check = {
     interval_ms: 10 * 1000,
     lost_threshold_ms: 35 * 1000,
-    sleep_resolve: null,        // wakes the check loop early
-    last_response_timestamp: 0  // set on every heartbeat reply, first when the client connects
+    sleep_resolve: null, // wakes the check loop early
+    last_response_timestamp: 0 // set on every heartbeat reply, first when the client connects
 };
 
 // tracks session traffic and heartbeat latency for the connection information card
@@ -60,10 +60,10 @@ var g_session = {
 
 // retains the current session while bounded recovery attempts run
 var g_fast_reconnect = {
-    in_progress: false,   // recovery is running without wiping the chat or restarting its deadline
-    resumed: false,       // the server said fast_reconnect_ok: the lists that follow are a refresh
+    in_progress: false, // recovery is running without wiping the chat or restarting its deadline
+    resumed: false, // the server said fast_reconnect_ok: the lists that follow are a refresh
     deadline_timer: null, // the classic "connection lost" path when the attempt stalls
-    pending_lists: null   // the refreshed lists, applied together so the page repaints once
+    pending_lists: null // the refreshed lists, applied together so the page repaints once
 };
 
 // public key and identity seed for connection startup
@@ -72,10 +72,10 @@ var g_identity_slot = null;
 
 // login page connection status, supplied by Node on Android
 var g_connection_status = {
-    state: "idle",          // idle | connecting | waiting_retry | connected
-    reason: "",             // why the last attempt failed, human readable
-    next_retry_at: 0,       // ms timestamp of the next automatic attempt, 0 = none
-    last_connected_at: 0    // ms timestamp the server connection last existed, 0 = never
+    state: "idle", // idle | connecting | waiting_retry | connected
+    reason: "", // why the last attempt failed, human readable
+    next_retry_at: 0, // ms timestamp of the next automatic attempt, 0 = none
+    last_connected_at: 0 // ms timestamp the server connection last existed, 0 = never
 };
 
 // connection status listeners for the local page and native bridge
@@ -156,23 +156,25 @@ var g_server_policy = {
     is_channel_key_reuse_on_leave_allowed: true,
     channel_key_reuse_join_min_clients: 50,
     channel_key_reuse_leave_min_clients: 100,
-    is_fast_reconnect_allowed: false,          // a lost socket may resume its session instead of starting over
+    is_fast_reconnect_allowed: false, // a lost socket may resume its session instead of starting over
     is_music_bot_marquee_visible_to_everyone: false, // a streaming bot's marquee also for people outside its channel
-    is_typing_indicator_allowed: false,             // "x is typing ..." is sent and shown
-    is_client_rename_allowed: true,                // allows renaming, with an exception for admins when disabled
+    is_typing_indicator_allowed: false, // "x is typing ..." is sent and shown
+    is_client_rename_allowed: true, // allows renaming, with an exception for admins when disabled
     is_link_preview_allowed: false, // allows URL lookup when enabled by the server
-    is_avatar_upload_allowed: false,                      // image avatars on identities
-    avatar_max_size: 51200,                    // largest raw avatar image in bytes
-    is_file_upload_allowed: false,                 // file sending is disabled until the server permits it
-    file_upload_max_size: 10 * 1024 * 1024,    // largest raw chat file in bytes
-    is_chat_picture_allowed: true,                 // inline pictures are enabled unless the server disables them
-    chat_picture_max_size: 4 * 1024 * 1024,    // maximum inline picture size in bytes
-    icon_max_size: 5000,                       // largest raw group/channel icon in bytes (the server settings tab upload)
-    is_video_streaming_allowed: false,         // enable channel screen and video file streaming controls
-    is_audio_over_websocket_allowed: false,    // allow voice over the /audio websocket
-    is_audio_over_webrtc_allowed: true,        // voice may use the webrtc datachannel
-    is_voice_chat_active: true,                // allow relaying client voice
-    is_music_bot_audio_active: true            // the server relays music bot audio
+    is_avatar_upload_allowed: false, // image avatars on identities
+    avatar_max_size: 51200, // largest raw avatar image in bytes
+    is_private_messaging_allowed: true,
+    is_file_upload_allowed: false, // file sending is disabled until the server permits it
+    file_upload_max_size: 10 * 1024 * 1024, // largest raw chat file in bytes
+    is_chat_picture_allowed: true, // inline pictures are enabled unless the server disables them
+    chat_picture_scope: "all",
+    chat_picture_max_size: 4 * 1024 * 1024, // maximum inline picture size in bytes
+    icon_max_size: 5000, // largest raw group/channel icon in bytes (the server settings tab upload)
+    is_video_streaming_allowed: false, // enable channel screen and video file streaming controls
+    is_audio_over_websocket_allowed: false, // allow voice over the /audio websocket
+    is_audio_over_webrtc_allowed: true, // voice may use the webrtc datachannel
+    is_voice_chat_active: true, // allow relaying client voice
+    is_music_bot_audio_active: true // the server relays music bot audio
 };
 
 // preferred audio transport, subject to server policy: webrtc, websocket or none
@@ -250,7 +252,7 @@ var g_selected_font_color = "#ffffff";
 
 var g_selected_font_size = 12;
 
-var g_base64_picture_string_to_send = "" ;
+var g_base64_picture_string_to_send = "";
 
 var g_file_send_intent = "";
 
@@ -260,7 +262,7 @@ var g_is_file_being_uploaded = false;
 
 // platform
 
-var g_is_client_running_under_touch_device = false;  // for touch devices
+var g_is_client_running_under_touch_device = false; // for touch devices
 
 var g_is_running_in_android_webview = false;
 
@@ -270,7 +272,7 @@ var g_android_app_mode = "";
 // distinguishes initial native settings from live updates
 var g_have_received_android_settings = false;
 
-var g_is_microphone_enabled_on_touch_device = false;  // for touch devices
+var g_is_microphone_enabled_on_touch_device = false; // for touch devices
 
 // excludes the headless service's compatibility document
 var G_HAS_DOM = (typeof window !== "undefined" && typeof document !== "undefined" && document.lemonchat_headless !== true);
@@ -332,7 +334,7 @@ var g_is_deep_idle_pending = false;
 
 // tracks typing notices by conversation, client and expiry time
 var g_typing = {
-    state: {},          // chat context id -> { client_id: expiry_timestamp_ms }
+    state: {}, // chat context id -> { client_id: expiry_timestamp_ms }
     last_sent_at: 0,
     render_timer: null
 };
@@ -345,10 +347,10 @@ var g_profile_avatar_client_id = -1;
 
 // avatar state for the member list and profile panel
 var g_avatar = {
-    grid_visible: false,   // the avatar grid member list (strip themes) is shown
-    load_queue: [],        // client ids whose avatar is wanted, loaded in chunks
+    grid_visible: false, // the avatar grid member list (strip themes) is shown
+    load_queue: [], // client ids whose avatar is wanted, loaded in chunks
     load_scheduled: false,
-    prefetch_queue: [],    // everyone connected, asked one at a time after joining
+    prefetch_queue: [], // everyone connected, asked one at a time after joining
     prefetch_timer: null
 };
 
@@ -356,17 +358,18 @@ var g_avatar = {
 var g_layout = {
     grid_active: false,
     edit_active: false,
-    panels: null,        // name -> panel element, filled at init
-    drag: null,          // active column width drag
-    edit_dragged: null,  // panel name being moved in edit mode
-    state: {             // what persists in localStorage under "lemon_layout"
+    panels: null, // name -> panel element, filled at init
+    drag: null, // active column width drag
+    edit_dragged: null, // panel name being moved in edit mode
+    state:
+    { // what persists in localStorage under "lemon_layout"
         order: ["channels", "chat", "info"], // column order from left to right
-        input_col: "chat",                   // column containing the message input
-        input_pos: "bottom",                 // "top" or "bottom" inside that column
-        toolbar_col: "full",                 // full width, or attached to one column
+        input_col: "chat", // column containing the message input
+        input_pos: "bottom", // "top" or "bottom" inside that column
+        toolbar_col: "full", // full width, or attached to one column
         toolbar_pos: "top",
-        col_channels: "15%",                 // channels column width (becomes px after a drag)
-        col_info: "13%"                      // info column width
+        col_channels: "15%", // channels column width (becomes px after a drag)
+        col_info: "13%" // info column width
     }
 };
 
@@ -388,7 +391,7 @@ var g_pending_chat_file = null;
 
 var g_channel_properties_edit_channel_id = null; // channel being edited, or null when creating one
 
-var g_icon_upload_queue = [];             // base64 icons waiting to be uploaded one at a time
+var g_icon_upload_queue = []; // base64 icons waiting to be uploaded one at a time
 
 var g_icon_upload_in_flight_base64 = null; // the icon whose server reply we are currently waiting for
 
@@ -409,8 +412,7 @@ var g_show_message_avatars = false;
 
 // display message text in this theme's font, size and color without changing what was sent
 var g_use_theme_chat_formatting = false;
-var g_attachment_receive_preferences =
-{
+var g_attachment_receive_preferences = {
     block_direct_chat_pictures: false,
     block_direct_chat_files: false,
     block_channel_chat_pictures: false,
@@ -487,19 +489,18 @@ var g_sound_effects = null;
 
 // audio and voice
 
-var g_audio_transport =
-{
+var g_audio_transport = {
     mode: "webrtc",
     url: "",
     socket: null,
-    ready: false,              // the websocket is attached and authenticated
-    pending_until: 0,          // no new session request before this time
-    request_attempts: 0,       // failed attachment count used to calculate the next retry delay
-    preferred_down_since: 0,   // when the preferred connection was last up, or when the attempt began
+    ready: false, // the websocket is attached and authenticated
+    pending_until: 0, // no new session request before this time
+    request_attempts: 0, // failed attachment count used to calculate the next retry delay
+    preferred_down_since: 0, // when the preferred connection was last up, or when the attempt began
     last_received: 0,
     datachannel_last_received: 0, // the last frame of any kind from the data channel
     datachannel_last_probe: 0,
-    frame_counter: null,       // outgoing frame encryption counter
+    frame_counter: null, // outgoing frame encryption counter
     timer: null
 };
 
@@ -522,32 +523,32 @@ var g_is_webrtc_datachannel_connected = false;
 
 // video streaming (video.js, video-worker.js)
 
-var g_video_datachannel = null;                 // the second, reliable datachannel from the server (label "video")
+var g_video_datachannel = null; // the second, reliable datachannel from the server (label "video")
 
 var g_is_video_datachannel_connected = false;
 
-var g_video_worker = null;                      // video worker for encoding, encryption, decoding and display
+var g_video_worker = null; // video worker for encoding, encryption, decoding and display
 
 // the one stream of the current channel as this client sees it
 var g_video_stream = {
-    is_active: false,               // somebody (maybe us) streams in the current channel
+    is_active: false, // somebody (maybe us) streams in the current channel
     streamer_client_id: -1,
-    source: "",                     // "screen" or "file"
+    source: "", // "screen" or "file"
     codec: "",
     width: 0,
     height: 0,
     fps: 0,
-    role: "none",                   // "streamer", "viewer" or "none"
-    is_start_pending: false,        // we asked the server to start and wait for its video_stream_state
-    is_offered: false,              // the server sent us the offer, we may press connect
-    is_watching: false,             // we pressed connect and the server relays to us
-    is_decoder_supported: false,    // the announced codec decodes here
+    role: "none", // "streamer", "viewer" or "none"
+    is_start_pending: false, // we asked the server to start and wait for its video_stream_state
+    is_offered: false, // the server sent us the offer, we may press connect
+    is_watching: false, // we pressed connect and the server relays to us
+    is_decoder_supported: false, // the announced codec decodes here
     is_popup_open: false,
-    viewer_count: 0,                // streamer side
-    pending_viewer_requests: [],    // viewers waiting for the streamer's approval
-    is_sound_included: false,       // the stream carries sound packets next to the picture packets (video.js)
-    watching_client_ids: [],        // viewers announced to the streamer and permitted members
-    epoch: 0                        // bumped per stream we start, so viewers never mix two streams
+    viewer_count: 0, // streamer side
+    pending_viewer_requests: [], // viewers waiting for the streamer's approval
+    is_sound_included: false, // the stream carries sound packets next to the picture packets (video.js)
+    watching_client_ids: [], // viewers announced to the streamer and permitted members
+    epoch: 0 // bumped per stream we start, so viewers never mix two streams
 };
 
 // saved stream playback volume and local monitoring preference
@@ -561,9 +562,9 @@ var g_webrtc_datachannel_cooldown_until_ms = 0;
 
 var g_datachannel_retry_sleep_resolve = null; // a login resolves it early, the server then starts counting afresh
 
-var g_is_voice_chat_allowed_by_server = false;   // audio subsystem is active for client voice or music bots
+var g_is_voice_chat_allowed_by_server = false; // audio subsystem is active for client voice or music bots
 
-var g_is_client_microphone_allowed_by_server = false;   // client voice transmission is permitted
+var g_is_client_microphone_allowed_by_server = false; // client voice transmission is permitted
 
 var g_local_audio_stream = null;
 
@@ -579,7 +580,8 @@ var g_is_microphone_always_on = false;
 var g_last_sent_value_microphone_usage = false;
 
 var g_audio_config = {
-    codec: {
+    codec:
+    {
         bufferSize: 16384 / 2
     }
 };
@@ -598,7 +600,7 @@ var g_audio_recorder_gain_node = null;
 
 var g_audio_input = null;
 
-var g_client_volume_by_id = {};  // local playback gain by client ID, defaulting to 1.0
+var g_client_volume_by_id = {}; // local playback gain by client ID, defaulting to 1.0
 
 // outgoing audio sequence by sender, wrapping at 65536
 var g_voice_send_sequence_number = 0;

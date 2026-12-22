@@ -1,3 +1,5 @@
+// this file declares the chat message editor
+
 #ifndef LEMON_DESKTOP_UI_CHAT_H
 #define LEMON_DESKTOP_UI_CHAT_H
 

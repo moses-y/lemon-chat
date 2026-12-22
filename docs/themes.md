@@ -11,9 +11,9 @@ The mobile list contains only themes marked for mobile use. The browser detects 
 These defaults apply even if automatic connection is disabled.
 
 The choices are saved in `server_settings.json`: `default_theme` for desktop and `default_mobile_theme` for mobile.
-To change them after setup, edit those values and restart the server. Users who already saved a theme keep their own choice.
+To change them after setup, open **Server administration → Browser page**, choose the desktop and phone defaults and select **Save settings**. The new defaults apply on the next page load. People who already chose a theme keep their choice.
 
-On a computer, you can choose any of the thirteen themes below, including the themes designed for phones. On a detected touch device, the menu shows only the seven themes marked for mobile use. These have a small phone symbol in the menu.
+On a computer, you can choose any of the thirteen themes below, including the themes designed for phones. On a detected touch device, the menu shows only the six themes marked for mobile use. These have a small phone symbol in the menu.
 
 The Android app's simple mode uses **Bluebell**. Its advanced mode uses a saved mobile theme other than Bluebell, or **Mobile** if there is no such saved choice.
 
@@ -30,6 +30,7 @@ These pictures show the same demonstration chat in different themes. The names a
 | **Hybrid V2**<br>Dark panels with green text and borders. | ![Hybrid V2 theme](images/themes/theme-hybrid-v2.jpg) |
 | **Aero**<br>Light panels with blue borders and glossy buttons. | ![Aero theme](images/themes/theme-aero.jpg) |
 | **Ozone**<br>Dark, partly transparent panels with colored light effects. | ![Ozone theme](images/themes/theme-ozone.jpg) |
+| **Fumble**<br>Chat sits in a narrow pane on the left. The channel tree fills the rest of the window. To change themes, open **Configure → Themes**. | ![Fumble with chat on the left and the channel tree on the right](images/themes/theme-fumble.jpg) |
 | **Termix**<br>Dark blue panels with a separate list of people beside the chat. | ![Termix theme](images/themes/theme-termix.jpg) |
 
 Ozone can also change the mouse cursor and draw a light around it. The **theme cursor** option in local settings controls this effect.
@@ -45,8 +46,7 @@ These themes are also available on a computer.
 | **Pocket**<br>A panel of white quilted leather in a dark grey frame, with chrome lines and stitched seams. A bar of four screens at the bottom: Chat, People, Channels and Me. The Channels screen shows the full channel tree; a press on a channel shows a Join button on it. The microphone button is at the right end of the message field. | ![Pocket theme](images/themes/theme-pocket.jpg) |
 | **Simple**<br>One list of rooms and people, with a Join button on each room. Light or dark colours follow the device. | ![Simple theme](images/themes/theme-simple.png) |
 | **Bluebell**<br>A dark blue and purple background with rounded controls. | ![Bluebell theme](images/themes/theme-bluebell.jpg) |
-| **Mono Light**<br>White and light gray panels. A list of people, and one conversation at a time with a back arrow. | ![Mono Light theme](images/themes/theme-mono-light.jpg) |
-| **Mono Dark**<br>The same layout as Mono Light, with dark panels and light text. | ![Mono Dark theme](images/themes/theme-mono-dark.jpg) |
+| **Mono**<br>Open a conversation from the Chats list. To switch between light and dark colors, open **Settings → Appearance** and toggle **Dark mode**. The browser remembers your choice. | ![Mono in light mode](images/themes/theme-mono-light.jpg)<br>![Mono in dark mode](images/themes/theme-mono-dark.jpg) |
 
 Some themes place controls elsewhere or hide them. For example, Pocket hides the administrator password and server settings buttons. To use those controls on a computer, switch to Default. Changing themes does not change your permissions.
 

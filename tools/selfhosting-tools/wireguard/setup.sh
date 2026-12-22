@@ -28,7 +28,7 @@ if ! command -v sudo >/dev/null 2>&1 && [ "$(id -u)" != "0" ]; then
     exit 1
 fi
 if [ ! -f "$WG_SERVER_SETTINGS" ]; then
-    fail "buildresult/server_settings.json is missing; complete server setup first"
+    fail "$WG_SERVER_SETTINGS is missing. Complete server setup first."
     exit 1
 fi
 

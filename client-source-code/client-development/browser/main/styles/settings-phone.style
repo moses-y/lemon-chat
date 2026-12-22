@@ -1,4 +1,4 @@
-/* Mobile settings fill the screen with a section selector, scrolling controls and a footer. Themes supply --settings-phone-* colors. Specific selectors override the shared dialog layout. */
+/* Mobile settings fill the screen with a section selector and scrolling controls. Themes supply --settings-phone-* colors. Specific selectors override the shared dialog layout. */
 
 /* The window fills the screen. main.js writes "left" and "top" into its style attribute when it opens a
    window in the middle of the page; "!important" keeps the window at the edges. */
@@ -19,7 +19,7 @@
     height: calc(100dvh / var(--ui-display-scale, 1));
     max-height: calc(100dvh / var(--ui-display-scale, 1));
     margin: 0;
-    padding: 0;
+    padding: 0 0 env(safe-area-inset-bottom, 0px);
     border: 0;
     border-radius: 0;
     background: var(--settings-phone-page, #24272c);
@@ -316,29 +316,4 @@
 {
     background: var(--settings-phone-accent, var(--set-accent));
     color: #ffffff;
-}
-
-/* the save button at the lower edge */
-:root body div#local-settings-container #local-settings-body
-{
-    border-bottom: 1px solid var(--settings-phone-line, var(--set-line));
-}
-
-:root body div#local-settings-container #local-settings-close-button
-{
-    position: static;
-    flex: 0 0 auto;
-    align-self: center;
-    width: auto;
-    min-width: 112px;
-    max-width: calc(100% - 24px);
-    min-height: 44px;
-    margin: 12px auto max(12px, env(safe-area-inset-bottom));
-    padding: 0 24px;
-    border: 0;
-    border-radius: 14px;
-    background: var(--settings-phone-accent, var(--set-accent));
-    color: #ffffff;
-    font-size: 16px;
-    font-weight: 600;
 }

@@ -1,8 +1,10 @@
+// this file identifies image formats and decodes bounded previews
+
 #include "attachments/attachments_internal.h"
 #include <stdlib.h>
 #include "mbedtls/platform_util.h"
 
-// private instances of the decoders already vendored with Meek UI
+// configure the bundled image decoders
 #define nuint meek_ui_nuint
 #define nint meek_ui_nint
 #define STB_IMAGE_STATIC
@@ -25,14 +27,14 @@
  * @param const ubyte* bytes -> borrowed file bytes
  * @param uint64 size -> available byte count
  *
- * @return const char* -> static MIME string, or NULL
+ * @return const char* -> static MIME string, or NULL_POINTER
  */
 const char *desktop_attachment_image__mime(const ubyte *bytes, uint64 size)
 {
     // check arguments
     if (!bytes || size < 12)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // check for PNG
@@ -64,18 +66,18 @@ const char *desktop_attachment_image__mime(const ubyte *bytes, uint64 size)
     {
         return "image/webp";
     }
-    return NULL;
+    return NULL_POINTER;
 }
 
 /**
- * @brief checks dimensions before decoding and retains an aspect correct preview of at most 1024 pixels per side
+ * @brief creates a preview of up to 1024 pixels per side while preserving the aspect ratio
  *
  * @param const ubyte* bytes -> bounded original image bytes
  * @param uint64 size -> byte count, at most the native picture limit
  * @param int64* width -> preview width on success
  * @param int64* height -> preview height on success
  *
- * @return ubyte* -> owned RGBA preview, or NULL. Release with free
+ * @return ubyte* -> owned RGBA preview to release with free, or NULL_POINTER
  */
 ubyte *desktop_attachment_image__decode(const ubyte *bytes, uint64 size, int64 *width, int64 *height)
 {
@@ -83,7 +85,7 @@ ubyte *desktop_attachment_image__decode(const ubyte *bytes, uint64 size, int64 *
 }
 
 /**
- * @brief decodes a picture with caller supplied dimension and preview bounds, before allocating pixels
+ * @brief checks the input dimensions and scales the image to the requested preview size
  *
  * @param const ubyte* bytes -> borrowed encoded bytes
  * @param uint64 size -> available bytes
@@ -96,7 +98,7 @@ ubyte *desktop_attachment_image__decode(const ubyte *bytes, uint64 size, int64 *
  */
 ubyte *desktop_attachment_image__decode_bounded(const ubyte *bytes, uint64 size, int64 *width, int64 *height, int64 maximum, int64 preview_limit)
 {
-    const char *mime = desktop_attachment_image__mime(bytes, size);
+    const char *mime = NULL_POINTER;
     int w = 0;
     int h = 0;
     int components = 0;
@@ -104,7 +106,7 @@ ubyte *desktop_attachment_image__decode_bounded(const ubyte *bytes, uint64 size,
     int alpha = 0;
     int decoded_w = 0;
     int decoded_h = 0;
-    boole webp = mime && clib__strcmp(mime, "image/webp") == 0;
+    boole webp = FALSE;
     ubyte *decoded = NULL_POINTER;
     ubyte *preview = NULL_POINTER;
     int64 target_w = 0;
@@ -114,10 +116,14 @@ ubyte *desktop_attachment_image__decode_bounded(const ubyte *bytes, uint64 size,
     int64 source_x = 0;
     int64 source_y = 0;
 
+    // identify the decoder
+    mime = desktop_attachment_image__mime(bytes, size);
+    webp = mime && clib__strcmp(mime, "image/webp") == 0;
+
     // check the output pointers
     if (!width || !height)
     {
-        return NULL;
+        return NULL_POINTER;
     }
     *width = 0;
     *height = 0;
@@ -125,19 +131,19 @@ ubyte *desktop_attachment_image__decode_bounded(const ubyte *bytes, uint64 size,
     // check type and limits
     if (!mime || size > DESKTOP_ATTACHMENT_IMAGE_LIMIT || maximum <= 0 || maximum > 8192 || preview_limit <= 0 || preview_limit > 1024)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // read the image size
     if (webp ? !twp_get_info_from_memory((void *)bytes, (int)size, &w, &h, &lossless, &alpha) : !stbi_info_from_memory(bytes, (int)size, &w, &h, &components))
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // check the image size
     if (w <= 0 || h <= 0 || w > maximum || h > maximum || (uint64)w * (uint64)h > 16ULL * 1024 * 1024)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // decode the image
@@ -149,7 +155,7 @@ ubyte *desktop_attachment_image__decode_bounded(const ubyte *bytes, uint64 size,
             mbedtls_platform_zeroize(decoded, (uint64)decoded_w * (uint64)decoded_h * 4);
         }
         free(decoded);
-        return NULL;
+        return NULL_POINTER;
     }
 
     // choose the preview size
@@ -185,6 +191,8 @@ ubyte *desktop_attachment_image__decode_bounded(const ubyte *bytes, uint64 size,
                 clib__memcpy(preview + (y * target_w + x) * 4, decoded + (source_y * w + source_x) * 4, 4);
             }
         }
+
+        DBG_DESKTOP_LOG("Image preview decoded");
 
         // store the preview size
         *width = target_w;

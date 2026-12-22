@@ -25,14 +25,6 @@
     text-align: center;
 }
 
-#start-page-hint
-{
-    margin: 0;
-    font-size: 14px;
-    line-height: 20px;
-    color: var(--set-muted, #a7abb3);
-}
-
 /* On a desktop the two buttons are a little larger than the theme's ordinary buttons. */
 #start-page-connect-button,
 #start-page-import-identity-button

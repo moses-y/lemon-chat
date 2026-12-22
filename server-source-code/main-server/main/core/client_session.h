@@ -1,3 +1,5 @@
+// this file declares client session and disconnect operations
+
 #ifndef CLIENT_SESSION_H
 #define CLIENT_SESSION_H
 

@@ -80,8 +80,7 @@ function android_host__notify(event)
  */
 function android_host__incoming_call(username, channel_id)
 {
-    node_current_call =
-    {
+    node_current_call = {
         call_id: android_host__new_scope_id(),
         session_id: node_session_id,
         expires_at: Date.now() + 60000,
@@ -134,10 +133,12 @@ function android_host__handle_call_action(action, record)
     }
     const call = node_current_call;
     node_current_call = null;
-    node_last_call_action =
-    {
-        call_id: call.call_id, session_id: call.session_id, expires_at: call.expires_at,
-        channel_id: call.channel_id, action: action
+    node_last_call_action = {
+        call_id: call.call_id,
+        session_id: call.session_id,
+        expires_at: call.expires_at,
+        channel_id: call.channel_id,
+        action: action
     };
     if (action === "accept_call")
     {
@@ -191,12 +192,8 @@ function android_host__is_ui_only_runtime()
 function android_host__make_discarding_worker()
 {
     return {
-        postMessage: function()
-        {
-        },
-        terminate: function()
-        {
-        }
+        postMessage: function() {},
+        terminate: function() {}
     };
 }
 
@@ -503,7 +500,7 @@ function android_host__dispatch_safely(handler, message, source_name)
             {
                 if (g_node_frame_listener != null)
                 {
-                    g_node_frame_listener(null, {release_delivery: frame});
+                    g_node_frame_listener(null, { release_delivery: frame });
                 }
             }
         }, 0);
@@ -542,9 +539,7 @@ function android_host__make_loopback_worker(handler, worker_name)
                 android_host__dispatch_safely(handler, message, worker_name);
             }, 0);
         },
-        terminate: function()
-        {
-        }
+        terminate: function() {}
     };
 }
 
@@ -571,7 +566,7 @@ function android_host__init_node_runtime(identity_passphrase_string)
         }
         if (message.connection_generation == null && node_dispatch_generation != null)
         {
-            message = Object.assign({}, message, {connection_generation: node_dispatch_generation});
+            message = Object.assign({}, message, { connection_generation: node_dispatch_generation });
         }
         if (message.connection_generation != null && message.connection_generation !== g_worker_connection_generation)
         {
@@ -591,16 +586,14 @@ function android_host__init_node_runtime(identity_passphrase_string)
                         g_node_cached_auth_frame = message.value;
                     }
                 }
-                catch (e)
-                {
-                }
+                catch (e) {}
             }
 
             if (node_dispatch_frames != null)
             {
                 if (g_node_frame_listener != null)
                 {
-                    const reservation = g_node_frame_listener(message.value, {defer_delivery: true});
+                    const reservation = g_node_frame_listener(message.value, { defer_delivery: true });
                     if (typeof reservation === "string")
                     {
                         node_dispatch_frames.push(reservation);
@@ -664,9 +657,7 @@ function android_host__init_node_runtime(identity_passphrase_string)
             let heartbeat_age = (g_connection_check.last_response_timestamp > 0) ? (new Date().valueOf() - g_connection_check.last_response_timestamp) : -1;
             console.log("conn: auth=" + g_is_authenticated + " ws=" + g_is_websocket_connected + " hb_age_ms=" + heartbeat_age + " checker=" + g_should_connection_check_be_running);
         }
-        catch (log_error)
-        {
-        }
+        catch (log_error) {}
     }, 60000);
 
     // discard audio codec work in the headless runtime
@@ -708,7 +699,7 @@ function android_host__apply_settings_presentation(settings_from_android)
     else
     {
         document.getElementById("show-hide-log-button").style.display = "none";
-        document.getElementById("textarea-log").style.display = "none";
+        document.getElementById("client-log-window").style.display = "none";
     }
 
     // use native settings for the server address
@@ -1329,9 +1320,7 @@ function android_host__exit_deep_idle()
         let suspend_settled = (audio_suspend_promise != null) ? audio_suspend_promise : Promise.resolve();
         audio_suspend_promise = null;
 
-        suspend_settled.catch(function()
-        {
-        }).then(function()
+        suspend_settled.catch(function() {}).then(function()
         {
             // rebuild the Android audio graph after idle
 

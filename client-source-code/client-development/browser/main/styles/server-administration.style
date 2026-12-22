@@ -5,13 +5,55 @@
     z-index: 60;
     color: var(--set-text, #e8e8e8);
     box-sizing: border-box;
-    width: min(1000px, calc(calc(100vw / var(--ui-display-scale, 1)) - 24px));
-    height: min(760px, calc(calc(100dvh / var(--ui-display-scale, 1)) - 24px));
-    min-width: 0 !important;
-    min-height: 0 !important;
-    max-width: calc(calc(100vw / var(--ui-display-scale, 1)) - 24px);
-    max-height: calc(calc(100dvh / var(--ui-display-scale, 1)) - 24px);
+    --window-gutter: 12px;
+    --window-max-width: calc(100vw / var(--ui-display-scale, 1) - 2 * var(--window-gutter));
+    --window-max-height: calc(100dvh / var(--ui-display-scale, 1) - 2 * var(--window-gutter));
+    width: min(1000px, var(--window-max-width));
+    height: min(760px, var(--window-max-height));
+    min-width: min(320px, var(--window-max-width)) !important;
+    min-height: min(300px, var(--window-max-height)) !important;
+    max-width: var(--window-max-width);
+    max-height: var(--window-max-height);
+    container: server-settings / inline-size;
+    resize: none;
     overflow: hidden;
+}
+
+.window-resize-corner
+{
+    position: absolute;
+    z-index: 5;
+    width: 9px;
+    height: 9px;
+    touch-action: none;
+    user-select: none;
+}
+
+.window-resize-corner[data-corner^="n"]
+{
+    top: 0;
+}
+
+.window-resize-corner[data-corner^="s"]
+{
+    bottom: 0;
+}
+
+.window-resize-corner[data-corner$="w"]
+{
+    left: 0;
+    cursor: nesw-resize;
+}
+
+.window-resize-corner[data-corner$="e"]
+{
+    right: 0;
+    cursor: nesw-resize;
+}
+
+.window-resize-corner:is([data-corner="nw"], [data-corner="se"])
+{
+    cursor: nwse-resize;
 }
 
 :root #server-settings-tab.server-administration > #menu-bar-container
@@ -90,7 +132,7 @@
     font-size: 12px;
     line-height: 1.35;
     white-space: normal;
-    cursor: pointer;
+    cursor: default;
 }
 
 :root #server-settings-tab.server-administration #server-settings-tab-subcontainer .server-settings-tab-li:hover
@@ -140,6 +182,43 @@
     overscroll-behavior: contain;
 }
 
+:root #server-settings-tab.server-administration #server-admin-password-editor
+{
+    display: grid;
+    grid-template-columns: minmax(0, max-content) minmax(0, 20em);
+    gap: 8px 14px;
+    align-items: center;
+    margin: 8px 0 16px;
+}
+
+:root #server-settings-tab.server-administration #server-admin-password-editor input
+{
+    box-sizing: border-box;
+    min-width: 0;
+    width: 100%;
+}
+
+:root #server-settings-tab.server-administration #server-admin-password-hint
+{
+    grid-column: 1 / -1;
+    margin: 0;
+}
+
+@media (max-width: 620px)
+{
+    :root #server-settings-tab.server-administration #server-admin-password-editor
+    {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 5px;
+    }
+}
+
+:root #server-settings-tab.server-administration.admin-access-only #server-settings-tab-subcontainer .server-settings-tab-li:not([data-action="2"]),
+:root #server-settings-tab.server-administration.admin-access-only .server-settings-page-picker,
+:root #server-settings-tab.server-administration.admin-access-only #server-settings-page-general > :not(#server-admin-access):not(h2),
+:root #server-settings-tab.server-administration #server-admin-access[hidden],
+:root #server-settings-tab.server-administration #server-admin-access [hidden],
+:root #server-settings-tab.server-administration #server-admin-password-login-row[hidden],
 :root #server-settings-tab.server-administration .server-settings-page[hidden]
 {
     display: none !important;
@@ -200,6 +279,13 @@
     margin: 0;
 }
 
+:root #server-settings-tab.server-administration #server-settings-log-buttons
+{
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+:root #server-settings-tab.server-administration #server-settings-log-save-status,
 :root #server-settings-tab.server-administration #server-settings-save-status
 {
     flex: 1 1 auto;
@@ -209,6 +295,11 @@
     font-size: 12px;
     line-height: 1.35;
     overflow-wrap: anywhere;
+}
+
+:root #server-settings-tab.server-administration #server-settings-log-save-status
+{
+    flex-basis: 150px;
 }
 
 :root #server-settings-tab.server-administration :is(#server-settings-tab-groups, #server-settings-tab-emojis, #server-settings-tab-bans, #server-settings-tab-log)
@@ -232,20 +323,17 @@
     margin-top: 0;
 }
 
-/* A section dropdown leaves more room for the form on narrow screens. */
 @media (max-width: 800px)
 {
     :root #server-settings-tab.server-administration
     {
-        left: 6px !important;
-        top: 6px !important;
-        width: calc(calc(100vw / var(--ui-display-scale, 1)) - 12px) !important;
-        height: calc(calc(100dvh / var(--ui-display-scale, 1)) - 12px) !important;
-        max-width: calc(calc(100vw / var(--ui-display-scale, 1)) - 12px) !important;
-        max-height: calc(calc(100dvh / var(--ui-display-scale, 1)) - 12px) !important;
-        resize: none;
+        --window-gutter: 6px;
     }
+}
 
+/* A narrow window uses a section dropdown. */
+@container server-settings (max-width: 790px)
+{
     :root #server-settings-tab.server-administration > #server-settings-tab-subcontainer
     {
         bottom: auto;
@@ -309,4 +397,9 @@
     {
         flex-wrap: wrap;
     }
+}
+
+:root #server-settings-tab.server-administration :is(#server-admin-password-editor label, #server-settings-server-info dt, #server-settings-server-info dd)
+{
+    color: var(--set-text, inherit);
 }

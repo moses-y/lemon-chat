@@ -43,7 +43,9 @@ function dispatch__mainthread_onmessage(e)
             {
                 message:
                 {
-                    type: "local_delivery_ack", id: delivery.id, session_id: delivery.session_id,
+                    type: "local_delivery_ack",
+                    id: delivery.id,
+                    session_id: delivery.session_id,
                     discard_attachment: dispatch_discarded_deliveries.has(key)
                 }
             });
@@ -98,11 +100,16 @@ function dispatch__mainthread_onmessage(e)
             {
                 dispatch_processed_deliveries.delete(key);
                 dispatch_failed_deliveries.add(key);
-                connection__send_message_object({message:
+                connection__send_message_object(
                 {
-                    type: "local_delivery_ack", id: delivery.id, session_id: delivery.session_id,
-                    accepted: false
-                }});
+                    message:
+                    {
+                        type: "local_delivery_ack",
+                        id: delivery.id,
+                        session_id: delivery.session_id,
+                        accepted: false
+                    }
+                });
                 return;
             }
             if (result === "deferred")
@@ -201,7 +208,14 @@ function dispatch__mainthread_onmessage_impl(e)
     }
     else if (e.data.type == "opus_decoder_worker__decode_result")
     {
-        audio__audio_player_write_chunk(e.data.value);
+        if ((e.data.generation || 0) === audio_local_mute_generation)
+        {
+            audio__audio_player_write_chunk(e.data.value);
+        }
+        else
+        {
+            e.data.value.fill(0);
+        }
     }
     else if (e.data.type == "minimp3_worker__decode_result")
     {
@@ -244,7 +258,8 @@ function dispatch__mainthread_onmessage_impl(e)
         }
 
         // forward socket worker frames to the data worker
-        g_data_processing_worker.postMessage({
+        g_data_processing_worker.postMessage(
+        {
             type: "mainthread__process_received_websocket_message",
             value: e.data.value,
             connection_generation: e.data.connection_generation,
@@ -371,11 +386,17 @@ function dispatch__mainthread_onmessage_impl(e)
             connection__identity_generation_failed();
             if (g_node_frame_listener != null)
             {
-                g_node_frame_listener(JSON.stringify({message:
+                g_node_frame_listener(JSON.stringify(
                 {
-                    type: "local_identity_result", identity_revision: e.data.identity_revision,
-                    rsa_key_bits: e.data.rsa_key_bits, success: false, public_key_string: ""
-                }}));
+                    message:
+                    {
+                        type: "local_identity_result",
+                        identity_revision: e.data.identity_revision,
+                        rsa_key_bits: e.data.rsa_key_bits,
+                        success: false,
+                        public_key_string: ""
+                    }
+                }));
             }
         }
     }
@@ -398,11 +419,17 @@ function dispatch__mainthread_onmessage_impl(e)
         g_identity_string = e.data.identity_string;
         if (g_node_frame_listener != null)
         {
-            g_node_frame_listener(JSON.stringify({message:
+            g_node_frame_listener(JSON.stringify(
             {
-                type: "local_identity_result", identity_revision: g_identity_revision,
-                rsa_key_bits: g_identity_rsa_key_bits, success: true, public_key_string: g_rsa_public_key_string
-            }}));
+                message:
+                {
+                    type: "local_identity_result",
+                    identity_revision: g_identity_revision,
+                    rsa_key_bits: g_identity_rsa_key_bits,
+                    success: true,
+                    public_key_string: g_rsa_public_key_string
+                }
+            }));
         }
 
         // wakes the connect loop if it is waiting to connect with this identity
@@ -688,7 +715,8 @@ function dispatch__mainthread_onmessage_impl(e)
             else
             {
                 // allow native sound settings to arrive before playing the connected sound
-                setTimeout( () => {
+                setTimeout(() =>
+                {
                     if (g_are_sound_effects_enabled)
                     {
                         sounds__play("connected");
@@ -702,8 +730,9 @@ function dispatch__mainthread_onmessage_impl(e)
         // use the STUN port announced by the server
 
         g_iceconfig = {
-            iceServers: Number(e.data.stun_port) > 0 ? [{
-                urls: "stun:" + g_host + ":" + e.data.stun_port,
+            iceServers: Number(e.data.stun_port) > 0 ? [
+                {
+                    urls: "stun:" + g_host + ":" + e.data.stun_port,
             }] : [],
         };
 
@@ -720,11 +749,11 @@ function dispatch__mainthread_onmessage_impl(e)
         // Opus produces 48 kHz PCM. let the browser convert it to the device rate
         try
         {
-            g_audio_context = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+            g_audio_context = new(window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
         }
         catch (sample_rate_hint_not_supported)
         {
-            g_audio_context = new (window.AudioContext || window.webkitAudioContext)();
+            g_audio_context = new(window.AudioContext || window.webkitAudioContext)();
         }
         console.log("audio_context.sampleRate" + g_audio_context.sampleRate);
 
@@ -741,7 +770,8 @@ function dispatch__mainthread_onmessage_impl(e)
 
         g_opus_decoding_sampler = new SpeexResampler(opus_decoding_sampler_channels, opus_decoding_sampler_input_rate, opus_decoding_sampler_output_rate);
 
-        g_opus_decoder_worker.postMessage({
+        g_opus_decoder_worker.postMessage(
+        {
             type: "init",
             sampleRate: opus_decoding_sampler_output_rate
         });
@@ -915,6 +945,10 @@ function dispatch__mainthread_onmessage_impl(e)
     {
         server_msg.process_remove_group_from_client_from_server(e.data.value);
     }
+    else if (e.data.type == "data_processing_worker__groups_saved")
+    {
+        groups__receive_save_result(e.data.value);
+    }
     else if (e.data.type == "data_processing_worker__group_permissions_changed")
     {
         server_msg.process_group_permissions_changed(e.data.value);
@@ -962,6 +996,10 @@ function dispatch__mainthread_onmessage_impl(e)
     else if (e.data.type == "data_processing_worker__video_stream_viewer_state_from_server")
     {
         server_msg.process_video_stream_viewer_state_from_server(e.data.value);
+    }
+    else if (e.data.type == "data_processing_worker__video_stream_viewer_feedback_from_server")
+    {
+        server_msg.process_video_stream_viewer_feedback_from_server(e.data.value);
     }
     else if (e.data.type == "data_processing_worker__video_stream_keyframe_request_from_server")
     {
@@ -1033,10 +1071,9 @@ function dispatch__mainthread_onmessage_impl(e)
 
         // update the data worker's copy of the connection keys
 
-
-
         let message_object = {
-            message: {
+            message:
+            {
                 type: "public_key_challenge_response",
                 value: msg.message.decryption_result,
                 // ask the server to resume this identity's existing session
@@ -1090,12 +1127,9 @@ function dispatch__mainthread_onmessage_impl(e)
     }
     else if (e.data.type == "data_processing_worker__force_admin_password_change")
     {
-        // prompt to replace the initial administrator password
-        let new_admin_password = prompt("The admin password set at server setup was typed in cleartext in the console. Please set a new admin password now.");
-        if (new_admin_password != null && new_admin_password != "")
+        if (G_HAS_DOM)
         {
-            let message_object = { message: { type: "change_admin_password", value: new_admin_password } };
-            connection__send_message_object(message_object);
+            utils__custom_alert("Open Server Settings > General to change the initial administrator password.");
         }
     }
     else if (e.data.type == "data_processing_worker__client_info_from_server")
@@ -1135,6 +1169,10 @@ function dispatch__mainthread_onmessage_impl(e)
             return;
         }
         server_settings_tab__apply_server_settings_values_to_tab(msg.message);
+        if (msg.message.admin_access_only === true)
+        {
+            return;
+        }
         server_settings_tab__refresh_hide_admin_flag_row_visibility();
         server_settings_tab__refresh_audio_connections_row_visibility();
         chat_files__refresh_file_upload_size_visibility();
@@ -1290,6 +1328,10 @@ function dispatch__mainthread_onmessage_impl(e)
     {
         return server_msg.process_direct_chat_message_from_server(e.data.value);
     }
+    else if (e.data.type === "data_processing_worker__offline_chat_message_result")
+    {
+        chat__finish_offline_message(e.data.value.local_message_id, e.data.value.result);
+    }
     else if (e.data.type == "data_processing_worker__offline_chat_message")
     {
         return server_msg.process_offline_chat_message_from_server(e.data.value);
@@ -1353,7 +1395,8 @@ function dispatch__mainthread_onmessage_impl(e)
         keys__set_current_channel_keys(e.data.value);
 
         // install the channel keys in the audio decoder
-        g_opus_decoder_worker.postMessage({
+        g_opus_decoder_worker.postMessage(
+        {
             type: "mainthread__channel_keys_for_opus_decoder",
             value: g_current_channel_keys
         });
@@ -1431,6 +1474,13 @@ function dispatch__mainthread_onmessage_impl(e)
     else if (e.data.type == "data_processing_worker__file_receive_chunk_from_server")
     {
         server_msg.process_file_receive_chunk_from_server_from_server(e.data.value);
+    }
+    else if (e.data.type === "data_processing_worker__file_receive_cancelled")
+    {
+        if (Number.isSafeInteger(e.data.value) && received_files.some(file => file.file_id === e.data.value))
+        {
+            chat_files__discard_receiving(e.data.value);
+        }
     }
     else if (e.data.type == "data_processing_worker__file_receive_completed_from_server")
     {

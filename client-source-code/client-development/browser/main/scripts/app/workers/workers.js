@@ -64,8 +64,11 @@ function workers__update_channel_members(message)
         {
             dpw_channel_members.set(member.client_id,
             {
-                client_id: member.client_id, channel_id: member.channel_id,
-                is_idle: member.is_idle, is_music_bot: member.is_music_bot, public_key: member.public_key
+                client_id: member.client_id,
+                channel_id: member.channel_id,
+                is_idle: member.is_idle,
+                is_music_bot: member.is_music_bot,
+                public_key: member.public_key
             });
             if (member.public_key === g_rsa_public_key_string && !member.is_music_bot)
             {
@@ -78,8 +81,11 @@ function workers__update_channel_members(message)
     {
         dpw_channel_members.set(message.client_id,
         {
-            client_id: message.client_id, channel_id: message.channel_id,
-            is_idle: message.is_idle, is_music_bot: message.is_music_bot, public_key: message.public_key
+            client_id: message.client_id,
+            channel_id: message.channel_id,
+            is_idle: message.is_idle,
+            is_music_bot: message.is_music_bot,
+            public_key: message.public_key
         });
     }
     else if (message.type === "client_disconnect")
@@ -405,8 +411,7 @@ async function workers__create_channel_keys(request)
     let member = null;
     let recipient = null;
     let message_keys = null;
-    let message_value =
-    {
+    let message_value = {
         type: "channel_keys_from_maintainer",
         channel_id: request.channel_id,
         maintainer_generation: request.maintainer_generation,
@@ -456,8 +461,7 @@ async function workers__create_channel_keys(request)
         {
             throw new Error("cannot encrypt channel keys for client " + recipient.client_id);
         }
-        message =
-        {
+        message = {
             message:
             {
                 type: "direct_chat_message",
@@ -607,7 +611,7 @@ function workers__post_attachment_result(message, request)
         {
             return;
         }
-        message.local_delivery = {id: delivery.id, session_id: delivery.session_id};
+        message.local_delivery = { id: delivery.id, session_id: delivery.session_id };
     }
     workers__post_to_main(message);
     if (delivery != null)
@@ -615,7 +619,7 @@ function workers__post_attachment_result(message, request)
         workers__post_to_main(
         {
             type: "data_processing_worker__local_delivery_accepted",
-            value: {id: delivery.id, session_id: delivery.session_id}
+            value: { id: delivery.id, session_id: delivery.session_id }
         });
     }
 }
@@ -635,13 +639,13 @@ function workers__post_file_decrypt_failure(file_id, request)
         workers__post_to_main(
         {
             type: "decrypted_frame",
-            value: JSON.stringify({message: {type: "chat_file_decrypt_failed", file_id: file_id}})
+            value: JSON.stringify({ message: { type: "chat_file_decrypt_failed", file_id: file_id } })
         });
     }
     workers__post_attachment_result(
     {
         type: "data_processing_worker__chat_file_decrypt_failed",
-        value: {message: {file_id: file_id}}
+        value: { message: { file_id: file_id } }
     }, request);
 }
 
@@ -660,13 +664,13 @@ function workers__post_picture_decrypt_failure(picture_id, request)
         workers__post_to_main(
         {
             type: "decrypted_frame",
-            value: JSON.stringify({message: {type: "chat_picture_decrypt_failed", picture_id: picture_id}})
+            value: JSON.stringify({ message: { type: "chat_picture_decrypt_failed", picture_id: picture_id } })
         });
     }
     workers__post_attachment_result(
     {
         type: "data_processing_worker__chat_picture_decrypt_failed",
-        value: {message: {picture_id: picture_id}}
+        value: { message: { picture_id: picture_id } }
     }, request);
 }
 
@@ -745,7 +749,8 @@ function workers__data_processing_worker_onmessage(e)
         g_metadata_keys = [];
         g_metadata_keys.length = 0;
         g_metadata_keys = e.data.value;
-        workers__post_to_main({
+        workers__post_to_main(
+        {
             type: "data_processing_worker__metadata_keys_accepted",
             value: null
         });
@@ -845,7 +850,8 @@ function workers__data_processing_worker_onmessage(e)
         g_my_rsa_key_object = generated_key;
         g_rsa_public_key_string = generated_public_key;
 
-        workers__post_to_main({
+        workers__post_to_main(
+        {
             type: "data_processing_worker__generate_rsa_keypair_result",
             value: g_rsa_public_key_string,
             identity_string: identity_passphrase_string,
@@ -892,7 +898,8 @@ function workers__data_processing_worker_onmessage(e)
 
         // build the message
         let notice_message_object = {
-            message: {
+            message:
+            {
                 type: "direct_chat_message",
                 purpose: "conversation",
                 value: JSON.stringify(notice_data),
@@ -903,7 +910,8 @@ function workers__data_processing_worker_onmessage(e)
         };
 
         // send the message
-        workers__post_to_main({
+        workers__post_to_main(
+        {
             type: "data_processing_worker__tell_websocket_worker_to_send_data",
             data_to_be_sent_over_websocket: keys__encrypt_all_message_data_and_convert_to_base64(JSON.stringify(notice_message_object))
         });
@@ -942,7 +950,8 @@ function workers__data_processing_worker_onmessage(e)
         }
 
         let receipt_message_object = {
-            message: {
+            message:
+            {
                 type: "direct_chat_message",
                 purpose: "seen_receipt",
                 value: JSON.stringify(receipt_data),
@@ -952,7 +961,8 @@ function workers__data_processing_worker_onmessage(e)
             }
         };
 
-        workers__post_to_main({
+        workers__post_to_main(
+        {
             type: "data_processing_worker__seen_receipt_message_result",
             seen_receipt_message_content: keys__encrypt_all_message_data_and_convert_to_base64(JSON.stringify(receipt_message_object))
         });
@@ -1012,7 +1022,8 @@ function workers__data_processing_worker_onmessage(e)
         }
 
         let message_object = {
-            message: {
+            message:
+            {
                 type: null,
                 value: null,
                 receiver_id: null,
@@ -1029,65 +1040,84 @@ function workers__data_processing_worker_onmessage(e)
 
         let data = keys__encrypt_all_message_data_and_convert_to_base64(message_json_string);
 
-        workers__post_to_main({
+        workers__post_to_main(
+        {
             type: "data_processing_worker__tell_websocket_worker_to_send_data",
             data_to_be_sent_over_websocket: data
         });
     }
     else if (e.data.type == "mainthread__create_offline_chat_message")
     {
-        // use the same direct encryption for an offline recipient. the server stores only ciphertext
-        let current_message_keys = [];
-
-        for (let i = 0; i < 4; i++)
+        try
         {
-            let single_key = {
-                key_bytes: [],
-                iv_bytes: []
+            // use the same direct encryption for an offline recipient. the server stores only ciphertext
+            let current_message_keys = [];
+
+            for (let i = 0; i < 4; i++)
+            {
+                let single_key = {
+                    key_bytes: [],
+                    iv_bytes: []
+                };
+
+                for (let ii = 0; ii < 32; ii++)
+                {
+                    let single_byte = crypto.getRandomValues(new Uint8Array(1))[0];
+                    single_key.key_bytes.push(single_byte);
+                }
+
+                for (let ii = 0; ii < 16; ii++)
+                {
+                    let single_byte = crypto.getRandomValues(new Uint8Array(1))[0];
+                    single_key.iv_bytes.push(single_byte);
+                }
+
+                current_message_keys.push(single_key);
+            }
+
+            let message_value_object = {
+                type: "direct_chat_message",
+                value: e.data.chat_message_value
             };
 
-            for (let ii = 0; ii < 32; ii++)
+            let message_data = keys__seal_direct_content(e.data.receiver_public_key, current_message_keys, keys__encrypt_direct_content(current_message_keys, JSON.stringify(message_value_object)));
+            if (message_data == null)
             {
-                let single_byte = crypto.getRandomValues(new Uint8Array(1))[0];
-                single_key.key_bytes.push(single_byte);
+                throw new Error("Offline encryption failed");
             }
 
-            for (let ii = 0; ii < 16; ii++)
-            {
-                let single_byte = crypto.getRandomValues(new Uint8Array(1))[0];
-                single_key.iv_bytes.push(single_byte);
-            }
+            let message_object = {
+                message:
+                {
+                    type: "offline_chat_message",
+                    local_message_id: e.data.local_message_id,
+                    value: JSON.stringify(message_data),
+                    recipient_identity_hash: e.data.recipient_identity_hash
+                }
+            };
 
-            current_message_keys.push(single_key);
+            let message_json_string = connection__process_message_before_sending(message_object);
+
+            let data = keys__encrypt_all_message_data_and_convert_to_base64(message_json_string);
+
+            if (!data)
+            {
+                throw new Error("Offline message preparation failed");
+            }
+            workers__post_to_main(
+            {
+                type: "data_processing_worker__tell_websocket_worker_to_send_data",
+                data_to_be_sent_over_websocket: data
+            });
         }
-
-        let message_value_object = {
-            type: "direct_chat_message",
-            value: e.data.chat_message_value
-        };
-
-        let message_data = keys__seal_direct_content(e.data.receiver_public_key, current_message_keys, keys__encrypt_direct_content(current_message_keys, JSON.stringify(message_value_object)));
-        if (message_data == null)
+        catch (error)
         {
-            return;
+            workers__post_to_main(
+            {
+                type: "data_processing_worker__offline_chat_message_result",
+                value: { local_message_id: e.data.local_message_id, result: "failed" }
+            });
         }
-
-        let message_object = {
-            message: {
-                type: "offline_chat_message",
-                value: JSON.stringify(message_data),
-                recipient_identity_hash: e.data.recipient_identity_hash
-            }
-        };
-
-        let message_json_string = connection__process_message_before_sending(message_object);
-
-        let data = keys__encrypt_all_message_data_and_convert_to_base64(message_json_string);
-
-        workers__post_to_main({
-            type: "data_processing_worker__tell_websocket_worker_to_send_data",
-            data_to_be_sent_over_websocket: data
-        });
     }
     else if (e.data.type == "mainthread__create_direct_chat_picture")
     {
@@ -1100,7 +1130,8 @@ function workers__data_processing_worker_onmessage(e)
     else if (e.data.type == "mainthread__create_channel_chat_message")
     {
         let message_object = {
-            message: {
+            message:
+            {
                 type: "channel_chat_message",
                 value: "",
                 receiver_id: parseInt(e.data.current_channel_id),
@@ -1117,7 +1148,8 @@ function workers__data_processing_worker_onmessage(e)
         let message_json_string = connection__process_message_before_sending(message_object);
         let data = keys__encrypt_all_message_data_and_convert_to_base64(message_json_string);
 
-        workers__post_to_main({
+        workers__post_to_main(
+        {
             type: "data_processing_worker__tell_websocket_worker_to_send_data",
             data_to_be_sent_over_websocket: data
         });
@@ -1146,7 +1178,8 @@ function workers__data_processing_worker_onmessage(e)
         }
 
         let msg = {
-            message : {
+            message:
+            {
                 picture_id: e.data.picture_id,
                 client_id: e.data.sender_id,
                 value: null,
@@ -1159,17 +1192,24 @@ function workers__data_processing_worker_onmessage(e)
         // Node sends the decrypted picture to the page
         if (dpw_forward_frames == true)
         {
-            workers__post_to_main({ type: "decrypted_frame", value: JSON.stringify({
-                message: {
-                    type: "direct_chat_picture_decrypted",
-                    picture_id: e.data.picture_id,
-                    client_id: e.data.sender_id,
-                    decrypted_base64_picture: decrypted_base64_picture_sanitized
-                }
-            }) });
+            workers__post_to_main(
+            {
+                type: "decrypted_frame",
+                value: JSON.stringify(
+                {
+                    message:
+                    {
+                        type: "direct_chat_picture_decrypted",
+                        picture_id: e.data.picture_id,
+                        client_id: e.data.sender_id,
+                        decrypted_base64_picture: decrypted_base64_picture_sanitized
+                    }
+                })
+            });
         }
 
-        workers__post_to_main({
+        workers__post_to_main(
+        {
             type: "data_processing_worker__direct_chat_picture",
             value: msg
         });
@@ -1195,13 +1235,16 @@ function workers__data_processing_worker_onmessage(e)
             workers__post_to_main(
             {
                 type: "decrypted_frame",
-                value: JSON.stringify({message:
+                value: JSON.stringify(
                 {
-                    type: "channel_chat_picture_decrypted",
-                    picture_id: e.data.picture_id,
-                    client_id: e.data.sender_id,
-                    decrypted_base64_picture: picture
-                }})
+                    message:
+                    {
+                        type: "channel_chat_picture_decrypted",
+                        picture_id: e.data.picture_id,
+                        client_id: e.data.sender_id,
+                        decrypted_base64_picture: picture
+                    }
+                })
             });
         }
         workers__post_attachment_result(
@@ -1228,7 +1271,8 @@ function workers__data_processing_worker_onmessage(e)
 
         if (file_header == null || data_for_upload_process == null)
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__chat_file_send_failed",
                 local_message_id: e.data.local_message_id,
                 reason: "could not encrypt the file for this receiver"
@@ -1236,10 +1280,12 @@ function workers__data_processing_worker_onmessage(e)
             return;
         }
 
-        workers__post_to_main({
+        workers__post_to_main(
+        {
             type: "data_processing_worker__direct_chat_file_to_be_uploaded_by_parts",
             data_for_upload_process: data_for_upload_process,
-            extra_data: {
+            extra_data:
+            {
                 receiver_id: parseInt(e.data.chat_message_receiver_id),
                 local_message_id: e.data.local_message_id,
                 file_header: file_header
@@ -1262,10 +1308,12 @@ function workers__data_processing_worker_onmessage(e)
             return;
         }
 
-        workers__post_to_main({
+        workers__post_to_main(
+        {
             type: "data_processing_worker__channel_chat_file_to_be_uploaded_by_parts",
             data_for_upload_process: data_for_upload_process,
-            extra_data: {
+            extra_data:
+            {
                 receiver_id: parseInt(e.data.current_channel_id),
                 local_message_id: e.data.local_message_id,
                 file_header: file_header
@@ -1290,7 +1338,8 @@ function workers__data_processing_worker_onmessage(e)
         }
 
         let msg = {
-            message: {
+            message:
+            {
                 file_id: e.data.file_id,
                 client_id: e.data.sender_id,
                 file: file
@@ -1300,17 +1349,24 @@ function workers__data_processing_worker_onmessage(e)
         // Node sends the decrypted file to the page
         if (dpw_forward_frames == true)
         {
-            workers__post_to_main({ type: "decrypted_frame", value: JSON.stringify({
-                message: {
-                    type: "direct_chat_file_decrypted",
-                    file_id: e.data.file_id,
-                    client_id: e.data.sender_id,
-                    file: file
-                }
-            }) });
+            workers__post_to_main(
+            {
+                type: "decrypted_frame",
+                value: JSON.stringify(
+                {
+                    message:
+                    {
+                        type: "direct_chat_file_decrypted",
+                        file_id: e.data.file_id,
+                        client_id: e.data.sender_id,
+                        file: file
+                    }
+                })
+            });
         }
 
-        workers__post_to_main({
+        workers__post_to_main(
+        {
             type: "data_processing_worker__direct_chat_file",
             value: msg
         });
@@ -1337,19 +1393,25 @@ function workers__data_processing_worker_onmessage(e)
             workers__post_to_main(
             {
                 type: "decrypted_frame",
-                value: JSON.stringify({message:
+                value: JSON.stringify(
                 {
-                    type: "channel_chat_file_decrypted",
-                    file_id: e.data.file_id,
-                    client_id: e.data.sender_id,
-                    file: file
-                }})
+                    message:
+                    {
+                        type: "channel_chat_file_decrypted",
+                        file_id: e.data.file_id,
+                        client_id: e.data.sender_id,
+                        file: file
+                    }
+                })
             });
         }
-        workers__post_attachment_result({
+        workers__post_attachment_result(
+        {
             type: "data_processing_worker__channel_chat_file",
-            value: {
-                message: {
+            value:
+            {
+                message:
+                {
                     file_id: e.data.file_id,
                     client_id: e.data.sender_id,
                     file: file
@@ -1451,7 +1513,7 @@ function workers__receive_local_transfer(message)
         {
             getScope: function()
             {
-                return {session_id: dpw_local_session_id, generation: dpw_connection_generation};
+                return { session_id: dpw_local_session_id, generation: dpw_connection_generation };
             },
             setTimer: setTimeout,
             clearTimer: clearTimeout,
@@ -1460,7 +1522,7 @@ function workers__receive_local_transfer(message)
                 workers__post_to_main(
                 {
                     type: "data_processing_worker__local_transfer_ack",
-                    value: {message: acknowledgement}
+                    value: { message: acknowledgement }
                 });
             },
             onFailure: function(metadata, reason)
@@ -1469,17 +1531,17 @@ function workers__receive_local_transfer(message)
                 {
                     return;
                 }
-                const message = {reason: metadata.content_type.endsWith("_file_decrypted") ? "could not receive this file" : "could not receive this picture"};
+                const message = { reason: metadata.content_type.endsWith("_file_decrypted") ? "could not receive this file" : "could not receive this picture" };
                 message[metadata.key] = metadata.id;
                 workers__post_to_main(
                 {
                     type: metadata.content_type.endsWith("_file_decrypted") ? "data_processing_worker__chat_file_decrypt_failed" : "data_processing_worker__chat_picture_decrypt_failed",
-                    value: {message: message}
+                    value: { message: message }
                 });
             },
             onFrame: function(text, frame)
             {
-                workers__process_received_frame({data: {is_plaintext: true, value: text}}, frame);
+                workers__process_received_frame({ data: { is_plaintext: true, value: text } }, frame);
             }
         });
     }
@@ -1507,7 +1569,8 @@ function workers__process_received_frame(e, parsed_local_frame)
 
         if (announced_minimum_bits != null)
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__rsa_key_too_weak",
                 minimum_rsa_key_bits: announced_minimum_bits
             });
@@ -1550,7 +1613,7 @@ function workers__process_received_frame(e, parsed_local_frame)
         {
             return;
         }
-        dpw_local_delivery_scope = {value: {id: delivery.id, session_id: delivery.session_id}, outputs: 0};
+        dpw_local_delivery_scope = { value: { id: delivery.id, session_id: delivery.session_id }, outputs: 0 };
     }
     if (msg.local_sender != null && (!trusted_loopback || !workers__is_local_delivery_current(msg.local_delivery)))
     {
@@ -1566,7 +1629,7 @@ function workers__process_received_frame(e, parsed_local_frame)
         }
         if (typeof state.session_id === "string" && dpw_local_session_id !== state.session_id)
         {
-            workers__data_processing_worker_onmessage({data: {type: "mainthread_reset_data"}});
+            workers__data_processing_worker_onmessage({ data: { type: "mainthread_reset_data" } });
             dpw_local_session_id = state.session_id;
         }
         g_rsa_public_key_string = state.public_key_string;
@@ -1667,7 +1730,7 @@ function workers__process_received_frame(e, parsed_local_frame)
         dpw_keepalive_last_reply = performance.now();
         if (dpw_socket_port == null)
         {
-            workers__post_to_main({type: "data_processing_worker__connection_activity"});
+            workers__post_to_main({ type: "data_processing_worker__connection_activity" });
         }
     }
 
@@ -1690,14 +1753,15 @@ function workers__process_received_frame(e, parsed_local_frame)
         if (state != null && (state.state === "idle" || state.state === "error"))
         {
             // reset here before the next login burst can reach this worker
-            workers__data_processing_worker_onmessage({data: {type: "mainthread_reset_data"}});
+            workers__data_processing_worker_onmessage({ data: { type: "mainthread_reset_data" } });
             dpw_local_session_id = "";
         }
         else if (state != null && state.state === "connecting")
         {
             g_is_authenticated = false;
         }
-        workers__post_to_main({
+        workers__post_to_main(
+        {
             type: "data_processing_worker__loopback_status",
             value: msg.message.value
         });
@@ -1714,7 +1778,8 @@ function workers__process_received_frame(e, parsed_local_frame)
             workers__apply_channel_key_policy(msg.message);
 
             // let the policy handler select fields from the full message
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__authentication_status",
                 is_idle_mode_allowed: msg.message.is_idle_mode_allowed,
                 policy: msg.message,
@@ -1731,7 +1796,8 @@ function workers__process_received_frame(e, parsed_local_frame)
             // keep the audio data channel for voice or bot playback. microphone permission is separate
             if (msg.message.is_voice_chat_active == true || msg.message.is_music_bot_audio_active == true)
             {
-                workers__post_to_main({
+                workers__post_to_main(
+                {
                     type: "data_processing_worker__audio_enabled",
                     value: true,
                     client_voice_allowed: msg.message.is_voice_chat_active == true,
@@ -1745,7 +1811,8 @@ function workers__process_received_frame(e, parsed_local_frame)
     // the resume response arrives before authentication_status
     if (msg.message.type == "fast_reconnect_ok")
     {
-        workers__post_to_main({
+        workers__post_to_main(
+        {
             type: "data_processing_worker__fast_reconnect_ok",
             value: msg
         });
@@ -1754,7 +1821,8 @@ function workers__process_received_frame(e, parsed_local_frame)
 
     if (msg.message.type == "datachannel_cooldown")
     {
-        workers__post_to_main({
+        workers__post_to_main(
+        {
             type: "data_processing_worker__datachannel_cooldown",
             value: msg
         });
@@ -1773,7 +1841,8 @@ function workers__process_received_frame(e, parsed_local_frame)
 
             msg.message.decryption_result = decryption_result;
 
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__public_key_challenge_from_server",
                 value: msg
             });
@@ -1781,7 +1850,8 @@ function workers__process_received_frame(e, parsed_local_frame)
         }
         else
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__authentication_status",
                 value: "fail"
             });
@@ -1796,7 +1866,8 @@ function workers__process_received_frame(e, parsed_local_frame)
             {
                 dpw_keepalive_last_reply = performance.now();
             }
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__connection_check_response",
                 received_at: Date.now(),
                 ping_ms: dpw_socket_port == null ? null : Math.round(dpw_keepalive_last_reply - dpw_keepalive_sent_at),
@@ -1805,56 +1876,64 @@ function workers__process_received_frame(e, parsed_local_frame)
         }
         else if (msg.message.type == "client_list")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__client_list_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "client_avatar")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__client_avatar_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "avatar_changed")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__avatar_changed_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "poke")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__poke_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "access_denied")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__access_denied_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "channel_description")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__channel_description_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "force_admin_password_change")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__force_admin_password_change",
                 value: msg
             });
         }
         else if (msg.message.type == "server_settings_values")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__server_settings_values_from_server",
                 value: msg
             });
@@ -1873,7 +1952,8 @@ function workers__process_received_frame(e, parsed_local_frame)
         }
         else if (msg.message.type == "admin_log")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__admin_log_from_server",
                 value: msg
             });
@@ -1884,7 +1964,8 @@ function workers__process_received_frame(e, parsed_local_frame)
         }
         else if (msg.message.type == "admin_status")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__admin_status",
                 value: msg.message
             });
@@ -1893,7 +1974,8 @@ function workers__process_received_frame(e, parsed_local_frame)
         {
             workers__apply_keepalive_policy(msg.message);
             workers__apply_channel_key_policy(msg.message);
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__server_policy_from_server",
                 value: msg
             });
@@ -1904,30 +1986,42 @@ function workers__process_received_frame(e, parsed_local_frame)
         }
         else if (msg.message.type == "client_info")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__client_info_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "channel_full")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__channel_full_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "channel_list")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__channel_list_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "icon_list")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__icon_list_from_server",
                 value: msg
+            });
+        }
+        else if (msg.message.type == "groups_saved")
+        {
+            workers__post_to_main(
+            {
+                type: "data_processing_worker__groups_saved",
+                value: msg.message
             });
         }
         else if (msg.message.type == "group_permissions_changed")
@@ -1940,105 +2034,120 @@ function workers__process_received_frame(e, parsed_local_frame)
         }
         else if (msg.message.type == "group_list")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__group_list_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "identity_list")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__identity_list_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "icon_add")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__icon_add_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "group_add_to_client")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__group_add_to_client_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "remove_group_from_client")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__remove_group_from_client_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "client_country_code_changed")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__client_country_code_changed_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "typing_indicator")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__typing_indicator_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "stored_clients_list")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__stored_clients_list_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "group_add")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__group_add_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "group_delete")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__group_delete_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "icon_delete")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__icon_delete_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "group_icon_changed")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__group_icon_changed_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "channel_icon_changed")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__channel_icon_changed_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "start_song_stream")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__start_song_stream_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "stop_song_stream")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__stop_song_stream_from_server",
                 value: msg
             });
@@ -2060,6 +2169,10 @@ function workers__process_received_frame(e, parsed_local_frame)
         {
             workers__post_to_main({ type: "data_processing_worker__video_stream_viewer_state_from_server", value: msg });
         }
+        else if (msg.message.type == "video_stream_viewer_feedback")
+        {
+            workers__post_to_main({ type: "data_processing_worker__video_stream_viewer_feedback_from_server", value: msg });
+        }
         else if (msg.message.type == "video_stream_keyframe_request")
         {
             workers__post_to_main({ type: "data_processing_worker__video_stream_keyframe_request_from_server", value: msg });
@@ -2070,70 +2183,80 @@ function workers__process_received_frame(e, parsed_local_frame)
         }
         else if (msg.message.type == "chat_message_delete")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__chat_message_delete_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "chat_message_edit")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__chat_message_edit_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "server_chat_message_id_for_local_message_id")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__server_chat_message_id_for_local_message_id_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "channel_join")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__channel_join_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "client_role_add")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__client_role_add_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "client_connect")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__client_connect_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "client_disconnect")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__client_disconnect_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "client_rename")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__client_rename_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "audio_state_of_single_client")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__audio_state_of_single_client_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "current_channel_active_microphone_usage")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__current_channel_active_microphone_usage_from_server",
                 value: msg
             });
@@ -2173,70 +2296,80 @@ function workers__process_received_frame(e, parsed_local_frame)
         }
         else if (msg.message.type == "sdp_offer")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__sdp_offer_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "ice_candidate")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__ice_candidate_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "server_info_broadcast")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__server_info_broadcast_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "channel_edit")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__channel_edit_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "client_going_to_idle_mode")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__client_going_to_idle_mode",
                 value: msg
             });
         }
         else if (msg.message.type == "client_coming_back_from_idle_mode")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__client_coming_back_from_idle_mode",
                 value: msg
             });
         }
         else if (msg.message.type == "channel_delete")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__channel_delete_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "channel_create")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__channel_create_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "channel_chat_picture_metadata")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__channel_chat_picture_metadata",
                 value: msg
             });
         }
         else if (msg.message.type == "direct_chat_picture_metadata")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__direct_chat_picture_metadata",
                 value: msg
             });
@@ -2251,10 +2384,11 @@ function workers__process_received_frame(e, parsed_local_frame)
             }
             if (dpw_forward_frames === true)
             {
-                workers__post_to_main({type: "decrypted_frame", value: JSON.stringify(msg)});
+                workers__post_to_main({ type: "decrypted_frame", value: JSON.stringify(msg) });
             }
 
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__channel_chat_file_metadata",
                 value: msg
             });
@@ -2274,21 +2408,24 @@ function workers__process_received_frame(e, parsed_local_frame)
                 }
             }
 
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__direct_chat_file_metadata",
                 value: msg
             });
         }
         else if (msg.message.type == "file_send_error")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__file_send_error_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "channel_maintainer_id")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__channel_maintainer_id",
                 value: msg
             });
@@ -2302,7 +2439,7 @@ function workers__process_received_frame(e, parsed_local_frame)
                 msg.message.value = null;
                 if (dpw_forward_frames === true)
                 {
-                    workers__post_to_main({type: "decrypted_frame", value: JSON.stringify(msg)});
+                    workers__post_to_main({ type: "decrypted_frame", value: JSON.stringify(msg) });
                 }
                 workers__post_to_main(
                 {
@@ -2320,7 +2457,8 @@ function workers__process_received_frame(e, parsed_local_frame)
                 {
                     return;
                 }
-                workers__post_to_main({
+                workers__post_to_main(
+                {
                     type: "data_processing_worker__direct_chat_message",
                     value: msg
                 });
@@ -2347,7 +2485,7 @@ function workers__process_received_frame(e, parsed_local_frame)
 
             if (some_json.type == "direct_chat_message")
             {
-                some_json.value = some_json.value; 
+                some_json.value = some_json.value;
             }
 
             // content that does not match the purpose named by the sender is dropped
@@ -2371,9 +2509,18 @@ function workers__process_received_frame(e, parsed_local_frame)
                 workers__post_to_main({ type: "decrypted_frame", value: JSON.stringify(msg) });
             }
 
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__direct_chat_message",
                 value: msg
+            });
+        }
+        else if (msg.message.type === "offline_chat_message_result")
+        {
+            workers__post_to_main(
+            {
+                type: "data_processing_worker__offline_chat_message_result",
+                value: msg.message
             });
         }
         else if (msg.message.type == "offline_chat_message")
@@ -2381,7 +2528,8 @@ function workers__process_received_frame(e, parsed_local_frame)
             // loopback: node already decrypted this, so just pass it on
             if (msg.message.some_json != null)
             {
-                workers__post_to_main({
+                workers__post_to_main(
+                {
                     type: "data_processing_worker__offline_chat_message",
                     value: msg
                 });
@@ -2415,44 +2563,58 @@ function workers__process_received_frame(e, parsed_local_frame)
                 workers__post_to_main({ type: "decrypted_frame", value: JSON.stringify(msg) });
             }
 
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__offline_chat_message",
                 value: msg
             });
         }
         else if (msg.message.type == "image_sent_status")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__image_sent_status_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "call")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__call_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "music_bot_song_list")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__music_bot_song_list_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "file_send_success")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__file_send_success_from_server",
                 value: msg
             });
         }
         else if (msg.message.type == "file_receive_chunk")
         {
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__file_receive_chunk_from_server",
                 value: msg
+            });
+        }
+        else if (msg.message.type === "file_receive_cancelled")
+        {
+            workers__post_to_main(
+            {
+                type: "data_processing_worker__file_receive_cancelled",
+                value: msg.message.server_chat_message_id
             });
         }
         else if (msg.message.type == "file_receive_completed")
@@ -2462,7 +2624,8 @@ function workers__process_received_frame(e, parsed_local_frame)
                 // wait for main thread decryption before acknowledging this local delivery
                 dpw_local_delivery_scope.deferred = true;
             }
-            workers__post_to_main({
+            workers__post_to_main(
+            {
                 type: "data_processing_worker__file_receive_completed_from_server",
                 value: msg
             });
@@ -2503,7 +2666,7 @@ function workers__finish_upload_send(sent)
     websocket_upload_pending = null;
     if (pending != null)
     {
-        pending.reply_port.postMessage({sent: sent});
+        pending.reply_port.postMessage({ sent: sent });
         pending.reply_port.close();
     }
 }
@@ -2562,9 +2725,7 @@ function workers__websocket_worker_onmessage(e)
             {
                 websocket_instance.close();
             }
-            catch (close_error)
-            {
-            }
+            catch (close_error) {}
         }
 
         if (websocket_data_port != null)
@@ -2587,20 +2748,21 @@ function workers__websocket_worker_onmessage(e)
 
         websocket_instance = new WebSocket(e.data.value.connection_string);
 
-        websocket_instance.addEventListener('message', function (event)
+        websocket_instance.addEventListener('message', function(event)
         {
             if (generation != websocket_generation)
             {
                 return;
             }
 
-            workers__deliver_socket_event({
+            workers__deliver_socket_event(
+            {
                 type: "websocket_worker_onmessage",
                 value: event.data
             });
         });
 
-        websocket_instance.onclose = function (event)
+        websocket_instance.onclose = function(event)
         {
             if (generation != websocket_generation)
             {
@@ -2610,7 +2772,7 @@ function workers__websocket_worker_onmessage(e)
             const code = event != null && typeof event.code === "number" ? event.code : 0;
             const peer_reason = event != null && typeof event.reason === "string" ? event.reason : "";
             const was_clean = event != null && event.wasClean === true;
-            console.warn("websocket closed", {code: code, reason: peer_reason, wasClean: was_clean});
+            console.warn("websocket closed", { code: code, reason: peer_reason, wasClean: was_clean });
             workers__deliver_socket_event(
             {
                 type: "websocket_worker_onclose",
@@ -2621,7 +2783,7 @@ function workers__websocket_worker_onmessage(e)
             });
         };
 
-        websocket_instance.onerror = function (error)
+        websocket_instance.onerror = function(error)
         {
             if (generation != websocket_generation)
             {
@@ -2632,13 +2794,14 @@ function workers__websocket_worker_onmessage(e)
             let error_code = (error != null && typeof error.code === "string") ? error.code : "";
 
             console.error("websocket error event" + (error_code !== "" ? " (" + error_code + ")" : ""));
-            workers__deliver_socket_event({
+            workers__deliver_socket_event(
+            {
                 type: "websocket_worker_onerror",
                 error_code: error_code
             });
         }
 
-        websocket_instance.onopen = function ()
+        websocket_instance.onopen = function()
         {
             if (generation != websocket_generation)
             {
@@ -2655,7 +2818,7 @@ function workers__websocket_worker_onmessage(e)
         {
             if (e.data.reply_port != null)
             {
-                e.data.reply_port.postMessage({sent: false});
+                e.data.reply_port.postMessage({ sent: false });
                 e.data.reply_port.close();
             }
             return;
@@ -2665,12 +2828,11 @@ function workers__websocket_worker_onmessage(e)
             // the page waits for this acknowledgement before creating the next chunk
             if (websocket_upload_pending != null)
             {
-                e.data.reply_port.postMessage({sent: false});
+                e.data.reply_port.postMessage({ sent: false });
                 e.data.reply_port.close();
                 return;
             }
-            websocket_upload_pending =
-            {
+            websocket_upload_pending = {
                 value: e.data.value,
                 reply_port: e.data.reply_port,
                 generation: websocket_generation,

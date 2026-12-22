@@ -51,10 +51,10 @@ install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/cJSON-LICENSE.txt" DESTINATION licens
 # Build the local Mbed TLS copy with only the primitives needed by the client.
 set(desktop_mbedtls_sources camellia chacha20 aes aesni aesce asn1parse asn1write base64 bignum bignum_core bignum_mod bignum_mod_raw
     constant_time ctr_drbg entropy entropy_poll hkdf md oid platform platform_util rsa rsa_alt_helpers sha256)
-list(TRANSFORM desktop_mbedtls_sources PREPEND "${DESKTOP_THIRD_PARTY}/mbedtls-3.6.6/library/")
+list(TRANSFORM desktop_mbedtls_sources PREPEND "${DESKTOP_THIRD_PARTY}/mbedtls-3.6.8/library/")
 list(TRANSFORM desktop_mbedtls_sources APPEND ".c")
 add_library(lemon_desktop_crypto_library SHARED ${desktop_mbedtls_sources})
-target_include_directories(lemon_desktop_crypto_library PUBLIC "${DESKTOP_THIRD_PARTY}/mbedtls-3.6.6/include" "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(lemon_desktop_crypto_library PUBLIC "${DESKTOP_THIRD_PARTY}/mbedtls-3.6.8/include" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(lemon_desktop_crypto_library PUBLIC MBEDTLS_CONFIG_FILE="desktop_mbedtls_config.h")
 set_target_properties(lemon_desktop_crypto_library PROPERTIES PREFIX "" OUTPUT_NAME "lemon-crypto" WINDOWS_EXPORT_ALL_SYMBOLS ON)
 if(WIN32)
@@ -63,7 +63,7 @@ endif()
 add_library(lemon_desktop_identity_keygen STATIC identity_keygen.c)
 set_target_properties(lemon_desktop_identity_keygen PROPERTIES POSITION_INDEPENDENT_CODE ON)
 install(TARGETS lemon_desktop_crypto_library RUNTIME DESTINATION . LIBRARY DESTINATION .)
-install(FILES "${DESKTOP_THIRD_PARTY}/mbedtls-3.6.6/LICENSE" DESTINATION licenses RENAME MbedTLS.txt)
+install(FILES "${DESKTOP_THIRD_PARTY}/mbedtls-3.6.8/LICENSE" DESTINATION licenses RENAME MbedTLS.txt)
 
 # Bounds-aware parsing for every desktop font, including local custom fonts.
 set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)

@@ -1,3 +1,5 @@
+// this file declares the connection form and identity controls
+
 #ifndef LEMON_DESKTOP_UI_CONNECTION_H
 #define LEMON_DESKTOP_UI_CONNECTION_H
 

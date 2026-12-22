@@ -16,9 +16,11 @@ another version of a formatting tool do not belong in a commit.
    the disk.
 3. Commit.
 
-The script formats every C, C++, Java and JavaScript file that differs from the last commit or is new. It does not format
-files in folders named `third-party`, `vendor` or `legacy-reference`, the Node.js headers in `nodejs-mobile-include`,
-build output, links, empty files and the files that Git ignores. It needs Python 3.8 or newer and Git.
+The script formats new and changed C, C++, Java and JavaScript files. It needs Python 3.8 or newer and Git.
+
+Both formatting commands include the server's modified WebSocket library in
+`server-source-code/main-server/third-party/theldus-websocket`. They skip all other bundled libraries,
+`vendor`, `legacy-reference`, `nodejs-mobile-include`, build output, links, empty files and files that Git ignores.
 
 `--check` lists the files that would change and changes nothing. It ends with exit code 1 when a file would change,
 so it can serve as a Git pre-commit hook, for example as this `.git/hooks/pre-commit` file.

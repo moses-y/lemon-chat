@@ -1,10 +1,7 @@
-// this file accepts chat WebSocket connections, receives and decrypts messages,
-// and passes them to base.c to choose the request handler. It also checks connection
-// timeouts. client_session.c manages the client's record, which can stay in use
-// when a reconnect replaces the WebSocket connection
+// this file handles chat connections and incoming messages
+
 #include "chat_websocket.h"
 #include "integrations/tailscale.h"
-
 #include "core/client_session.h"
 #include "core/administration.h"
 #include "definitions.h"
@@ -13,7 +10,6 @@
 #include "../third-party/eteran-cvector/cvector.h"
 #include "base.h"
 #include "msg/client/client_msg.h"
-
 #include "memory_manager.h"
 #include "clib/clib.h"
 #include "util.h"
@@ -23,13 +19,166 @@
 #include "core/server_logs.h"
 #include "ip_tools.h"
 
-// declarations
+// static function declarations
 static int64 _chat_websocket_internal__get_client_index(ws_cli_conn_t *p_ws_connection);
 static void _chat_websocket_internal__onopen(ws_cli_conn_t *client);
 static void _chat_websocket_internal__onclose(ws_cli_conn_t *websocket);
-static void _chat_websocket_internal__onmessage(ws_cli_conn_t *websocket, ubyte *base64_to_process_and_decrypt, uint64 size, int type);
-static void _chat_websocket_internal__onmessage_long(ws_cli_conn_t *websocket, ubyte *data, unsigned long size, int type);
-static boole _chat_websocket_internal__has_connection_timed_out(client_t *client, uint64 now);
+static void _chat_websocket_internal__onmessage(ws_cli_conn_t *websocket, uint8 *base64_to_process_and_decrypt, uint64 size, int64 type);
+static boole _chat_websocket_internal__has_connection_timed_out(client_t *client, uint64 now_ms);
+
+/**
+ * @brief this is function used that is used as an entry point for websocket thread
+ *
+ * @param void* argument -> unused thread argument
+ *
+ * @return void* -> NULL_POINTER when the thread finishes
+ */
+void *chat_websocket__listen_thread(void *argument)
+{
+    struct ws_events evs = { 0 };
+
+    (void)argument;
+
+    // choose forwarded ip mode
+    if (g_server_settings.is_tailscale_funnel_enabled == TRUE && tailscale__is_ready() == TRUE)
+    {
+        ws_set_forwarded_ip_mode(WS_FORWARDED_IP_FUNNEL);
+    }
+    else if (g_server_settings.is_stunnel_enabled == TRUE)
+    {
+        ws_set_forwarded_ip_mode(WS_FORWARDED_IP_STUNNEL);
+    }
+    else
+    {
+        ws_set_forwarded_ip_mode(WS_FORWARDED_IP_NONE);
+    }
+
+    // set the callbacks
+    evs.onopen = &_chat_websocket_internal__onopen;
+    evs.onclose = &_chat_websocket_internal__onclose;
+    evs.onmessage = &_chat_websocket_internal__onmessage;
+
+    // start the listener
+    if (ws_socket(&evs, g_server_settings.websocket_port, 1, 2000) != 0)
+    {
+        exit(EXIT_FAILURE);
+    }
+
+    // notify the Android wrapper
+    RUNTIME_ANDROID puts("LEMON_ANDROID_READY");
+    RUNTIME_ANDROID fflush(stdout);
+    return NULL_POINTER;
+}
+
+/**
+ * @brief disconnects clients whose connection checks have expired
+ *
+ * @param void* argument -> unused thread argument
+ *
+ * @return void* -> NULL_POINTER when the thread finishes
+ */
+void *chat_websocket__check_connections_thread(void *argument)
+{
+    uint64 upload_now = 0;
+    uint64 timestamp_now = 0;
+    uint64 i = 0;
+    int64 *marked_client_ids_for_disconnect = NULL_POINTER;
+    int64 number_of_marked_clients = 0;
+    boole send_websocket_ping = FALSE;
+    client_t *client = NULL_POINTER;
+
+    (void)argument;
+
+    // allocate the id list
+    marked_client_ids_for_disconnect = (int64 *)memorymanager__allocate(sizeof(int64) * g_server_settings.max_client_count, MEMALLOC_MARKED_CLIENT_INDICES);
+    if (marked_client_ids_for_disconnect == NULL_POINTER)
+    {
+        fprintf(stderr, "Unable to reserve heartbeat storage; reduce server_slots.\n");
+        exit(EXIT_FAILURE);
+    }
+
+    // repeat every 15 seconds
+    for (;;)
+    {
+        // read the time
+        timestamp_now = util__get_timestamp_ms();
+
+        DBG_CONNECTION_CHECK_THREAD log_info("%s", "chat_websocket__check_connections_thread tick");
+
+        // check inactive connections
+        clib__read_lock(&g_clients_global_rwlock_guard);
+        send_websocket_ping = g_server_settings.is_websocket_ping_active;
+        clib__unlock(&g_clients_global_rwlock_guard);
+
+        // send websocket pings
+        if (send_websocket_ping == TRUE)
+        {
+            ws_ping(0, 3);
+        }
+
+        // clib__null_memory(marked_client_ids_for_disconnect, sizeof(int32) * g_server_settings.max_client_count);
+        number_of_marked_clients = 0;
+
+        // mark timed out clients
+        clib__read_lock(&g_clients_global_rwlock_guard);
+
+        for (i = 0; i < g_server_settings.max_client_count; i++)
+        {
+            if (_chat_websocket_internal__has_connection_timed_out(&g_clients_array[i], timestamp_now) == TRUE)
+            {
+                marked_client_ids_for_disconnect[number_of_marked_clients] = i;
+                number_of_marked_clients++;
+            }
+        }
+
+        clib__unlock(&g_clients_global_rwlock_guard);
+
+        // disconnect marked clients
+        if (number_of_marked_clients > 0)
+        {
+            // lock clients and channels
+            clib__write_lock(&g_clients_global_rwlock_guard);
+            clib__write_lock(&g_channels_global_rwlock_guard);
+
+            // check each marked client
+            for (i = 0; i < number_of_marked_clients; i++)
+            {
+                client = &g_clients_array[marked_client_ids_for_disconnect[i]];
+
+                // recheck the current session
+                if (_chat_websocket_internal__has_connection_timed_out(client, util__get_timestamp_ms()) == FALSE)
+                {
+                    continue;
+                }
+
+                // close the socket too
+                server_logs__client_disconnect_reason(client, client->is_authenticated == TRUE ? "client inactivity timeout" : "authentication timeout");
+                client_session__close_websocket_connection(marked_client_ids_for_disconnect[i], FALSE);
+                client_session__process_client_disconnect(marked_client_ids_for_disconnect[i]);
+            }
+
+            // unlock channels and clients
+            clib__unlock(&g_channels_global_rwlock_guard);
+            clib__unlock(&g_clients_global_rwlock_guard);
+        }
+
+        // remove expired uploads
+        upload_now = 0;
+        util__get_monotonic_ms(&upload_now);
+        clib__write_lock(&g_clients_global_rwlock_guard);
+        for (i = 0; i < g_server_settings.max_client_count; i++)
+        {
+            client_msg__attachments__expire_upload(&g_clients_array[i], upload_now);
+        }
+        clib__unlock(&g_clients_global_rwlock_guard);
+
+        // rate-limited inside to one purge per day
+        server_logs__purge_tick();
+
+        // check again after 15 seconds on every platform
+        sleep(15);
+    }
+}
 
 /**
  * @brief finds which slot of g_clients_array holds a given websocket connection
@@ -140,8 +289,7 @@ static void _chat_websocket_internal__onopen(ws_cli_conn_t *client)
         goto label_onopen_end;
     }
 
-    // with same-ip off, a second session from an ip is checked once its identity is proven (a returning
-    // client's own earlier session must not block it), so only a second unfinished handshake is refused this early
+    // check duplicate addresses after login
     if (g_server_settings.is_same_ip_address_allowed == FALSE)
     {
         if (client_session__is_there_an_unfinished_handshake_from_same_ip_address(ip_address) == TRUE)
@@ -183,8 +331,7 @@ label_onopen_end:
 }
 
 /**
- * @brief websocket callback for a closed connection: drops the client count and tears the client
- *        down through client_session__process_client_disconnect. an unknown socket is ignored
+ * @brief handles a closed chat connection
  *
  * @param ws_cli_conn_t* websocket -> websocket connection of the client that disconnected
  *
@@ -236,8 +383,7 @@ static void _chat_websocket_internal__onclose(ws_cli_conn_t *websocket)
 
     DBG_AUTHENTICATION log_info("%s %d %s", "_chat_websocket_internal__onclose", client_index, "\n");
 
-    // the socket log needs the address and name before the slot is cleared; a socket that never got
-    // a slot (refused at open) still has its address in the library until this callback returns
+    // log before releasing the slot
     if (client_index != -1)
     {
         server_logs__socket_closed(g_clients_array[client_index].ip_address, (g_clients_array[client_index].is_authenticated == TRUE) ? g_clients_array[client_index].username : NULL_POINTER);
@@ -265,17 +411,16 @@ label_onclose_end:
 }
 
 /**
- * @brief websocket callback for an incoming frame: decodes and decrypts the payload, then routes it
- *        to the authenticated or the not-yet-authenticated message handler
+ * @brief handles an incoming chat frame
  *
  * @param ws_cli_conn_t* websocket -> websocket connection of the client that sent the message
- * @param ubyte* base64_to_process_and_decrypt -> received base64 payload to decode and decrypt
+ * @param uint8* base64_to_process_and_decrypt -> received base64 payload to decode and decrypt
  * @param uint64 size -> length in bytes of the received payload
- * @param int type -> websocket frame type of the received message
+ * @param int64 type -> websocket frame type of the received message
  *
  * @return void
  */
-static void _chat_websocket_internal__onmessage(ws_cli_conn_t *websocket, ubyte *base64_to_process_and_decrypt, uint64 size, int type)
+static void _chat_websocket_internal__onmessage(ws_cli_conn_t *websocket, uint8 *base64_to_process_and_decrypt, uint64 size, int64 type)
 {
     boole is_authenticated = FALSE;
     boole is_existing = FALSE;
@@ -285,7 +430,7 @@ static void _chat_websocket_internal__onmessage(ws_cli_conn_t *websocket, ubyte 
     uint64 decrypted_ms = 0;
     uint64 finished_ms = 0;
     char *decrypted_metadata_cstring = NULL_POINTER;
-    client_request_context_t previous_request;
+    client_request_context_t previous_request = { 0 };
 
     // call the audio code
     if (ws_media_purpose(websocket) == WS_MEDIA_PURPOSE_AUDIO)
@@ -331,7 +476,7 @@ static void _chat_websocket_internal__onmessage(ws_cli_conn_t *websocket, ubyte 
     }
 
     // reserve space for the decrypted request
-    decrypted_metadata_cstring = (char *)(ubyte *)memorymanager__allocate(size, MEMALLOC_TYPE_DECRYPT);
+    decrypted_metadata_cstring = (char *)(uint8 *)memorymanager__allocate(size, MEMALLOC_TYPE_DECRYPT);
 
     if (decrypted_metadata_cstring == NULL_POINTER)
     {
@@ -343,8 +488,7 @@ static void _chat_websocket_internal__onmessage(ws_cli_conn_t *websocket, ubyte 
 
     clib__read_lock(&g_clients_global_rwlock_guard);
 
-    // the index lookup and decryption are separate lock scopes. a disconnect or
-    // session takeover between them must never select the replacement's keys
+    // recheck the socket after decryption
     if (client_index < 0 || (uint64)client_index >= (uint64)g_server_settings.max_client_count || g_clients_array[client_index].is_existing == FALSE || g_clients_array[client_index].p_ws_connection != websocket)
     {
         clib__unlock(&g_clients_global_rwlock_guard);
@@ -357,7 +501,7 @@ static void _chat_websocket_internal__onmessage(ws_cli_conn_t *websocket, ubyte 
     is_existing = g_clients_array[client_index].is_existing;
 
     // decrypt the message
-    if (crypto_metadata__decrypt_from_client(&g_clients_array[client_index], (const char *)base64_to_process_and_decrypt, (ubyte *)decrypted_metadata_cstring, size) == FALSE)
+    if (crypto_metadata__decrypt_from_client(&g_clients_array[client_index], (const char *)base64_to_process_and_decrypt, (uint8 *)decrypted_metadata_cstring, size) == FALSE)
     {
         clib__unlock(&g_clients_global_rwlock_guard);
         memorymanager__free((nuint)decrypted_metadata_cstring);
@@ -392,85 +536,21 @@ static void _chat_websocket_internal__onmessage(ws_cli_conn_t *websocket, ubyte 
     finished_ms = util__get_timestamp_ms();
     if (finished_ms - started_ms >= 250)
     {
-        DBG_CONNECTION_PROGRESS log_info("[connection] slow request client=%lld bytes=%llu authenticated=%d lookup_ms=%llu decrypt_ms=%llu handler_ms=%llu", (int64)client_index, (uint64)size, (int)is_authenticated, (uint64)(found_ms - started_ms), (uint64)(decrypted_ms - found_ms), (uint64)(finished_ms - decrypted_ms));
+        DBG_CONNECTION_PROGRESS log_info("[connection] slow request client=%lld bytes=%llu authenticated=%d lookup_ms=%llu decrypt_ms=%llu handler_ms=%llu", (int64)client_index, (uint64)size, (int32)is_authenticated, (uint64)(found_ms - started_ms), (uint64)(decrypted_ms - found_ms), (uint64)(finished_ms - decrypted_ms));
     }
-}
-
-// some platforms declare the WebSocket library's 64-bit callback size as
-// unsigned long. Keep that boundary exact, then use uint64 inside the server
-/**
- * @brief adapts the websocket callback length to the shared message handler
- *
- * @param ws_cli_conn_t * websocket -> socket delivering the frame
- * @param ubyte * data -> received bytes
- * @param unsigned long size -> received byte count
- * @param int type -> websocket frame type
- *
- * @return void
- */
-static void _chat_websocket_internal__onmessage_long(ws_cli_conn_t *websocket, ubyte *data, unsigned long size, int type)
-{
-    _chat_websocket_internal__onmessage(websocket, data, (uint64)size, type);
-}
-
-/**
- * @brief this is function used that is used as an entry point for websocket thread
- *
- * this function calls theldus internal function that handles incoming websocket connections and that takes it from here
- *
- * @param void* argument -> unused thread argument
- *
- * @return void* -> NULL_POINTER when the thread finishes
- *
- */
-void *chat_websocket__listen_thread(void *argument)
-{
-    struct ws_events evs;
-
-    (void)argument;
-
-    // choose forwarded ip mode
-    if (g_server_settings.is_tailscale_funnel_enabled == TRUE && tailscale__is_ready() == TRUE)
-    {
-        ws_set_forwarded_ip_mode(WS_FORWARDED_IP_FUNNEL);
-    }
-    else if (g_server_settings.is_stunnel_enabled == TRUE)
-    {
-        ws_set_forwarded_ip_mode(WS_FORWARDED_IP_STUNNEL);
-    }
-    else
-    {
-        ws_set_forwarded_ip_mode(WS_FORWARDED_IP_NONE);
-    }
-
-    // set the callbacks
-    evs.onopen = &_chat_websocket_internal__onopen;
-    evs.onclose = &_chat_websocket_internal__onclose;
-    evs.onmessage = _Generic(evs.onmessage, void (*)(ws_cli_conn_t *, ubyte *, unsigned long, int): &_chat_websocket_internal__onmessage_long, default: &_chat_websocket_internal__onmessage);
-
-    // start the listener
-    if (ws_socket(&evs, g_server_settings.websocket_port, 1, 2000) != 0)
-    {
-        exit(EXIT_FAILURE);
-    }
-#ifdef __ANDROID__
-    // the wrapper must not report hosting until the listener actually exists
-    puts("LEMON_ANDROID_READY");
-    fflush(stdout);
-#endif
-    return NULL_POINTER;
 }
 
 /**
  * @brief checks the login deadline and enabled inactivity timeout
  *
  * @param client_t* client -> client slot to inspect under the clients lock
- * @param uint64 now -> current value from util__get_timestamp_ms
+ * @param uint64 now_ms -> current value from util__get_timestamp_ms
  *
  * @return boole -> TRUE if the connection has timed out, otherwise FALSE
+ *
  * @attention recheck under the write lock before disconnecting the client
  */
-static boole _chat_websocket_internal__has_connection_timed_out(client_t *client, uint64 now)
+static boole _chat_websocket_internal__has_connection_timed_out(client_t *client, uint64 now_ms)
 {
     uint64 maintain_limit_ms = 0;
 
@@ -488,128 +568,11 @@ static boole _chat_websocket_internal__has_connection_timed_out(client_t *client
             return FALSE;
         }
 
-        // every valid authenticated message refreshes liveness, including upload chunks
-        // idle clients may wait 120 seconds; active clients send heartbeats every 10 seconds
+        // refresh the connection timestamp
         maintain_limit_ms = (g_server_settings.is_idle_mode_allowed == TRUE) ? 150000 : 80000;
-        return client->timestamp_last_maintain_connection_message_received + maintain_limit_ms < now;
+        return client->timestamp_last_maintain_connection_message_received + maintain_limit_ms < now_ms;
     }
 
-    // waiting for a login slot has its own time limit. once admitted, the
-    // connection gets 60 seconds to finish authentication, as before
-    return client->is_waiting_for_login_slot == FALSE && client->timestamp_connected + 60000 < now;
-}
-
-/**
- * @brief runs the thread that disconnects clients whose login or keep-alive time limit has expired
- *        it reads the current settings on each pass so an administrator can enable or disable
- *        keep-alive timeout checks while the server is running
- *
- * @param void* argument -> unused thread argument
- *
- * @return void* -> NULL_POINTER when the thread finishes
- */
-void *chat_websocket__check_connections_thread(void *argument)
-{
-    uint64 upload_now = 0;
-    uint64 timestamp_now = 0;
-    uint64 i = 0;
-    int64 *marked_client_ids_for_disconnect = NULL_POINTER;
-    int64 number_of_marked_clients = 0;
-    boole send_websocket_ping = FALSE;
-    client_t *client = NULL_POINTER;
-
-    (void)argument;
-
-    // allocate the id list
-    marked_client_ids_for_disconnect = (int64 *)memorymanager__allocate(sizeof(int64) * g_server_settings.max_client_count, MEMALLOC_MARKED_CLIENT_INDICES);
-    if (marked_client_ids_for_disconnect == NULL_POINTER)
-    {
-        fprintf(stderr, "Unable to reserve heartbeat storage; reduce server_slots.\n");
-        exit(EXIT_FAILURE);
-    }
-
-    // repeat every 15 seconds
-    for (;;)
-    {
-        // read the time
-        timestamp_now = util__get_timestamp_ms();
-
-        DBG_CONNECTION_CHECK_THREAD log_info("%s", "chat_websocket__check_connections_thread tick");
-
-        // ws-level liveness, off by default and switched in the settings tab: a client 4 pings
-        // behind gets its socket shut down (ws.c send_ping_close) and its reader thread runs _chat_websocket_internal__onclose
-        clib__read_lock(&g_clients_global_rwlock_guard);
-        send_websocket_ping = g_server_settings.is_websocket_ping_active;
-        clib__unlock(&g_clients_global_rwlock_guard);
-
-        // send websocket pings
-        if (send_websocket_ping == TRUE)
-        {
-            ws_ping(0, 3);
-        }
-
-        // clib__null_memory(marked_client_ids_for_disconnect, sizeof(int) * g_server_settings.max_client_count);
-        number_of_marked_clients = 0;
-
-        // mark timed out clients
-        clib__read_lock(&g_clients_global_rwlock_guard);
-
-        for (i = 0; i < g_server_settings.max_client_count; i++)
-        {
-            if (_chat_websocket_internal__has_connection_timed_out(&g_clients_array[i], timestamp_now) == TRUE)
-            {
-                marked_client_ids_for_disconnect[number_of_marked_clients] = i;
-                number_of_marked_clients++;
-            }
-        }
-
-        clib__unlock(&g_clients_global_rwlock_guard);
-
-        // disconnect marked clients
-        if (number_of_marked_clients > 0)
-        {
-            // lock clients and channels
-            clib__write_lock(&g_clients_global_rwlock_guard);
-            clib__write_lock(&g_channels_global_rwlock_guard);
-
-            // check each marked client
-            for (i = 0; i < number_of_marked_clients; i++)
-            {
-                client = &g_clients_array[marked_client_ids_for_disconnect[i]];
-
-                // a message, new login, or settings change may have happened while
-                // the read lock was released. only close a connection still overdue
-                if (_chat_websocket_internal__has_connection_timed_out(client, util__get_timestamp_ms()) == FALSE)
-                {
-                    continue;
-                }
-
-                // the socket itself: without this only the entry went away and the closed connection
-                // kept its reader thread and ws slot forever (the ws ping used to reap those)
-                server_logs__client_disconnect_reason(client, client->is_authenticated == TRUE ? "client inactivity timeout" : "authentication timeout");
-                client_session__close_websocket_connection(marked_client_ids_for_disconnect[i], FALSE);
-                client_session__process_client_disconnect(marked_client_ids_for_disconnect[i]);
-            }
-
-            // unlock channels and clients
-            clib__unlock(&g_channels_global_rwlock_guard);
-            clib__unlock(&g_clients_global_rwlock_guard);
-        }
-
-        // remove expired uploads
-        upload_now = 0;
-        util__get_monotonic_ms(&upload_now);
-        clib__write_lock(&g_clients_global_rwlock_guard);
-        for (i = 0; i < g_server_settings.max_client_count; i++)
-        {
-            client_msg__attachments__expire_upload(&g_clients_array[i], upload_now);
-        }
-        clib__unlock(&g_clients_global_rwlock_guard);
-
-        // rate-limited inside to one purge per day
-        server_logs__purge_tick();
-
-        // check again after 15 seconds on every platform
-        sleep(15);
-    }
+    // start the login deadline
+    return client->is_waiting_for_login_slot == FALSE && client->timestamp_connected + 60000 < now_ms;
 }

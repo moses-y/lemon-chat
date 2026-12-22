@@ -72,10 +72,7 @@ android
         {
             path 'src/main/cpp/CMakeLists.txt'
             version '3.22.1'
-            if (providers.gradleProperty('nativeBuildRoot').isPresent())
-            {
-                buildStagingDirectory file(providers.gradleProperty('nativeBuildRoot').get() + '/cxx')
-            }
+            buildStagingDirectory new File(rootProject.lemonWork, 'cxx')
         }
     }
 

@@ -1,3 +1,5 @@
+// this file maps saved push to talk keys to their display names
+
 #ifndef LEMON_DESKTOP_HOTKEY_H
 #define LEMON_DESKTOP_HOTKEY_H
 

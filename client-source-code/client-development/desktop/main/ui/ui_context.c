@@ -1,3 +1,5 @@
+// this file builds and handles channel and member context menus
+
 #include "ui/ui_layout.h"
 #include "ui/ui_context.h"
 #include "ui/ui_effects.h"
@@ -42,6 +44,7 @@ enum
     CONTEXT_COUNT
 };
 
+// local structs
 typedef struct desktop_menu_entry_t
 {
     char label[128];
@@ -63,6 +66,26 @@ typedef struct desktop_menu_t
     boole open;
 } desktop_menu_t;
 
+// static function declarations
+static int64 _ui_context_internal__index(gui_node_t *node);
+static const desktop_client_t *_ui_context_internal__member(void);
+static boole _ui_context_internal__allowed(int64 kind, const desktop_client_t *member);
+static const desktop_channel_t *_ui_context_internal__channel(void);
+static void _ui_context_internal__submenu(int64 kind);
+static void _ui_context_internal__activate(int64 menu, int64 row);
+static void _ui_context_internal__click(gui_event_t *event);
+static float _ui_context_internal__row_height(gui_node_t *node);
+static void _ui_context_internal__layout(gui_node_t *node, float x, float y, float width, float height, float scale);
+static void _ui_context_internal__glyph(int64 kind, gui_rect_t rect, gui_color_t color, gui_color_t background);
+static void _ui_context_internal__draw(gui_node_t *node, float scale);
+static void _ui_context_internal__post(gui_node_t *node, float scale);
+static void _ui_context_internal__down(gui_node_t *node, int64 x, int64 y, int64 button);
+static void _ui_context_internal__key(gui_node_t *node, int64 key, boole down);
+static void _ui_context_internal__volume_change(gui_event_t *event);
+static void _ui_context_internal__volume_close(gui_event_t *event);
+static void _ui_context_internal__volume_save(gui_event_t *event);
+
+// file globals
 static desktop_menu_t g_menus[2];
 static desktop_action_t g_context_target;
 static desktop_session_t *g_context_session;
@@ -80,24 +103,321 @@ static desktop_action_t g_context_volume_target;
 static int64 g_context_pointer_x;
 static int64 g_context_pointer_y;
 
-// declarations
-static int64 _ui_context_internal__index(gui_node_t *node);
-static const desktop_client_t *_ui_context_internal__member(void);
-static boole _ui_context_internal__allowed(int64 kind, const desktop_client_t *member);
-static const desktop_channel_t *_ui_context_internal__channel(void);
-static void _ui_context_internal__submenu(int64 kind);
-static void _ui_context_internal__activate(int64 menu, int64 row);
-static void _ui_context_internal__click(gui_event_t *event);
-static void _ui_context_internal__layout(gui_node_t *node, float x, float y, float width, float height, float scale);
-static void _ui_context_internal__draw(gui_node_t *node, float scale);
-static void _ui_context_internal__post(gui_node_t *node, float scale);
-static void _ui_context_internal__down(gui_node_t *node, int64 x, int64 y, int64 button);
-static void _ui_context_internal__key(gui_node_t *node, int64 key, boole down);
-static void _ui_context_internal__glyph(int64 kind, gui_rect_t rect, gui_color_t color, gui_color_t background);
-static float _ui_context_internal__row_height(gui_node_t *node);
-static void _ui_context_internal__volume_change(gui_event_t *event);
-static void _ui_context_internal__volume_save(gui_event_t *event);
-static void _ui_context_internal__volume_close(gui_event_t *event);
+/**
+ * @brief clears fixed menu storage without retaining client names or borrowed textures
+ *
+ * @return void
+ */
+void desktop_ui_context__close(void)
+{
+    gui_node_t *node = NULL_POINTER;
+    gui_node_t *submenu = NULL_POINTER;
+
+    // find the controls
+    node = scene__find_by_id("context-menu");
+    submenu = scene__find_by_id("context-submenu");
+
+    // hide both menus
+    if (node)
+    {
+        clib__string_copy(node->klass, sizeof(node->klass), "context-menu hidden");
+    }
+    if (submenu)
+    {
+        clib__string_copy(submenu->klass, sizeof(submenu->klass), "context-menu hidden");
+    }
+
+    // erase the menu data
+    desktop_memory__erase(g_menus, sizeof(g_menus));
+    desktop_memory__erase(&g_context_target, sizeof(g_context_target));
+    desktop_memory__erase(&g_context_channel, sizeof(g_context_channel));
+    g_context_is_channel = FALSE;
+    g_context_pending_close = FALSE;
+}
+
+/**
+ * @brief opens channel actions without joining. Unknown rights remain disabled until the reply arrives
+ *
+ * @param const desktop_channel_t* channel -> current channel
+ * @param int64 x -> physical pointer x
+ * @param int64 y -> physical pointer y
+ *
+ * @return void
+ */
+void desktop_ui_context__channel(const desktop_channel_t *channel, int64 x, int64 y)
+{
+    const char *labels[7] = { "create", "delete", "edit", "join", "create music bot", "server info", "server moderation" };
+    int64 kinds[7] = { CONTEXT_CHANNEL_CREATE, CONTEXT_CHANNEL_DELETE, CONTEXT_CHANNEL_EDIT, CONTEXT_CHANNEL_JOIN, CONTEXT_MUSIC_CREATE, CONTEXT_SERVER_INFO, CONTEXT_SERVER_MODERATION };
+    gui_node_t *node = NULL_POINTER;
+    desktop_channel_request_t request = { 0 };
+    int64 index = 0;
+
+    node = scene__find_by_id("context-menu");
+
+    // close the open menu
+    desktop_ui_context__close();
+
+    // check arguments
+    if (!channel || !node || !g_context_view->connected)
+    {
+        return;
+    }
+
+    // store the target channel
+    g_context_is_channel = TRUE;
+    g_context_channel = *channel;
+    g_context_revision = g_context_view->tree_revision;
+
+    // set the menu position
+    g_menus[0].open = TRUE;
+    g_menus[0].x = (float)x;
+    g_menus[0].y = (float)y;
+    g_menus[0].count = channel->id == 0 ? 7 : 5;
+    g_menus[0].hover = -1;
+
+    // fill the menu entries
+    for (index = 0; index < g_menus[0].count; index++)
+    {
+        g_menus[0].entries[index].value = kinds[index];
+        clib__string_copy(g_menus[0].entries[index].label, sizeof(g_menus[0].entries[index].label), labels[index]);
+        g_menus[0].entries[index].enabled = _ui_context_internal__allowed(kinds[index], NULL_POINTER);
+    }
+
+    // request channel access
+    request.action = DESKTOP_CHANNEL_ACCESS;
+    request.channel = *channel;
+    desktop_session__channel_request(g_context_session, &request);
+
+    // show the menu
+    node->scroll_y = node->scroll_y_target = 0;
+    clib__string_copy(node->klass, sizeof(node->klass), "context-menu");
+    scene__set_focus(node);
+    scene__pointer_position(&g_context_pointer_x, &g_context_pointer_y);
+}
+
+/**
+ * @brief opens a right click menu using the same ordering as the browser member menu
+ *
+ * @param const desktop_client_t* member -> current target, copied by identity lifetime
+ * @param int64 x -> physical pointer coordinate
+ * @param int64 y -> physical pointer coordinate
+ *
+ * @return void
+ */
+void desktop_ui_context__open(const desktop_client_t *member, int64 x, int64 y)
+{
+    const char *labels[CONTEXT_COUNT] = { "ignore", "mute locally", "adjust volume", "server groups", "channel groups", "info", "poke", "move to channel", "mute for everyone", "kick from channel", "stop stream", "kick", "ban", "set username", "set avatar", "delete avatar", "call", "manage", "delete", "set name" };
+    gui_node_t *node = NULL_POINTER;
+    int64 index = 0;
+    int64 kind = 0;
+    int64 local_items[6] = { CONTEXT_RENAME, CONTEXT_AVATAR_SET, CONTEXT_AVATAR_DELETE, CONTEXT_SERVER_GROUPS, CONTEXT_CHANNEL_GROUPS, CONTEXT_INFO };
+    int64 idle_items[10] = { CONTEXT_CALL, CONTEXT_POKE, CONTEXT_MOVE, CONTEXT_MUTE, CONTEXT_KICK_CHANNEL, CONTEXT_STOP, CONTEXT_KICK, CONTEXT_BAN, CONTEXT_SERVER_GROUPS, CONTEXT_CHANNEL_GROUPS };
+    int64 music_items[5] = { CONTEXT_MUSIC_MANAGE, CONTEXT_MUTE_LOCAL, CONTEXT_VOLUME, CONTEXT_MUSIC_DELETE, CONTEXT_MUSIC_RENAME };
+
+    node = scene__find_by_id("context-menu");
+
+    // close the open menu
+    desktop_ui_context__close();
+
+    // check arguments
+    if (!member || !node || !g_context_view->connected)
+    {
+        return;
+    }
+
+    // store the target client
+    g_context_target.peer = member->id;
+    g_context_target.serial = member->serial;
+    g_context_target.channel = member->channel;
+    g_context_revision = g_context_view->tree_revision;
+
+    // set the menu position
+    g_menus[0].open = TRUE;
+    g_menus[0].x = (float)x;
+    g_menus[0].y = (float)y;
+    g_menus[0].hover = -1;
+    g_menus[0].count = member->id == g_context_view->local_id ? 6 : member->music ? 5 : member->idle ? 10 : CONTEXT_RENAME;
+
+    // fill the menu entries
+    for (index = 0; index < g_menus[0].count; index++)
+    {
+        kind = member->id == g_context_view->local_id ? local_items[index] : member->music ? music_items[index] : member->idle ? idle_items[index] : index;
+        g_menus[0].entries[index].value = kind;
+        clib__string_copy(g_menus[0].entries[index].label, sizeof(g_menus[0].entries[index].label), kind == CONTEXT_MUTE_LOCAL && member->muted ? "unmute locally" : kind == CONTEXT_IGNORE && member->ignored ? "stop ignoring" : labels[kind]);
+        g_menus[0].entries[index].enabled = _ui_context_internal__allowed(kind, member);
+    }
+
+    // show the menu
+    node->scroll_y = node->scroll_y_target = 0;
+    clib__string_copy(node->klass, sizeof(node->klass), "context-menu");
+    desktop_ui_actions__select(member);
+    scene__set_focus(node);
+    scene__pointer_position(&g_context_pointer_x, &g_context_pointer_y);
+}
+
+/**
+ * @brief refreshes permissions and hover submenus. Outside clicks retain their ordinary chat action
+ *
+ * @return boole -> TRUE when the caller should redraw or refresh its conversation view
+ */
+boole desktop_ui_context__tick(void)
+{
+    const desktop_client_t *member = NULL_POINTER;
+    gui_node_t *node = NULL_POINTER;
+    gui_node_t *pressed = NULL_POINTER;
+    int64 index = 0;
+    int64 row = 0;
+    int64 x = 0;
+    int64 y = 0;
+    boole changed = FALSE;
+    boole pointer = FALSE;
+    boole moved = FALSE;
+    desktop_menu_entry_t *entry = NULL_POINTER;
+    desktop_action_e action = DESKTOP_ACTION_NONE;
+    boole checked = FALSE;
+    boole enabled = FALSE;
+    int64 kind = 0;
+
+    pressed = scene__pressed();
+    changed = g_context_changed;
+    pointer = scene__pointer_position(&x, &y);
+    moved = pointer && (x != g_context_pointer_x || y != g_context_pointer_y);
+
+    // clear the change flag
+    g_context_changed = FALSE;
+
+    // no menu is open
+    if (!g_menus[0].open)
+    {
+        return changed;
+    }
+
+    // check the close conditions
+    member = _ui_context_internal__member();
+    if (g_context_pending_close || (g_context_is_channel ? !_ui_context_internal__channel() : !member) || g_context_view->tree_revision != g_context_revision || (pressed && _ui_context_internal__index(pressed) < 0))
+    {
+        desktop_ui_context__close();
+        return TRUE;
+    }
+
+    // update the enabled flags
+    for (row = 0; row < g_menus[0].count; row++)
+    {
+        kind = g_menus[0].entries[row].value;
+        changed |= g_menus[0].entries[row].enabled != _ui_context_internal__allowed(kind, member);
+        g_menus[0].entries[row].enabled = _ui_context_internal__allowed(kind, member);
+    }
+
+    // update the submenu entries
+    for (row = 0; g_menus[1].open && row < g_menus[1].count; row++)
+    {
+        entry = &g_menus[1].entries[row];
+        if (g_menus[1].kind == CONTEXT_CHANNEL_GROUPS || g_menus[1].kind == CONTEXT_SERVER_GROUPS)
+        {
+            if (entry->value < 0)
+            {
+                continue;
+            }
+
+            // update the check mark
+            checked = g_menus[1].kind == CONTEXT_CHANNEL_GROUPS ? member->channel_group == entry->value : (member->groups[entry->value / 64] & (1ULL << (entry->value % 64))) != 0;
+            changed |= entry->checked != checked;
+            entry->checked = checked;
+
+            // update the enabled flag
+            action = g_menus[1].kind == CONTEXT_CHANNEL_GROUPS ? DESKTOP_ACTION_CHANNEL_GROUP : entry->checked ? DESKTOP_ACTION_GROUP_REMOVE : DESKTOP_ACTION_GROUP_ADD;
+            enabled = desktop_session__allows(g_context_view, member, action, action == DESKTOP_ACTION_CHANNEL_GROUP && entry->checked ? 0 : entry->value);
+            changed |= entry->enabled != enabled;
+            entry->enabled = enabled;
+        }
+    }
+
+    // store the pointer position
+    g_context_pointer_x = x;
+    g_context_pointer_y = y;
+
+    // update the hovered row
+    for (index = 1; index >= 0 && moved; index--)
+    {
+        // skip a closed menu
+        if (!g_menus[index].open)
+        {
+            continue;
+        }
+
+        // pointer must be inside
+        node = scene__find_by_id(index ? "context-submenu" : "context-menu");
+        if (!node || x < node->bounds.x || x >= node->bounds.x + node->bounds.w || y < node->bounds.y || y >= node->bounds.y + node->bounds.h)
+        {
+            continue;
+        }
+
+        // find the hovered row
+        row = (int64)(((float)y - node->bounds.y + node->scroll_y - 4 * scene__scale()) / (_ui_context_internal__row_height(node) * scene__scale()));
+        if (row >= 0 && row < g_menus[index].count && g_menus[index].hover != row)
+        {
+            g_menus[index].hover = row;
+            changed = TRUE;
+
+            // replace the submenu
+            if (!index)
+            {
+                node = scene__find_by_id("context-submenu");
+                g_menus[1].open = FALSE;
+                if (node)
+                {
+                    clib__string_copy(node->klass, sizeof(node->klass), "context-menu hidden");
+                }
+                kind = g_menus[0].entries[row].value;
+                if (!g_context_is_channel && (kind == CONTEXT_SERVER_GROUPS || kind == CONTEXT_CHANNEL_GROUPS || kind == CONTEXT_MOVE || kind == CONTEXT_MUTE))
+                {
+                    _ui_context_internal__submenu(kind);
+                }
+            }
+        }
+        break;
+    }
+    return changed;
+}
+
+/**
+ * @brief installs the menu adapter using only public Meek UI widget hooks
+ *
+ * @param desktop_session_t* session -> borrowed session
+ * @param const desktop_session_view_t* view -> stable GUI owned snapshot
+ * @param void (*show_info)(void) -> opens the existing selected member panel
+ * @param void (*join_channel)(int64) -> existing password aware channel join
+ *
+ * @return void
+ */
+void desktop_ui_context__initialize(desktop_session_t *session, const desktop_session_view_t *view, void (*show_info)(void), void (*join_channel)(int64))
+{
+    const widget_vtable_t *original = NULL_POINTER;
+
+    original = widget_registry__get(GUI_NODE_TYPE__DIV);
+
+    // store session and callbacks
+    g_context_session = session;
+    g_context_view = view;
+    g_context_info = show_info;
+    g_context_join = join_channel;
+
+    // register the menu widget
+    g_context_original = *original;
+    g_context_widget = *original;
+    g_context_widget.layout = _ui_context_internal__layout;
+    g_context_widget.emit_draws = _ui_context_internal__draw;
+    g_context_widget.emit_draws_post = _ui_context_internal__post;
+    g_context_widget.on_mouse_down = _ui_context_internal__down;
+    g_context_widget.on_key = _ui_context_internal__key;
+    widget_registry__register(GUI_NODE_TYPE__DIV, &g_context_widget);
+
+    // register the event handlers
+    scene__register_handler("on_context_choose", _ui_context_internal__click);
+    scene__register_handler("on_context_volume_change", _ui_context_internal__volume_change);
+    scene__register_handler("on_context_volume_save", _ui_context_internal__volume_save);
+    scene__register_handler("on_context_volume_close", _ui_context_internal__volume_close);
+}
 
 /**
  * @brief maps only the two owned popup nodes. Other divs keep their original behavior
@@ -114,7 +434,7 @@ static int64 _ui_context_internal__index(gui_node_t *node)
 /**
  * @brief resolves the captured client lifetime and channel before every action
  *
- * @return const desktop_client_t* -> borrowed GUI snapshot or NULL when stale
+ * @return const desktop_client_t* -> borrowed GUI snapshot or NULL_POINTER when stale
  */
 static const desktop_client_t *_ui_context_internal__member(void)
 {
@@ -128,7 +448,7 @@ static const desktop_client_t *_ui_context_internal__member(void)
             return &g_context_view->clients[index];
         }
     }
-    return NULL;
+    return NULL_POINTER;
 }
 
 /**
@@ -141,9 +461,13 @@ static const desktop_client_t *_ui_context_internal__member(void)
  */
 static boole _ui_context_internal__allowed(int64 kind, const desktop_client_t *member)
 {
-    const desktop_channel_t *channel = g_context_is_channel ? _ui_context_internal__channel() : NULL;
-    boole remote = member && member->id != g_context_view->local_id;
-    uint64 access = remote && !member->music && !member->idle && !g_context_view->idle && member->access_known ? member->access : 0;
+    const desktop_channel_t *channel = NULL_POINTER;
+    boole remote = FALSE;
+    uint64 access = 0;
+
+    channel = g_context_is_channel ? _ui_context_internal__channel() : NULL_POINTER;
+    remote = member && member->id != g_context_view->local_id;
+    access = remote && !member->music && !member->idle && !g_context_view->idle && member->access_known ? member->access : 0;
 
     // target is a channel
     if (g_context_is_channel)
@@ -213,37 +537,9 @@ static boole _ui_context_internal__allowed(int64 kind, const desktop_client_t *m
 }
 
 /**
- * @brief clears fixed menu storage without retaining client names or borrowed textures
- *
- * @return void
- */
-void desktop_ui_context__close(void)
-{
-    gui_node_t *node = scene__find_by_id("context-menu");
-    gui_node_t *submenu = scene__find_by_id("context-submenu");
-
-    // hide both menus
-    if (node)
-    {
-        clib__string_copy(node->klass, sizeof(node->klass), "context-menu hidden");
-    }
-    if (submenu)
-    {
-        clib__string_copy(submenu->klass, sizeof(submenu->klass), "context-menu hidden");
-    }
-
-    // erase the menu data
-    desktop_memory__erase(g_menus, sizeof(g_menus));
-    desktop_memory__erase(&g_context_target, sizeof(g_context_target));
-    desktop_memory__erase(&g_context_channel, sizeof(g_context_channel));
-    g_context_is_channel = FALSE;
-    g_context_pending_close = FALSE;
-}
-
-/**
  * @brief resolves a channel only while the captured catalog entry remains unchanged
  *
- * @return const desktop_channel_t* -> borrowed current channel or NULL
+ * @return const desktop_channel_t* -> borrowed current channel or NULL_POINTER
  */
 static const desktop_channel_t *_ui_context_internal__channel(void)
 {
@@ -257,123 +553,7 @@ static const desktop_channel_t *_ui_context_internal__channel(void)
             return &g_context_view->channels[index];
         }
     }
-    return NULL;
-}
-
-/**
- * @brief opens channel actions without joining. Unknown rights remain disabled until the reply arrives
- *
- * @param const desktop_channel_t* channel -> current channel
- * @param int64 x -> physical pointer x
- * @param int64 y -> physical pointer y
- *
- * @return void
- */
-void desktop_ui_context__channel(const desktop_channel_t *channel, int64 x, int64 y)
-{
-    const char *labels[7] = { "create", "delete", "edit", "join", "create music bot", "server info", "server moderation" };
-    int64 kinds[7] = { CONTEXT_CHANNEL_CREATE, CONTEXT_CHANNEL_DELETE, CONTEXT_CHANNEL_EDIT, CONTEXT_CHANNEL_JOIN, CONTEXT_MUSIC_CREATE, CONTEXT_SERVER_INFO, CONTEXT_SERVER_MODERATION };
-    gui_node_t *node = scene__find_by_id("context-menu");
-    desktop_channel_request_t request = { 0 };
-    int64 index = 0;
-
-    // close the open menu
-    desktop_ui_context__close();
-
-    // check arguments
-    if (!channel || !node || !g_context_view->connected)
-    {
-        return;
-    }
-
-    // store the target channel
-    g_context_is_channel = TRUE;
-    g_context_channel = *channel;
-    g_context_revision = g_context_view->tree_revision;
-
-    // set the menu position
-    g_menus[0].open = TRUE;
-    g_menus[0].x = (float)x;
-    g_menus[0].y = (float)y;
-    g_menus[0].count = channel->id == 0 ? 7 : 5;
-    g_menus[0].hover = -1;
-
-    // fill the menu entries
-    for (index = 0; index < g_menus[0].count; index++)
-    {
-        g_menus[0].entries[index].value = kinds[index];
-        clib__string_copy(g_menus[0].entries[index].label, sizeof(g_menus[0].entries[index].label), labels[index]);
-        g_menus[0].entries[index].enabled = _ui_context_internal__allowed(kinds[index], NULL);
-    }
-
-    // request channel access
-    request.action = DESKTOP_CHANNEL_ACCESS;
-    request.channel = *channel;
-    desktop_session__channel_request(g_context_session, &request);
-
-    // show the menu
-    node->scroll_y = node->scroll_y_target = 0;
-    clib__string_copy(node->klass, sizeof(node->klass), "context-menu");
-    scene__set_focus(node);
-    scene__pointer_position(&g_context_pointer_x, &g_context_pointer_y);
-}
-
-/**
- * @brief opens a right click menu using the same ordering as the browser member menu
- *
- * @param const desktop_client_t* member -> current target, copied by identity lifetime
- * @param int64 x -> physical pointer coordinate
- * @param int64 y -> physical pointer coordinate
- *
- * @return void
- */
-void desktop_ui_context__open(const desktop_client_t *member, int64 x, int64 y)
-{
-    const char *labels[CONTEXT_COUNT] = { "ignore", "mute locally", "adjust volume", "server groups", "channel groups", "info", "poke", "move to channel", "mute for everyone", "kick from channel", "stop stream", "kick", "ban", "set username", "set avatar", "delete avatar", "call", "manage", "delete", "set name" };
-    gui_node_t *node = scene__find_by_id("context-menu");
-    int64 index = 0;
-    int64 kind = 0;
-    int64 local_items[6] = { CONTEXT_RENAME, CONTEXT_AVATAR_SET, CONTEXT_AVATAR_DELETE, CONTEXT_SERVER_GROUPS, CONTEXT_CHANNEL_GROUPS, CONTEXT_INFO };
-    int64 idle_items[10] = { CONTEXT_CALL, CONTEXT_POKE, CONTEXT_MOVE, CONTEXT_MUTE, CONTEXT_KICK_CHANNEL, CONTEXT_STOP, CONTEXT_KICK, CONTEXT_BAN, CONTEXT_SERVER_GROUPS, CONTEXT_CHANNEL_GROUPS };
-    int64 music_items[5] = { CONTEXT_MUSIC_MANAGE, CONTEXT_MUTE_LOCAL, CONTEXT_VOLUME, CONTEXT_MUSIC_DELETE, CONTEXT_MUSIC_RENAME };
-
-    // close the open menu
-    desktop_ui_context__close();
-
-    // check arguments
-    if (!member || !node || !g_context_view->connected)
-    {
-        return;
-    }
-
-    // store the target client
-    g_context_target.peer = member->id;
-    g_context_target.serial = member->serial;
-    g_context_target.channel = member->channel;
-    g_context_revision = g_context_view->tree_revision;
-
-    // set the menu position
-    g_menus[0].open = TRUE;
-    g_menus[0].x = (float)x;
-    g_menus[0].y = (float)y;
-    g_menus[0].hover = -1;
-    g_menus[0].count = member->id == g_context_view->local_id ? 6 : member->music ? 5 : member->idle ? 10 : CONTEXT_RENAME;
-
-    // fill the menu entries
-    for (index = 0; index < g_menus[0].count; index++)
-    {
-        kind = member->id == g_context_view->local_id ? local_items[index] : member->music ? music_items[index] : member->idle ? idle_items[index] : index;
-        g_menus[0].entries[index].value = kind;
-        clib__string_copy(g_menus[0].entries[index].label, sizeof(g_menus[0].entries[index].label), kind == CONTEXT_MUTE_LOCAL && member->muted ? "unmute locally" : kind == CONTEXT_IGNORE && member->ignored ? "stop ignoring" : labels[kind]);
-        g_menus[0].entries[index].enabled = _ui_context_internal__allowed(kind, member);
-    }
-
-    // show the menu
-    node->scroll_y = node->scroll_y_target = 0;
-    clib__string_copy(node->klass, sizeof(node->klass), "context-menu");
-    desktop_ui_actions__select(member);
-    scene__set_focus(node);
-    scene__pointer_position(&g_context_pointer_x, &g_context_pointer_y);
+    return NULL_POINTER;
 }
 
 /**
@@ -385,16 +565,22 @@ void desktop_ui_context__open(const desktop_client_t *member, int64 x, int64 y)
  */
 static void _ui_context_internal__submenu(int64 kind)
 {
-    const desktop_client_t *member = _ui_context_internal__member();
+    const desktop_client_t *member = NULL_POINTER;
     const desktop_tree_group_t *group = NULL_POINTER;
     desktop_menu_entry_t *entry = NULL_POINTER;
-    desktop_menu_t *menu = &g_menus[1];
-    gui_node_t *node = scene__find_by_id("context-submenu");
-    gui_node_t *parent = scene__find_by_id("context-menu");
+    desktop_menu_t *menu = NULL_POINTER;
+    gui_node_t *node = NULL_POINTER;
+    gui_node_t *parent = NULL_POINTER;
     int64 index = 0;
-    int64 limit = kind == CONTEXT_SERVER_GROUPS ? DESKTOP_TREE_GROUPS : kind == CONTEXT_CHANNEL_GROUPS ? DESKTOP_TREE_CHANNEL_GROUPS : kind == CONTEXT_MOVE ? g_context_view->channel_count : 6;
+    int64 limit = 0;
     int64 durations[6] = { 0, 60, 300, 900, 3600, 86400 };
     const char *duration_names[6] = { "remove mute", "1 minute", "5 minutes", "15 minutes", "1 hour", "24 hours" };
+
+    member = _ui_context_internal__member();
+    menu = &g_menus[1];
+    node = scene__find_by_id("context-submenu");
+    parent = scene__find_by_id("context-menu");
+    limit = kind == CONTEXT_SERVER_GROUPS ? DESKTOP_TREE_GROUPS : kind == CONTEXT_CHANNEL_GROUPS ? DESKTOP_TREE_CHANNEL_GROUPS : kind == CONTEXT_MOVE ? g_context_view->channel_count : 6;
 
     // check member and nodes
     if (!member || !node || !parent || !_ui_context_internal__allowed(kind, member))
@@ -412,7 +598,7 @@ static void _ui_context_internal__submenu(int64 kind)
     // set the vertical position
     for (index = 0; index < g_menus[0].count && g_menus[0].entries[index].value != kind; index++)
     {
-        // find the actual parent row. The local client menu has a different ordering
+        // account for the different row order in the local client menu
     }
     menu->y = parent->bounds.y + 4 * scene__scale() + (float)index * _ui_context_internal__row_height(parent) * scene__scale() - parent->scroll_y;
 
@@ -420,7 +606,7 @@ static void _ui_context_internal__submenu(int64 kind)
     for (index = 0; index < limit; index++)
     {
         // skip missing groups
-        group = kind == CONTEXT_SERVER_GROUPS ? &g_context_view->groups[index] : kind == CONTEXT_CHANNEL_GROUPS ? &g_context_view->channel_groups[index] : NULL;
+        group = kind == CONTEXT_SERVER_GROUPS ? &g_context_view->groups[index] : kind == CONTEXT_CHANNEL_GROUPS ? &g_context_view->channel_groups[index] : NULL_POINTER;
         if (group && (!group->exists || (kind == CONTEXT_CHANNEL_GROUPS && index == 0)))
         {
             continue;
@@ -480,15 +666,19 @@ static void _ui_context_internal__submenu(int64 kind)
  */
 static void _ui_context_internal__activate(int64 menu, int64 row)
 {
-    const desktop_client_t *member = _ui_context_internal__member();
-    desktop_action_t action = g_context_target;
+    const desktop_client_t *member = NULL_POINTER;
+    desktop_action_t action = { 0 };
     desktop_menu_entry_t *entry = NULL_POINTER;
     gui_node_t *node = NULL_POINTER;
-    int64 kind = menu ? g_menus[1].kind : row >= 0 && row < g_menus[0].count ? g_menus[0].entries[row].value : -1;
+    int64 kind = 0;
     const char *action_ids[CONTEXT_COUNT] = { "", "", "", "", "", "", "member-poke", "", "", "member-kick-channel", "member-stop-stream", "member-kick", "member-ban" };
 
+    member = _ui_context_internal__member();
+    action = g_context_target;
+    kind = menu ? g_menus[1].kind : row >= 0 && row < g_menus[0].count ? g_menus[0].entries[row].value : -1;
+
     // run a channel action
-    if (g_context_is_channel && !menu && row >= 0 && row < g_menus[0].count && _ui_context_internal__allowed(kind, NULL))
+    if (g_context_is_channel && !menu && row >= 0 && row < g_menus[0].count && _ui_context_internal__allowed(kind, NULL_POINTER))
     {
         if (kind == CONTEXT_CHANNEL_JOIN && g_context_join)
         {
@@ -588,11 +778,12 @@ static void _ui_context_internal__activate(int64 menu, int64 row)
         }
 
         // update the volume label
-        _ui_context_internal__volume_change(NULL);
+        _ui_context_internal__volume_change(NULL_POINTER);
     }
     else if (kind == CONTEXT_MUTE_LOCAL)
     {
         desktop_session__mute(g_context_session, member->id, member->serial, !member->muted);
+        DBG_DESKTOP_LOG("Local mute change requested.");
     }
     else if (kind == CONTEXT_INFO && g_context_info)
     {
@@ -617,8 +808,10 @@ static void _ui_context_internal__activate(int64 menu, int64 row)
  */
 static void _ui_context_internal__click(gui_event_t *event)
 {
-    int64 menu = _ui_context_internal__index(event ? event->sender : NULL);
+    int64 menu = 0;
     int64 row = -1;
+
+    menu = _ui_context_internal__index(event ? event->sender : NULL_POINTER);
 
     // run the clicked row
     if (menu >= 0 && event->mouse.button == 0)
@@ -654,11 +847,14 @@ static float _ui_context_internal__row_height(gui_node_t *node)
  */
 static void _ui_context_internal__layout(gui_node_t *node, float x, float y, float width, float height, float scale)
 {
-    int64 index = _ui_context_internal__index(node);
+    int64 index = 0;
     int64 viewport_w = 0;
     int64 viewport_h = 0;
-    gui_node_t *parent = scene__find_by_id("context-menu");
+    gui_node_t *parent = NULL_POINTER;
     float desired_x = 0;
+
+    index = _ui_context_internal__index(node);
+    parent = scene__find_by_id("context-menu");
 
     // use the original layout
     if (index < 0)
@@ -699,9 +895,13 @@ static void _ui_context_internal__layout(gui_node_t *node, float x, float y, flo
  */
 static void _ui_context_internal__glyph(int64 kind, gui_rect_t rect, gui_color_t color, gui_color_t background)
 {
-    float x = rect.x;
-    float y = rect.y;
-    float unit = rect.w / 20;
+    float x = 0;
+    float y = 0;
+    float unit = 0;
+
+    x = rect.x;
+    y = rect.y;
+    unit = rect.w / 20;
 
     // choose the symbol
     if (kind == CONTEXT_VOLUME)
@@ -820,7 +1020,7 @@ static void _ui_context_internal__glyph(int64 kind, gui_rect_t rect, gui_color_t
  */
 static void _ui_context_internal__draw(gui_node_t *node, float scale)
 {
-    int64 index = _ui_context_internal__index(node);
+    int64 index = 0;
     int64 row = 0;
     int64 kind = 0;
     desktop_menu_t *menu = NULL_POINTER;
@@ -831,8 +1031,12 @@ static void _ui_context_internal__draw(gui_node_t *node, float scale)
     gui_font_t *font = NULL_POINTER;
     float text_x = 0;
     float baseline = 0;
-    float row_height = _ui_context_internal__row_height(node);
-    gui_color_t background = node->resolved.background_color;
+    float row_height = 0;
+    gui_color_t background = { 0 };
+
+    index = _ui_context_internal__index(node);
+    row_height = _ui_context_internal__row_height(node);
+    background = node->resolved.background_color;
 
     // use the original draw
     if (index < 0)
@@ -977,10 +1181,14 @@ static void _ui_context_internal__down(gui_node_t *node, int64 x, int64 y, int64
  */
 static void _ui_context_internal__key(gui_node_t *node, int64 key, boole down)
 {
-    int64 index = _ui_context_internal__index(node);
+    int64 index = 0;
     int64 attempts = 0;
-    desktop_menu_t *menu = index >= 0 ? &g_menus[index] : NULL;
-    gui_node_t *submenu = scene__find_by_id("context-submenu");
+    desktop_menu_t *menu = NULL_POINTER;
+    gui_node_t *submenu = NULL_POINTER;
+
+    index = _ui_context_internal__index(node);
+    menu = index >= 0 ? &g_menus[index] : NULL_POINTER;
+    submenu = scene__find_by_id("context-submenu");
 
     // use the original handler
     if (!menu)
@@ -1042,126 +1250,6 @@ static void _ui_context_internal__key(gui_node_t *node, int64 key, boole down)
 }
 
 /**
- * @brief refreshes permissions and hover submenus. Outside clicks retain their ordinary chat action
- *
- * @return boole -> TRUE when the caller should redraw or refresh its conversation view
- */
-boole desktop_ui_context__tick(void)
-{
-    const desktop_client_t *member = NULL_POINTER;
-    gui_node_t *node = NULL_POINTER;
-    gui_node_t *pressed = scene__pressed();
-    int64 index = 0;
-    int64 row = 0;
-    int64 x = 0;
-    int64 y = 0;
-    boole changed = g_context_changed;
-    boole pointer = scene__pointer_position(&x, &y);
-    boole moved = pointer && (x != g_context_pointer_x || y != g_context_pointer_y);
-    desktop_menu_entry_t *entry = NULL_POINTER;
-    desktop_action_e action = DESKTOP_ACTION_NONE;
-    boole checked = FALSE;
-    boole enabled = FALSE;
-    int64 kind = 0;
-
-    // clear the change flag
-    g_context_changed = FALSE;
-
-    // no menu is open
-    if (!g_menus[0].open)
-    {
-        return changed;
-    }
-
-    // check the close conditions
-    member = _ui_context_internal__member();
-    if (g_context_pending_close || (g_context_is_channel ? !_ui_context_internal__channel() : !member) || g_context_view->tree_revision != g_context_revision || (pressed && _ui_context_internal__index(pressed) < 0))
-    {
-        desktop_ui_context__close();
-        return TRUE;
-    }
-
-    // update the enabled flags
-    for (row = 0; row < g_menus[0].count; row++)
-    {
-        kind = g_menus[0].entries[row].value;
-        changed |= g_menus[0].entries[row].enabled != _ui_context_internal__allowed(kind, member);
-        g_menus[0].entries[row].enabled = _ui_context_internal__allowed(kind, member);
-    }
-
-    // update the submenu entries
-    for (row = 0; g_menus[1].open && row < g_menus[1].count; row++)
-    {
-        entry = &g_menus[1].entries[row];
-        if (g_menus[1].kind == CONTEXT_CHANNEL_GROUPS || g_menus[1].kind == CONTEXT_SERVER_GROUPS)
-        {
-            if (entry->value < 0)
-            {
-                continue;
-            }
-
-            // update the check mark
-            checked = g_menus[1].kind == CONTEXT_CHANNEL_GROUPS ? member->channel_group == entry->value : (member->groups[entry->value / 64] & (1ULL << (entry->value % 64))) != 0;
-            changed |= entry->checked != checked;
-            entry->checked = checked;
-
-            // update the enabled flag
-            action = g_menus[1].kind == CONTEXT_CHANNEL_GROUPS ? DESKTOP_ACTION_CHANNEL_GROUP : entry->checked ? DESKTOP_ACTION_GROUP_REMOVE : DESKTOP_ACTION_GROUP_ADD;
-            enabled = desktop_session__allows(g_context_view, member, action, action == DESKTOP_ACTION_CHANNEL_GROUP && entry->checked ? 0 : entry->value);
-            changed |= entry->enabled != enabled;
-            entry->enabled = enabled;
-        }
-    }
-
-    // store the pointer position
-    g_context_pointer_x = x;
-    g_context_pointer_y = y;
-
-    // update the hovered row
-    for (index = 1; index >= 0 && moved; index--)
-    {
-        // skip a closed menu
-        if (!g_menus[index].open)
-        {
-            continue;
-        }
-
-        // pointer must be inside
-        node = scene__find_by_id(index ? "context-submenu" : "context-menu");
-        if (!node || x < node->bounds.x || x >= node->bounds.x + node->bounds.w || y < node->bounds.y || y >= node->bounds.y + node->bounds.h)
-        {
-            continue;
-        }
-
-        // find the hovered row
-        row = (int64)(((float)y - node->bounds.y + node->scroll_y - 4 * scene__scale()) / (_ui_context_internal__row_height(node) * scene__scale()));
-        if (row >= 0 && row < g_menus[index].count && g_menus[index].hover != row)
-        {
-            g_menus[index].hover = row;
-            changed = TRUE;
-
-            // replace the submenu
-            if (!index)
-            {
-                node = scene__find_by_id("context-submenu");
-                g_menus[1].open = FALSE;
-                if (node)
-                {
-                    clib__string_copy(node->klass, sizeof(node->klass), "context-menu hidden");
-                }
-                kind = g_menus[0].entries[row].value;
-                if (!g_context_is_channel && (kind == CONTEXT_SERVER_GROUPS || kind == CONTEXT_CHANNEL_GROUPS || kind == CONTEXT_MOVE || kind == CONTEXT_MUTE))
-                {
-                    _ui_context_internal__submenu(kind);
-                }
-            }
-        }
-        break;
-    }
-    return changed;
-}
-
-/**
  * @brief labels the unsaved local volume draft
  *
  * @param gui_event_t* event -> unused slider event
@@ -1170,10 +1258,15 @@ boole desktop_ui_context__tick(void)
  */
 static void _ui_context_internal__volume_change(gui_event_t *event)
 {
-    gui_node_t *value = scene__find_by_id("member-volume");
-    gui_node_t *label = scene__find_by_id("member-volume-label");
+    gui_node_t *value = NULL_POINTER;
+    gui_node_t *label = NULL_POINTER;
     char caption[64] = { 0 };
+
     (void)event;
+
+    // find the controls
+    value = scene__find_by_id("member-volume");
+    label = scene__find_by_id("member-volume-label");
 
     // set the volume label
     if (value && label)
@@ -1193,8 +1286,11 @@ static void _ui_context_internal__volume_change(gui_event_t *event)
  */
 static void _ui_context_internal__volume_close(gui_event_t *event)
 {
-    gui_node_t *panel = scene__find_by_id("member-volume-panel");
+    gui_node_t *panel = NULL_POINTER;
+
     (void)event;
+
+    panel = scene__find_by_id("member-volume-panel");
 
     // hide the volume panel
     if (panel)
@@ -1215,9 +1311,14 @@ static void _ui_context_internal__volume_close(gui_event_t *event)
  */
 static void _ui_context_internal__volume_save(gui_event_t *event)
 {
-    gui_node_t *value = scene__find_by_id("member-volume");
-    gui_node_t *result = scene__find_by_id("member-volume-result");
+    gui_node_t *value = NULL_POINTER;
+    gui_node_t *result = NULL_POINTER;
+
     (void)event;
+
+    // find the controls
+    value = scene__find_by_id("member-volume");
+    result = scene__find_by_id("member-volume-result");
 
     // check the volume target
     if (!value || g_context_volume_target.type != DESKTOP_ACTION_VOLUME)
@@ -1229,47 +1330,10 @@ static void _ui_context_internal__volume_save(gui_event_t *event)
     g_context_volume_target.value = (int64)value->value;
     if (desktop_session__action(g_context_session, &g_context_volume_target))
     {
-        _ui_context_internal__volume_close(NULL);
+        _ui_context_internal__volume_close(NULL_POINTER);
     }
     else if (result)
     {
         scene__set_text(result, "This client changed. Close this window and select them again.", clib__strlen("This client changed. Close this window and select them again."));
     }
-}
-
-/**
- * @brief installs the menu adapter using only public Meek UI widget hooks
- *
- * @param desktop_session_t* session -> borrowed session
- * @param const desktop_session_view_t* view -> stable GUI owned snapshot
- * @param void (*show_info)(void) -> opens the existing selected member panel
- * @param void (*join_channel)(int64) -> existing password aware channel join
- *
- * @return void
- */
-void desktop_ui_context__initialize(desktop_session_t *session, const desktop_session_view_t *view, void (*show_info)(void), void (*join_channel)(int64))
-{
-    const widget_vtable_t *original = widget_registry__get(GUI_NODE_TYPE__DIV);
-
-    // store session and callbacks
-    g_context_session = session;
-    g_context_view = view;
-    g_context_info = show_info;
-    g_context_join = join_channel;
-
-    // register the menu widget
-    g_context_original = *original;
-    g_context_widget = *original;
-    g_context_widget.layout = _ui_context_internal__layout;
-    g_context_widget.emit_draws = _ui_context_internal__draw;
-    g_context_widget.emit_draws_post = _ui_context_internal__post;
-    g_context_widget.on_mouse_down = _ui_context_internal__down;
-    g_context_widget.on_key = _ui_context_internal__key;
-    widget_registry__register(GUI_NODE_TYPE__DIV, &g_context_widget);
-
-    // register the event handlers
-    scene__register_handler("on_context_choose", _ui_context_internal__click);
-    scene__register_handler("on_context_volume_change", _ui_context_internal__volume_change);
-    scene__register_handler("on_context_volume_save", _ui_context_internal__volume_save);
-    scene__register_handler("on_context_volume_close", _ui_context_internal__volume_close);
 }

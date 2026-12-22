@@ -1,9 +1,34 @@
+// this file defines shared types, debug logging and connection settings
+
 #ifndef LEMON_DESKTOP_DEFINITIONS_H
 #define LEMON_DESKTOP_DEFINITIONS_H
 
 #include <stddef.h>
 #include <stdint.h>
 #include <limits.h>
+
+// desktop debug logging
+#if defined(LEMON_DESKTOP_DEBUG) && LEMON_DESKTOP_DEBUG
+#include <stdio.h>
+#define DBG_DESKTOP if (TRUE)
+#define DBG_DESKTOP_LOG(message) ((void)fprintf(stderr, "[desktop] %s\n", (message)))
+#else
+#define DBG_DESKTOP if (FALSE)
+#define DBG_DESKTOP_LOG(message) ((void)0)
+#endif
+
+// platform and build options
+#ifdef __APPLE__
+#define RUNTIME_MACOS if (TRUE)
+#else
+#define RUNTIME_MACOS if (FALSE)
+#endif
+
+#ifdef LEMON_GAME_OVERLAY_AVAILABLE
+#define RUNTIME_NO_GAME_OVERLAY if (FALSE)
+#else
+#define RUNTIME_NO_GAME_OVERLAY if (TRUE)
+#endif
 
 // basic types shared by the desktop client's main modules
 typedef signed char boole;
@@ -12,6 +37,7 @@ typedef unsigned int uint;
 typedef unsigned short ushort;
 typedef unsigned long long uint64;
 typedef signed long long int64;
+
 // match the compiled target's address width
 #if defined(_WIN64) || (defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8)
 typedef unsigned long long nuint;
@@ -42,7 +68,7 @@ _Static_assert(sizeof(nuint) == sizeof(void *) && sizeof(nint) == sizeof(void *)
 #define NULL_POINTER 0
 #endif
 
-// --- Connection encryption ---
+// connection encryption
 
 enum
 {

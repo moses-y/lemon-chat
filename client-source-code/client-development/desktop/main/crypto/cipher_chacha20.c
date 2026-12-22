@@ -1,3 +1,5 @@
+// this file encrypts and decrypts buffers with ChaCha20
+
 #include "cipher_chacha20.h"
 #include "../clib/clib.h"
 #include "ciphers.h"
@@ -7,12 +9,12 @@
 /**
  * @brief encrypts or decrypts data in place with ChaCha20
  *
- * @param const ubyte[32] key -> 256 bit key. Must not be NULL
- * @param const ubyte[16] iv -> full protocol IV used to derive the subkey. Must not be NULL
- * @param ubyte* data -> buffer to update. Must not be NULL
+ * @param const ubyte[32] key -> 256 bit key. Must not be NULL_POINTER
+ * @param const ubyte[16] iv -> full protocol IV used to derive the subkey. Must not be NULL_POINTER
+ * @param ubyte* data -> buffer to update. Must not be NULL_POINTER
  * @param uint64 size -> number of bytes in data
  *
- * @return boole -> 1 on success. 0 on failure
+ * @return boole -> TRUE on success, otherwise FALSE
  */
 boole cipher_chacha20__crypt(const ubyte key[32], const ubyte iv[16], ubyte *data, uint64 size)
 {

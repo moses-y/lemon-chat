@@ -63,8 +63,8 @@ For a selected architecture, pass the same list to `verify_apk.py --abis arm64-v
 
 ```text
 gradlew.bat -PandroidAbis=x86_64 assembleDebug assembleDebugAndroidTest
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb install -r ../../../../buildresult/android/client/lemon-hybrid-debug.apk
+adb install -r ../../../../buildresult/intermediate/android/hybrid/app/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w -e class com.lemonchat.EmbeddedRuntimeTest,com.example.lemonchat.ExampleInstrumentedTest com.lemonchat.test/androidx.test.runner.AndroidJUnitRunner
 adb shell am instrument -w -e class com.lemonchat.ServiceRuntimeTest com.lemonchat.test/com.lemonchat.ServiceRuntimeTestRunner
 ```
@@ -77,8 +77,8 @@ For a phone that may already contain Lemon Chat, build a separate verification i
 
 ```text
 gradlew.bat -PverificationBuild=true -PandroidAbis=arm64-v8a assembleDebug assembleDebugAndroidTest
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb install -r ../../../../buildresult/android/client/lemon-hybrid-debug.apk
+adb install -r ../../../../buildresult/intermediate/android/hybrid/app/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w -e expectedArchitecture arm64 -e class com.lemonchat.EmbeddedRuntimeTest,com.example.lemonchat.ExampleInstrumentedTest com.lemonchat.hybridverification.test/androidx.test.runner.AndroidJUnitRunner
 adb shell am instrument -w -e class com.lemonchat.ServiceRuntimeTest com.lemonchat.hybridverification.test/com.lemonchat.ServiceRuntimeTestRunner
 ```

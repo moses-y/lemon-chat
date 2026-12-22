@@ -1,3 +1,5 @@
+// this file handles profile changes and actions on selected members
+
 #include "ui/ui_layout.h"
 #include "ui/ui_actions.h"
 #include "ui/ui_headers.h"
@@ -5,6 +7,23 @@
 #include "clib.h"
 #include <stdlib.h>
 
+// static function declarations
+static void _ui_actions_internal__toolbar_hint(void);
+static void _ui_actions_internal__text(const char *id, const char *text);
+static void _ui_actions_internal__panel(const char *id, boole visible);
+static void _ui_actions_internal__enabled(const char *id, boole enabled);
+static const desktop_client_t *_ui_actions_internal__member(void);
+static void _ui_actions_internal__profile(gui_event_t *event);
+static void _ui_actions_internal__idle(gui_event_t *event);
+static void _ui_actions_internal__destinations(void);
+static void _ui_actions_internal__member_action(gui_event_t *event);
+static void _ui_actions_internal__submit(gui_event_t *event);
+static void _ui_actions_internal__confirm(gui_event_t *event);
+static void _ui_actions_internal__move(gui_event_t *event);
+static void _ui_actions_internal__close(gui_event_t *event);
+static void _ui_actions_internal__close_forms(void);
+
+// file globals
 static desktop_session_t *g_actions_session;
 static const desktop_session_view_t *g_actions_view;
 static desktop_settings_t *g_actions_settings;
@@ -16,146 +35,6 @@ static uint64 g_actions_access_time;
 static uint64 g_actions_notice;
 static boole g_actions_connected;
 static char g_actions_rename[101];
-
-// declarations
-static void _ui_actions_internal__text(const char *id, const char *text);
-static void _ui_actions_internal__panel(const char *id, boole visible);
-static void _ui_actions_internal__enabled(const char *id, boole enabled);
-static const desktop_client_t *_ui_actions_internal__member(void);
-static void _ui_actions_internal__profile(gui_event_t *event);
-static void _ui_actions_internal__idle(gui_event_t *event);
-static void _ui_actions_internal__member_action(gui_event_t *event);
-static void _ui_actions_internal__submit(gui_event_t *event);
-static void _ui_actions_internal__confirm(gui_event_t *event);
-static void _ui_actions_internal__close(gui_event_t *event);
-static void _ui_actions_internal__move(gui_event_t *event);
-static void _ui_actions_internal__destinations(void);
-static void _ui_actions_internal__close_forms(void);
-static void _ui_actions_internal__toolbar_hint(void);
-
-/**
- * @brief identifies icon only toolbar controls in the status bar when hovered
- *
- * @return void
- */
-static void _ui_actions_internal__toolbar_hint(void)
-{
-    static const char *ids[] = { "server-info-button", "channels-button", "profile-button", "idle-button", "audio-settings-button", "local-settings-button" };
-    static const char *names[] = { "Server info", "Channels", "Profile and identity", "Go idle", "Audio settings", "Local settings" };
-    gui_node_t *node = NULL_POINTER;
-    const char *hint = "";
-    int64 index = 0;
-
-    // find the hovered button
-    for (index = 0; index < 6; index++)
-    {
-        node = scene__find_by_id((char *)ids[index]);
-        if (node && node->state == GUI_NODE_STATE__HOVER)
-        {
-            hint = index == 3 && g_actions_view->idle ? "Return to channel" : names[index];
-            break;
-        }
-    }
-
-    // update the hint text
-    node = scene__find_by_id("toolbar-hint");
-    if (node && clib__strcmp(node->text, hint) != 0)
-    {
-        scene__set_text(node, hint, clib__strlen(hint));
-    }
-}
-
-/**
- * @brief replaces control text as plain text, never as parsed markup
- *
- * @param const char* id -> scene control ID
- * @param const char* text -> bounded display text
- *
- * @return void
- */
-static void _ui_actions_internal__text(const char *id, const char *text)
-{
-    gui_node_t *node = scene__find_by_id((char *)id);
-
-    // set the new text
-    if (node)
-    {
-        scene__set_text(node, text, clib__strlen(text));
-    }
-}
-
-/**
- * @brief changes one floating panel without intercepting input in the chat behind it
- *
- * @param const char* id -> panel ID
- * @param boole visible -> nonzero to show the panel
- *
- * @return void
- */
-static void _ui_actions_internal__panel(const char *id, boole visible)
-{
-    gui_node_t *node = scene__find_by_id((char *)id);
-
-    // change the visibility
-    if (node)
-    {
-        clib__string_copy(node->klass, sizeof(node->klass), visible ? "column panel" : "column panel hidden");
-        if (visible)
-        {
-            desktop_ui_layout__raise(node);
-        }
-    }
-#ifdef _WIN32
-    // request a redraw
-    platform_win32__request_render();
-#endif
-}
-
-/**
- * @brief retains action positions while making unavailable controls noninteractive
- *
- * @param const char* id -> button ID
- * @param boole enabled -> nonzero when this action is currently available
- *
- * @return void
- */
-static void _ui_actions_internal__enabled(const char *id, boole enabled)
-{
-    gui_node_t *node = scene__find_by_id((char *)id);
-
-    // set the button state
-    if (node)
-    {
-        if (!enabled)
-        {
-            node->state = GUI_NODE_STATE__DISABLED;
-        }
-        else if (node->state == GUI_NODE_STATE__DISABLED)
-        {
-            node->state = GUI_NODE_STATE__DEFAULT;
-        }
-    }
-}
-
-/**
- * @brief resolves the member selection by connection lifetime and channel
- *
- * @return const desktop_client_t* -> GUI snapshot record, or NULL after a move/disconnect
- */
-static const desktop_client_t *_ui_actions_internal__member(void)
-{
-    int64 index = 0;
-
-    // find the selected member
-    for (index = 0; g_actions_view->connected && index < g_actions_view->client_count; index++)
-    {
-        if (g_actions_view->clients[index].id == g_actions_member.peer && g_actions_view->clients[index].serial == g_actions_member.serial && g_actions_view->clients[index].channel == g_actions_member.channel)
-        {
-            return &g_actions_view->clients[index];
-        }
-    }
-    return NULL;
-}
 
 /**
  * @brief captures a clicked member and requests current permission hints
@@ -178,150 +57,6 @@ void desktop_ui_actions__select(const desktop_client_t *member)
 }
 
 /**
- * @brief opens a rename form using the current server confirmed name
- *
- * @param gui_event_t* event -> unused toolbar event
- *
- * @return void
- */
-static void _ui_actions_internal__profile(gui_event_t *event)
-{
-    int64 index = 0;
-    (void)event;
-
-    // check rename is allowed
-    if (!g_actions_view->connected || g_actions_view->idle || !g_actions_view->policy_rename)
-    {
-        return;
-    }
-
-    // start the rename action
-    _ui_actions_internal__close_forms();
-    clib__null_memory(&g_actions_pending, sizeof(g_actions_pending));
-    g_actions_pending.type = DESKTOP_ACTION_RENAME;
-
-    // set the form texts
-    _ui_actions_internal__text("action-title", "Change username");
-    _ui_actions_internal__text("action-label", "New username");
-    _ui_actions_internal__text("action-submit", "Save changes");
-    _ui_actions_internal__text("action-result", "Changes apply when saved.");
-
-    // show the current name
-    for (index = 0; index < g_actions_view->client_count; index++)
-    {
-        if (g_actions_view->clients[index].id == g_actions_view->local_id)
-        {
-            _ui_actions_internal__text("action-value", g_actions_view->clients[index].name);
-        }
-    }
-
-    // show the action panel
-    _ui_actions_internal__panel("action-panel", 1);
-}
-
-/**
- * @brief requests idle or the server's normal return destination
- *
- * @param gui_event_t* event -> unused toolbar event
- *
- * @return void
- */
-static void _ui_actions_internal__idle(gui_event_t *event)
-{
-    desktop_action_t action = { 0 };
-    (void)event;
-
-    // choose idle or return
-    action.type = g_actions_view->idle ? DESKTOP_ACTION_RETURN : DESKTOP_ACTION_IDLE;
-    action.value = -1;
-
-    // queue the action
-    if (!desktop_session__action(g_actions_session, &action))
-    {
-        _ui_actions_internal__text("connection-status", "Idle request could not be queued.");
-    }
-}
-
-/**
- * @brief creates a channel picker whose button values remain stable while it is open
- *
- * @return void
- */
-static void _ui_actions_internal__destinations(void)
-{
-    gui_node_t *parent = scene__find_by_id("move-destinations");
-    gui_node_t *node = NULL_POINTER;
-    gui_node_t *next = NULL_POINTER;
-    int64 index = 0;
-
-    // check the destination list
-    if (!parent)
-    {
-        return;
-    }
-
-    // remove the old buttons
-    node = parent->first_child;
-    parent->first_child = NULL;
-    parent->last_child = NULL;
-    parent->child_count = 0;
-    while (node)
-    {
-        next = node->next_sibling;
-        node->parent = NULL;
-        node->next_sibling = NULL;
-        scene__node_free(node);
-        node = next;
-    }
-
-    // free the old destinations
-    free(g_actions_destinations);
-    g_actions_destinations = NULL;
-    g_actions_destination_count = 0;
-
-    // allocate the destination array
-    if (g_actions_view->channel_count > 0)
-    {
-        g_actions_destinations = malloc((size_t)g_actions_view->channel_count * sizeof(*g_actions_destinations));
-        if (!g_actions_destinations)
-        {
-            _ui_actions_internal__text("connection-status", "Not enough memory to display move destinations.");
-            return;
-        }
-    }
-
-    // create the channel buttons
-    g_actions_destination_count = g_actions_view->channel_count;
-    for (index = 0; index < g_actions_destination_count; index++)
-    {
-        g_actions_destinations[index] = g_actions_view->channels[index].id;
-        node = scene__node_new(GUI_NODE_TYPE__BUTTON);
-        if (node)
-        {
-            // set the button values
-            scene__set_text(node, g_actions_view->channels[index].name, clib__strlen(g_actions_view->channels[index].name));
-            clib__string_copy(node->klass, sizeof(node->klass), "destination");
-            scene__set_on_click(node, "on_action_move");
-            node->user_data = (void *)(nuint)(index + 1);
-            node->state = g_actions_destinations[index] == g_actions_pending.channel ? GUI_NODE_STATE__DISABLED : GUI_NODE_STATE__DEFAULT;
-            scene__add_child(parent, node);
-        }
-    }
-}
-
-/**
- * @brief opens bounded action forms or a kick confirmation against a captured identity
- *
- * @param gui_event_t* event -> clicked member action button
- *
- * @return void
- */
-static void _ui_actions_internal__member_action(gui_event_t *event)
-{
-    desktop_ui_actions__activate(event && event->sender ? event->sender->id : "");
-}
-
-/**
  * @brief opens the same captured action from a member panel or context menu
  *
  * @param const char* id -> existing member action identifier
@@ -330,8 +65,10 @@ static void _ui_actions_internal__member_action(gui_event_t *event)
  */
 void desktop_ui_actions__activate(const char *id)
 {
-    const desktop_client_t *member = _ui_actions_internal__member();
+    const desktop_client_t *member = NULL_POINTER;
     char title[160] = { 0 };
+
+    member = _ui_actions_internal__member();
 
     // check the selected member
     if (!member || g_actions_view->idle || member->id == g_actions_view->local_id)
@@ -407,183 +144,6 @@ void desktop_ui_actions__activate(const char *id)
 }
 
 /**
- * @brief submits an explicitly saved form after checking its whole numeric or text value
- *
- * @param gui_event_t* event -> unused form button event
- *
- * @return void
- */
-static void _ui_actions_internal__submit(gui_event_t *event)
-{
-    gui_node_t *value = scene__find_by_id("action-value");
-    char *end = NULL_POINTER;
-    long minutes = 0;
-    uint64 index = 0;
-    (void)event;
-
-    // refuse an empty value
-    if (!value || !value->text[0])
-    {
-        _ui_actions_internal__text("action-result", "Enter a value first.");
-        return;
-    }
-
-    // check the mute minutes
-    if (g_actions_pending.type == DESKTOP_ACTION_MUTE_CHANNEL)
-    {
-        // allow only digits
-        for (index = 0; value->text[index]; index++)
-        {
-            if (!clib__isdigit((ubyte)value->text[index]) || index > 3)
-            {
-                _ui_actions_internal__text("action-result", "Enter a whole number from 0 to 1440.");
-                return;
-            }
-        }
-
-        // convert to seconds
-        minutes = clib__strtol(value->text, &end, 10);
-        if (!end || *end || minutes < 0 || minutes > 1440)
-        {
-            _ui_actions_internal__text("action-result", "Enter a whole number from 0 to 1440.");
-            return;
-        }
-        g_actions_pending.value = minutes * 60;
-    }
-    else if (g_actions_pending.type != DESKTOP_ACTION_RENAME && g_actions_pending.type != DESKTOP_ACTION_POKE)
-    {
-        return;
-    }
-
-    // check the name length
-    if (g_actions_pending.type == DESKTOP_ACTION_RENAME && clib__strlen(value->text) > 100)
-    {
-        _ui_actions_internal__text("action-result", "The name must fit in 100 UTF-8 bytes.");
-        return;
-    }
-
-    // copy the value
-    clib__string_copy(g_actions_pending.text, sizeof(g_actions_pending.text), value->text);
-
-    // queue the action
-    if (desktop_session__action(g_actions_session, &g_actions_pending))
-    {
-        if (g_actions_pending.type == DESKTOP_ACTION_RENAME)
-        {
-            clib__string_copy(g_actions_rename, sizeof(g_actions_rename), value->text);
-        }
-        _ui_actions_internal__text("action-value", "");
-        _ui_actions_internal__panel("action-panel", 0);
-    }
-    else
-    {
-        _ui_actions_internal__text("action-result", "The client moved or disconnected, or the request queue is full.");
-    }
-}
-
-/**
- * @brief confirms only the captured kick, never a newly selected member
- *
- * @param gui_event_t* event -> unused confirmation event
- *
- * @return void
- */
-static void _ui_actions_internal__confirm(gui_event_t *event)
-{
-    (void)event;
-
-    // queue the confirmed action
-    if (g_actions_pending.type == DESKTOP_ACTION_KICK_CHANNEL || g_actions_pending.type == DESKTOP_ACTION_KICK_SERVER || g_actions_pending.type == DESKTOP_ACTION_BAN)
-    {
-        if (!desktop_session__action(g_actions_session, &g_actions_pending))
-        {
-            _ui_actions_internal__text("connection-status", "The client moved or disconnected. Select them again.");
-        }
-    }
-
-    // close the confirm panel
-    g_actions_pending.type = DESKTOP_ACTION_NONE;
-    _ui_actions_internal__panel("confirm-panel", 0);
-}
-
-/**
- * @brief chooses a channel from the captured picker rather than a changing array index
- *
- * @param gui_event_t* event -> button with one based destination slot
- *
- * @return void
- */
-static void _ui_actions_internal__move(gui_event_t *event)
-{
-    nuint index = event && event->sender ? (nuint)event->sender->user_data : 0;
-
-    // check the destination index
-    if (g_actions_pending.type != DESKTOP_ACTION_MOVE || !index || index > g_actions_destination_count)
-    {
-        return;
-    }
-
-    // queue the move
-    g_actions_pending.value = g_actions_destinations[index - 1];
-    if (!desktop_session__action(g_actions_session, &g_actions_pending))
-    {
-        _ui_actions_internal__text("connection-status", "The client moved or disconnected. Select them again.");
-    }
-
-    // close the move panel
-    g_actions_pending.type = DESKTOP_ACTION_NONE;
-    _ui_actions_internal__panel("move-panel", 0);
-}
-
-/**
- * @brief closes just the invoking panel and discards unsubmitted action values
- *
- * @param gui_event_t* event -> close/cancel button inside a panel
- *
- * @return void
- */
-static void _ui_actions_internal__close(gui_event_t *event)
-{
-    gui_node_t *node = event ? event->sender : NULL;
-
-    // find the parent panel
-    while (node && !clib__strstr(node->klass, "panel hidden") && clib__strcmp(node->klass, "column panel") != 0)
-    {
-        node = node->parent;
-    }
-
-    // close the panel
-    if (node)
-    {
-        _ui_actions_internal__panel(node->id, 0);
-        if (clib__strcmp(node->id, "notice-panel") != 0)
-        {
-            g_actions_pending.type = DESKTOP_ACTION_NONE;
-            _ui_actions_internal__text("action-value", "");
-        }
-    }
-}
-
-/**
- * @brief closes mutually exclusive action forms without touching member or notification panels
- *
- * @return void
- */
-static void _ui_actions_internal__close_forms(void)
-{
-    // free the destinations
-    free(g_actions_destinations);
-    g_actions_destinations = NULL;
-    g_actions_destination_count = 0;
-
-    // hide the action panels
-    _ui_actions_internal__panel("action-panel", 0);
-    _ui_actions_internal__panel("move-panel", 0);
-    _ui_actions_internal__panel("confirm-panel", 0);
-    g_actions_pending.type = DESKTOP_ACTION_NONE;
-}
-
-/**
  * @brief releases the cached action destinations
  *
  * @return void
@@ -592,7 +152,7 @@ void desktop_ui_actions__shutdown(void)
 {
     // free the destinations
     free(g_actions_destinations);
-    g_actions_destinations = NULL;
+    g_actions_destinations = NULL_POINTER;
     g_actions_destination_count = 0;
 }
 
@@ -603,14 +163,21 @@ void desktop_ui_actions__shutdown(void)
  */
 void desktop_ui_actions__update(void)
 {
-    const desktop_client_t *member = _ui_actions_internal__member();
-    gui_node_t *panel = scene__find_by_id("member-panel");
-    gui_node_t *menu = scene__find_by_id("context-menu");
-    uint64 access = member && !member->idle && !member->music && !g_actions_view->idle ? member->access : 0;
+    const desktop_client_t *member = NULL_POINTER;
+    gui_node_t *panel = NULL_POINTER;
+    gui_node_t *menu = NULL_POINTER;
+    uint64 access = 0;
     int64 index = 0;
-    uint64 now = desktop_system__milliseconds();
+    uint64 now = 0;
     char title[160] = { 0 };
-    desktop_action_t action = g_actions_member;
+    desktop_action_t action = { 0 };
+
+    member = _ui_actions_internal__member();
+    panel = scene__find_by_id("member-panel");
+    menu = scene__find_by_id("context-menu");
+    access = member && !member->idle && !member->music && !g_actions_view->idle ? member->access : 0;
+    now = desktop_system__milliseconds();
+    action = g_actions_member;
 
     // update the toolbar buttons
     _ui_actions_internal__enabled("profile-rename", g_actions_view->connected && !g_actions_view->idle && g_actions_view->policy_rename);
@@ -703,4 +270,466 @@ void desktop_ui_actions__initialize(desktop_session_t *session, const desktop_se
     scene__register_handler("on_action_confirm", _ui_actions_internal__confirm);
     scene__register_handler("on_action_close", _ui_actions_internal__close);
     scene__register_handler("on_action_move", _ui_actions_internal__move);
+}
+
+/**
+ * @brief identifies icon only toolbar controls in the status bar when hovered
+ *
+ * @return void
+ */
+static void _ui_actions_internal__toolbar_hint(void)
+{
+    static const char *ids[] = { "server-info-button", "channels-button", "profile-button", "idle-button", "audio-settings-button", "local-settings-button" };
+    static const char *names[] = { "Server info", "Channels", "Profile and identity", "Go idle", "Audio settings", "Local settings" };
+    gui_node_t *node = NULL_POINTER;
+    const char *hint = NULL_POINTER;
+    int64 index = 0;
+
+    hint = "";
+
+    // find the hovered button
+    for (index = 0; index < 6; index++)
+    {
+        node = scene__find_by_id((char *)ids[index]);
+        if (node && node->state == GUI_NODE_STATE__HOVER)
+        {
+            hint = index == 3 && g_actions_view->idle ? "Return to channel" : names[index];
+            break;
+        }
+    }
+
+    // update the hint text
+    node = scene__find_by_id("toolbar-hint");
+    if (node && clib__strcmp(node->text, hint) != 0)
+    {
+        scene__set_text(node, hint, clib__strlen(hint));
+    }
+}
+
+/**
+ * @brief replaces control text as plain text, never as parsed markup
+ *
+ * @param const char* id -> scene control ID
+ * @param const char* text -> bounded display text
+ *
+ * @return void
+ */
+static void _ui_actions_internal__text(const char *id, const char *text)
+{
+    gui_node_t *node = NULL_POINTER;
+
+    node = scene__find_by_id((char *)id);
+
+    // set the new text
+    if (node)
+    {
+        scene__set_text(node, text, clib__strlen(text));
+    }
+}
+
+/**
+ * @brief changes one floating panel without intercepting input in the chat behind it
+ *
+ * @param const char* id -> panel ID
+ * @param boole visible -> nonzero to show the panel
+ *
+ * @return void
+ */
+static void _ui_actions_internal__panel(const char *id, boole visible)
+{
+    gui_node_t *node = NULL_POINTER;
+
+    node = scene__find_by_id((char *)id);
+
+    // change the visibility
+    if (node)
+    {
+        clib__string_copy(node->klass, sizeof(node->klass), visible ? "column panel" : "column panel hidden");
+        if (visible)
+        {
+            desktop_ui_layout__raise(node);
+        }
+    }
+    DESKTOP_UI_REQUEST_RENDER();
+}
+
+/**
+ * @brief retains action positions while making unavailable controls noninteractive
+ *
+ * @param const char* id -> button ID
+ * @param boole enabled -> nonzero when this action is currently available
+ *
+ * @return void
+ */
+static void _ui_actions_internal__enabled(const char *id, boole enabled)
+{
+    gui_node_t *node = NULL_POINTER;
+
+    node = scene__find_by_id((char *)id);
+
+    // set the button state
+    if (node)
+    {
+        if (!enabled)
+        {
+            node->state = GUI_NODE_STATE__DISABLED;
+        }
+        else if (node->state == GUI_NODE_STATE__DISABLED)
+        {
+            node->state = GUI_NODE_STATE__DEFAULT;
+        }
+    }
+}
+
+/**
+ * @brief resolves the member selection by connection lifetime and channel
+ *
+ * @return const desktop_client_t* -> GUI snapshot record, or NULL_POINTER after a move/disconnect
+ */
+static const desktop_client_t *_ui_actions_internal__member(void)
+{
+    int64 index = 0;
+
+    // find the selected member
+    for (index = 0; g_actions_view->connected && index < g_actions_view->client_count; index++)
+    {
+        if (g_actions_view->clients[index].id == g_actions_member.peer && g_actions_view->clients[index].serial == g_actions_member.serial && g_actions_view->clients[index].channel == g_actions_member.channel)
+        {
+            return &g_actions_view->clients[index];
+        }
+    }
+    return NULL_POINTER;
+}
+
+/**
+ * @brief opens a rename form using the current server confirmed name
+ *
+ * @param gui_event_t* event -> unused toolbar event
+ *
+ * @return void
+ */
+static void _ui_actions_internal__profile(gui_event_t *event)
+{
+    int64 index = 0;
+
+    (void)event;
+
+    // check rename is allowed
+    if (!g_actions_view->connected || g_actions_view->idle || !g_actions_view->policy_rename)
+    {
+        return;
+    }
+
+    // start the rename action
+    _ui_actions_internal__close_forms();
+    clib__null_memory(&g_actions_pending, sizeof(g_actions_pending));
+    g_actions_pending.type = DESKTOP_ACTION_RENAME;
+
+    // set the form texts
+    _ui_actions_internal__text("action-title", "Change username");
+    _ui_actions_internal__text("action-label", "New username");
+    _ui_actions_internal__text("action-submit", "Save changes");
+    _ui_actions_internal__text("action-result", "Changes apply when saved.");
+
+    // show the current name
+    for (index = 0; index < g_actions_view->client_count; index++)
+    {
+        if (g_actions_view->clients[index].id == g_actions_view->local_id)
+        {
+            _ui_actions_internal__text("action-value", g_actions_view->clients[index].name);
+        }
+    }
+
+    // show the action panel
+    _ui_actions_internal__panel("action-panel", 1);
+}
+
+/**
+ * @brief requests idle or the server's normal return destination
+ *
+ * @param gui_event_t* event -> unused toolbar event
+ *
+ * @return void
+ */
+static void _ui_actions_internal__idle(gui_event_t *event)
+{
+    desktop_action_t action = { 0 };
+
+    (void)event;
+
+    // choose idle or return
+    action.type = g_actions_view->idle ? DESKTOP_ACTION_RETURN : DESKTOP_ACTION_IDLE;
+    action.value = -1;
+
+    // queue the action
+    if (!desktop_session__action(g_actions_session, &action))
+    {
+        _ui_actions_internal__text("connection-status", "Idle request could not be queued.");
+    }
+}
+
+/**
+ * @brief creates a channel picker whose button values remain stable while it is open
+ *
+ * @return void
+ */
+static void _ui_actions_internal__destinations(void)
+{
+    gui_node_t *parent = NULL_POINTER;
+    gui_node_t *node = NULL_POINTER;
+    gui_node_t *next = NULL_POINTER;
+    int64 index = 0;
+
+    parent = scene__find_by_id("move-destinations");
+
+    // check the destination list
+    if (!parent)
+    {
+        return;
+    }
+
+    // remove the old buttons
+    node = parent->first_child;
+    parent->first_child = NULL_POINTER;
+    parent->last_child = NULL_POINTER;
+    parent->child_count = 0;
+    while (node)
+    {
+        next = node->next_sibling;
+        node->parent = NULL_POINTER;
+        node->next_sibling = NULL_POINTER;
+        scene__node_free(node);
+        node = next;
+    }
+
+    // free the old destinations
+    free(g_actions_destinations);
+    g_actions_destinations = NULL_POINTER;
+    g_actions_destination_count = 0;
+
+    // allocate the destination array
+    if (g_actions_view->channel_count > 0)
+    {
+        g_actions_destinations = malloc((size_t)g_actions_view->channel_count * sizeof(*g_actions_destinations));
+        if (!g_actions_destinations)
+        {
+            _ui_actions_internal__text("connection-status", "Not enough memory to display move destinations.");
+            return;
+        }
+    }
+
+    // create the channel buttons
+    g_actions_destination_count = g_actions_view->channel_count;
+    for (index = 0; index < g_actions_destination_count; index++)
+    {
+        g_actions_destinations[index] = g_actions_view->channels[index].id;
+        node = scene__node_new(GUI_NODE_TYPE__BUTTON);
+        if (node)
+        {
+            // set the button values
+            scene__set_text(node, g_actions_view->channels[index].name, clib__strlen(g_actions_view->channels[index].name));
+            clib__string_copy(node->klass, sizeof(node->klass), "destination");
+            scene__set_on_click(node, "on_action_move");
+            node->user_data = (void *)(nuint)(index + 1);
+            node->state = g_actions_destinations[index] == g_actions_pending.channel ? GUI_NODE_STATE__DISABLED : GUI_NODE_STATE__DEFAULT;
+            scene__add_child(parent, node);
+        }
+    }
+}
+
+/**
+ * @brief opens bounded action forms or a kick confirmation against a captured identity
+ *
+ * @param gui_event_t* event -> clicked member action button
+ *
+ * @return void
+ */
+static void _ui_actions_internal__member_action(gui_event_t *event)
+{
+    desktop_ui_actions__activate(event && event->sender ? event->sender->id : "");
+}
+
+/**
+ * @brief submits an explicitly saved form after checking its whole numeric or text value
+ *
+ * @param gui_event_t* event -> unused form button event
+ *
+ * @return void
+ */
+static void _ui_actions_internal__submit(gui_event_t *event)
+{
+    gui_node_t *value = NULL_POINTER;
+    char *end = NULL_POINTER;
+    int64 minutes = 0;
+    int64 index = 0;
+
+    (void)event;
+
+    value = scene__find_by_id("action-value");
+
+    // refuse an empty value
+    if (!value || !value->text[0])
+    {
+        _ui_actions_internal__text("action-result", "Enter a value first.");
+        return;
+    }
+
+    // check the mute minutes
+    if (g_actions_pending.type == DESKTOP_ACTION_MUTE_CHANNEL)
+    {
+        // allow only digits
+        for (index = 0; value->text[index]; index++)
+        {
+            if (!clib__isdigit((ubyte)value->text[index]) || index > 3)
+            {
+                _ui_actions_internal__text("action-result", "Enter a whole number from 0 to 1440.");
+                return;
+            }
+        }
+
+        // convert to seconds
+        minutes = clib__strtol(value->text, &end, 10);
+        if (!end || *end || minutes < 0 || minutes > 1440)
+        {
+            _ui_actions_internal__text("action-result", "Enter a whole number from 0 to 1440.");
+            return;
+        }
+        g_actions_pending.value = minutes * 60;
+    }
+    else if (g_actions_pending.type != DESKTOP_ACTION_RENAME && g_actions_pending.type != DESKTOP_ACTION_POKE)
+    {
+        return;
+    }
+
+    // check the name length
+    if (g_actions_pending.type == DESKTOP_ACTION_RENAME && clib__strlen(value->text) > 100)
+    {
+        _ui_actions_internal__text("action-result", "The name must fit in 100 UTF-8 bytes.");
+        return;
+    }
+
+    // copy the value
+    clib__string_copy(g_actions_pending.text, sizeof(g_actions_pending.text), value->text);
+
+    // queue the action
+    if (desktop_session__action(g_actions_session, &g_actions_pending))
+    {
+        if (g_actions_pending.type == DESKTOP_ACTION_RENAME)
+        {
+            clib__string_copy(g_actions_rename, sizeof(g_actions_rename), value->text);
+        }
+        _ui_actions_internal__text("action-value", "");
+        _ui_actions_internal__panel("action-panel", 0);
+    }
+    else
+    {
+        _ui_actions_internal__text("action-result", "The client moved or disconnected, or the request queue is full.");
+        DBG_DESKTOP_LOG("Member action could not be queued.");
+    }
+}
+
+/**
+ * @brief confirms only the captured kick, never a newly selected member
+ *
+ * @param gui_event_t* event -> unused confirmation event
+ *
+ * @return void
+ */
+static void _ui_actions_internal__confirm(gui_event_t *event)
+{
+    (void)event;
+
+    // queue the confirmed action
+    if (g_actions_pending.type == DESKTOP_ACTION_KICK_CHANNEL || g_actions_pending.type == DESKTOP_ACTION_KICK_SERVER || g_actions_pending.type == DESKTOP_ACTION_BAN)
+    {
+        if (!desktop_session__action(g_actions_session, &g_actions_pending))
+        {
+            _ui_actions_internal__text("connection-status", "The client moved or disconnected. Select them again.");
+        }
+    }
+
+    // close the confirm panel
+    g_actions_pending.type = DESKTOP_ACTION_NONE;
+    _ui_actions_internal__panel("confirm-panel", 0);
+}
+
+/**
+ * @brief chooses a channel from the captured picker rather than a changing array index
+ *
+ * @param gui_event_t* event -> button with one based destination slot
+ *
+ * @return void
+ */
+static void _ui_actions_internal__move(gui_event_t *event)
+{
+    nuint index = 0;
+
+    index = event && event->sender ? (nuint)event->sender->user_data : 0;
+
+    // check the destination index
+    if (g_actions_pending.type != DESKTOP_ACTION_MOVE || !index || index > g_actions_destination_count)
+    {
+        return;
+    }
+
+    // queue the move
+    g_actions_pending.value = g_actions_destinations[index - 1];
+    if (!desktop_session__action(g_actions_session, &g_actions_pending))
+    {
+        _ui_actions_internal__text("connection-status", "The client moved or disconnected. Select them again.");
+    }
+
+    // close the move panel
+    g_actions_pending.type = DESKTOP_ACTION_NONE;
+    _ui_actions_internal__panel("move-panel", 0);
+}
+
+/**
+ * @brief closes just the invoking panel and discards unsubmitted action values
+ *
+ * @param gui_event_t* event -> close/cancel button inside a panel
+ *
+ * @return void
+ */
+static void _ui_actions_internal__close(gui_event_t *event)
+{
+    gui_node_t *node = NULL_POINTER;
+
+    node = event ? event->sender : NULL_POINTER;
+
+    // find the parent panel
+    while (node && !clib__strstr(node->klass, "panel hidden") && clib__strcmp(node->klass, "column panel") != 0)
+    {
+        node = node->parent;
+    }
+
+    // close the panel
+    if (node)
+    {
+        _ui_actions_internal__panel(node->id, 0);
+        if (clib__strcmp(node->id, "notice-panel") != 0)
+        {
+            g_actions_pending.type = DESKTOP_ACTION_NONE;
+            _ui_actions_internal__text("action-value", "");
+        }
+    }
+}
+
+/**
+ * @brief closes mutually exclusive action forms without touching member or notification panels
+ *
+ * @return void
+ */
+static void _ui_actions_internal__close_forms(void)
+{
+    // free the destinations
+    free(g_actions_destinations);
+    g_actions_destinations = NULL_POINTER;
+    g_actions_destination_count = 0;
+
+    // hide the action panels
+    _ui_actions_internal__panel("action-panel", 0);
+    _ui_actions_internal__panel("move-panel", 0);
+    _ui_actions_internal__panel("confirm-panel", 0);
+    g_actions_pending.type = DESKTOP_ACTION_NONE;
 }

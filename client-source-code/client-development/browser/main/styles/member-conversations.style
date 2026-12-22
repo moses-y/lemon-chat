@@ -1,11 +1,26 @@
 /* Shared conversation-list controls. Themes enable them with --member-conversations: 1.
    Use --member-conversations-auto-open: 1 to return to chat after selecting a row. */
+#conversation-actions[hidden],
+#conversation-attach[hidden],
+#conversation-start[hidden],
+#conversation-files[hidden],
+#conversation-resume-voice[hidden],
+#start-page-welcome[hidden],
+body.is-connected-ui-hidden #conversation-resume-voice,
 body:not(.member-conversations-active) :is(#member-conversations-profile, #member-conversations-search, #member-conversations-rooms, #member-conversations-search-empty, .member-conversation-preview, .member-conversation-time),
 #member-conversations-rooms[hidden],
 body.member-conversations-active #member-list-body > .member-conversation-filtered,
 #member-conversations-search-empty[hidden]
 {
     display: none !important;
+}
+
+#conversation-resume-voice
+{
+    position: fixed;
+    bottom: 80px;
+    right: 12px;
+    z-index: 45;
 }
 
 #member-conversations-profile

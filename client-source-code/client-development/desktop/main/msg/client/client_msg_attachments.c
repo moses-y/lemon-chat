@@ -1,3 +1,5 @@
+// this file queues attachment uploads and sends transfer updates
+
 #include "attachments/attachments_internal.h"
 #include "session/session_internal.h"
 #include "msg/client/client_msg.h"
@@ -5,62 +7,10 @@
 #include "platform/system.h"
 #include "mbedtls/platform_util.h"
 
-// declarations
-static const char *_client_attachments_internal__intent(const desktop_attachment_record_t *record);
-static boole _client_attachments_internal__extra(cJSON *message, const desktop_attachment_record_t *record);
-static boole _client_attachments_internal__valid(desktop_session_t *session, const desktop_attachment_record_t *record);
-
-/**
- * @brief selects an existing browser upload intent without inferring the destination from current UI state
- *
- * @param const desktop_attachment_record_t* record -> locked transfer
- *
- * @return const char* -> static wire intent
- */
-static const char *_client_attachments_internal__intent(const desktop_attachment_record_t *record)
-{
-    if (record->view.peer >= 0)
-    {
-        return record->view.picture ? "direct_chat_picture_file" : "direct_chat_file";
-    }
-    return record->view.picture ? "channel_chat_picture_file" : "channel_chat_file";
-}
-
-/**
- * @brief attaches all required routing fields or reports an incomplete allocation
- *
- * @param cJSON* message -> owned message being constructed
- * @param const desktop_attachment_record_t* record -> locked transfer
- *
- * @return boole -> TRUE when every required field exists
- */
-static boole _client_attachments_internal__extra(cJSON *message, const desktop_attachment_record_t *record)
-{
-    cJSON *extra = cJSON_AddObjectToObject(message, "file_send_intent_extra_data");
-    return extra && cJSON_AddStringToObject(message, "file_send_intent", _client_attachments_internal__intent(record)) && cJSON_AddNumberToObject(extra, "receiver_id", (double)(record->view.peer >= 0 ? record->view.peer : record->view.channel)) && cJSON_AddNumberToObject(extra, "local_message_id", (double)record->view.local_id) && (record->view.picture || cJSON_AddStringToObject(extra, "file_header", record->header)) && (record->view.peer < 0 || cJSON_AddStringToObject(extra, "offer_id", record->view.offer));
-}
-
-/**
- * @brief prevents a selected destination from changing after a reconnect, channel move or client ID reuse
- *
- * @param desktop_session_t* session -> protocol worker state
- * @param const desktop_attachment_record_t* record -> transfer metadata
- *
- * @return boole -> TRUE when the originally selected destination remains available
- */
-static boole _client_attachments_internal__valid(desktop_session_t *session, const desktop_attachment_record_t *record)
-{
-    int64 slot = desktop_session__client(session, record->view.peer);
-
-    // check a channel destination
-    if (record->view.peer < 0)
-    {
-        return !session->model.idle && session->model.channel == record->view.channel;
-    }
-
-    // check a direct destination
-    return slot >= 0 && session->model.clients[slot].serial == record->view.peer_serial;
-}
+// static function declarations
+static const char *_client_msg_attachments_internal__intent(const desktop_attachment_record_t *record);
+static boole _client_msg_attachments_internal__extra(cJSON *message, const desktop_attachment_record_t *record);
+static boole _client_msg_attachments_internal__valid(desktop_session_t *session, const desktop_attachment_record_t *record);
 
 /**
  * @brief queues bounded file preparation with a copied destination and independent content keys
@@ -72,17 +22,26 @@ static boole _client_attachments_internal__valid(desktop_session_t *session, con
  */
 void client_msg__attachments__send(desktop_session_t *session, const desktop_attachment_request_t *request)
 {
-    desktop_attachments_t *attachments = session->attachments;
+    desktop_attachments_t *attachments = NULL_POINTER;
     desktop_attachment_record_t *record = NULL_POINTER;
-    int64 slot = desktop_session__client(session, request->peer);
-    int64 local = desktop_session__client(session, session->model.local_id);
+    int64 slot = 0;
+    int64 local = 0;
     int64 index = 0;
     boole valid = FALSE;
+    boole pictures = FALSE;
+
+    // find the recipient and sender
+    attachments = session->attachments;
+    slot = desktop_session__client(session, request->peer);
+    local = desktop_session__client(session, session->model.local_id);
 
     // check destination and policy
-    valid = (request->picture ? session->model.policy_pictures : session->model.policy_files) && (request->peer < 0 ? session->model.keys_ready && !session->model.idle && request->channel == session->model.channel : session->model.policy_private && slot >= 0 && session->model.clients[slot].serial == request->peer_serial && request->peer != session->model.local_id && !session->model.clients[slot].music && session->client_keys[slot][0]);
+    pictures = request->peer < 0 ? session->model.policy_pictures : session->model.policy_private_pictures;
+    valid = (request->picture ? pictures : session->model.policy_files) && (request->peer < 0 ? session->model.keys_ready && !session->model.idle && request->channel == session->model.channel : session->model.policy_private && slot >= 0 && session->model.clients[slot].serial == request->peer_serial && request->peer != session->model.local_id && !session->model.clients[slot].music && session->client_keys[slot][0]);
     if (!valid)
     {
+        DBG_DESKTOP_LOG("Attachment destination unavailable");
+
         desktop_session__detail(session, "Attachment not sent: the selected destination or server feature is unavailable.", FALSE);
         return;
     }
@@ -101,7 +60,7 @@ void client_msg__attachments__send(desktop_session_t *session, const desktop_att
     }
 
     // reserve a new record
-    record = index == DESKTOP_ATTACHMENT_COUNT && !attachments->uploading ? desktop_attachments__reserve(attachments) : NULL;
+    record = index == DESKTOP_ATTACHMENT_COUNT && !attachments->uploading ? desktop_attachments__reserve(attachments) : NULL_POINTER;
 
     // fill the new record
     if (record)
@@ -142,6 +101,9 @@ void client_msg__attachments__send(desktop_session_t *session, const desktop_att
         // start the pack job
         record->view.state = DESKTOP_ATTACHMENT_PREPARING;
         clib__string_copy(record->view.detail, sizeof(record->view.detail), "Preparing attachment");
+
+        DBG_DESKTOP_LOG("Attachment preparation queued");
+
         record->job = ATTACHMENT_JOB_PACK;
     }
 
@@ -156,7 +118,7 @@ void client_msg__attachments__send(desktop_session_t *session, const desktop_att
 }
 
 /**
- * @brief pumps at most one bounded control or 16 KiB chunk per session iteration. Never waits for transport space
+ * @brief queues at most one control message or 16 KiB chunk without waiting for space
  *
  * @param desktop_session_t* session -> sole protocol worker
  *
@@ -164,17 +126,22 @@ void client_msg__attachments__send(desktop_session_t *session, const desktop_att
  */
 void client_msg__attachments__tick(desktop_session_t *session)
 {
-    desktop_attachments_t *attachments = session->attachments;
+    desktop_attachments_t *attachments = NULL_POINTER;
     desktop_attachment_record_t *record = NULL_POINTER;
-    desktop_chat_preferences_t *prefs = &attachments->preferences;
+    desktop_chat_preferences_t *prefs = NULL_POINTER;
     cJSON *message = NULL_POINTER;
     char chunk[16385] = { 0 };
     uint64 count = 0;
-    uint64 now = desktop_system__milliseconds();
+    uint64 now = 0;
     int64 index = 0;
     int64 operation = 0;
     boole complete = FALSE;
     boole sent = FALSE;
+
+    // read the preferences and time
+    attachments = session->attachments;
+    prefs = &attachments->preferences;
+    now = desktop_system__milliseconds();
 
     // lock the attachments
     desktop_mutex__lock(attachments->mutex);
@@ -198,7 +165,7 @@ void client_msg__attachments__tick(desktop_session_t *session)
         }
 
         // cancel expired or invalid
-        if (record->view.state < DESKTOP_ATTACHMENT_READY && record->view.state > DESKTOP_ATTACHMENT_EMPTY && (now > record->deadline || (record->view.outgoing && !_client_attachments_internal__valid(session, record))))
+        if (record->view.state < DESKTOP_ATTACHMENT_READY && record->view.state > DESKTOP_ATTACHMENT_EMPTY && (now > record->deadline || (record->view.outgoing && !_client_msg_attachments_internal__valid(session, record))))
         {
             record->decision = 3;
         }
@@ -222,6 +189,8 @@ void client_msg__attachments__tick(desktop_session_t *session)
             }
             else if (now > record->deadline)
             {
+                DBG_DESKTOP_LOG("Attachment upload acknowledgement timed out");
+
                 desktop_session__detail(session, "Upload acknowledgement timed out. Reconnect before uploading again.", TRUE);
             }
         }
@@ -264,7 +233,7 @@ void client_msg__attachments__tick(desktop_session_t *session)
             {
                 // build the completion message
                 message = client_msg__delivery__new_message("file_send_completed");
-                complete = message && _client_attachments_internal__extra(message, record);
+                complete = message && _client_msg_attachments_internal__extra(message, record);
                 operation = 5;
             }
             else if (record->wire && record->offset < record->wire_size)
@@ -276,7 +245,7 @@ void client_msg__attachments__tick(desktop_session_t *session)
 
                 // build the chunk message
                 message = client_msg__delivery__new_message("file_send");
-                complete = message && cJSON_AddNumberToObject(message, "total_bytes_length", (double)record->wire_size) && cJSON_AddStringToObject(message, "data_part_base64", chunk) && cJSON_AddBoolToObject(message, "is_new_file", record->offset == 0) && (record->offset || _client_attachments_internal__extra(message, record));
+                complete = message && cJSON_AddNumberToObject(message, "total_bytes_length", (double)record->wire_size) && cJSON_AddStringToObject(message, "data_part_base64", chunk) && cJSON_AddBoolToObject(message, "is_new_file", record->offset == 0) && (record->offset || _client_msg_attachments_internal__extra(message, record));
                 operation = 4;
             }
         }
@@ -285,9 +254,9 @@ void client_msg__attachments__tick(desktop_session_t *session)
     // send the built message
     if (message && complete)
     {
-        // the mutex protects copied chunk data and state. This send only queues a bounded message
+        // queue the chunk while its data is locked
         sent = client_msg__delivery__try_send(session, message);
-        message = NULL;
+        message = NULL_POINTER;
     }
 
     // free an unsent message
@@ -328,7 +297,7 @@ void client_msg__attachments__tick(desktop_session_t *session)
             // mark the offer sent
             record->offered = TRUE;
             crypto_session__free_text(record->preview);
-            record->preview = NULL;
+            record->preview = NULL_POINTER;
         }
         else if (operation == 4)
         {
@@ -342,13 +311,16 @@ void client_msg__attachments__tick(desktop_session_t *session)
             // free the uploaded data
             crypto_session__free_text(record->wire);
             crypto_session__free_text(record->header);
-            record->wire = NULL;
-            record->header = NULL;
+            record->wire = NULL_POINTER;
+            record->header = NULL_POINTER;
             record->wire_capacity = 0;
             record->wire_size = 0;
 
             // mark the upload ready
             record->completion_sent = TRUE;
+
+            DBG_DESKTOP_LOG("Attachment upload complete");
+
             record->view.state = DESKTOP_ATTACHMENT_READY;
             record->view.progress = 100;
             attachments->uploading = 0;
@@ -362,4 +334,67 @@ void client_msg__attachments__tick(desktop_session_t *session)
     // unlock and erase chunk
     desktop_mutex__unlock(attachments->mutex);
     mbedtls_platform_zeroize(chunk, sizeof(chunk));
+}
+
+/**
+ * @brief selects an existing browser upload intent without inferring the destination from current UI state
+ *
+ * @param const desktop_attachment_record_t* record -> locked transfer
+ *
+ * @attention the caller must hold the attachment manager mutex
+ *
+ * @return const char* -> static wire intent
+ */
+static const char *_client_msg_attachments_internal__intent(const desktop_attachment_record_t *record)
+{
+    if (record->view.peer >= 0)
+    {
+        return record->view.picture ? "direct_chat_picture_file" : "direct_chat_file";
+    }
+    return record->view.picture ? "channel_chat_picture_file" : "channel_chat_file";
+}
+
+/**
+ * @brief attaches all required routing fields or reports an incomplete allocation
+ *
+ * @param cJSON* message -> owned message being constructed
+ * @param const desktop_attachment_record_t* record -> locked transfer
+ *
+ * @attention the caller must hold the attachment manager mutex
+ *
+ * @return boole -> TRUE when every required field exists
+ */
+static boole _client_msg_attachments_internal__extra(cJSON *message, const desktop_attachment_record_t *record)
+{
+    cJSON *extra = NULL_POINTER;
+
+    extra = cJSON_AddObjectToObject(message, "file_send_intent_extra_data");
+
+    return extra && cJSON_AddStringToObject(message, "file_send_intent", _client_msg_attachments_internal__intent(record)) && cJSON_AddNumberToObject(extra, "receiver_id", (double)(record->view.peer >= 0 ? record->view.peer : record->view.channel)) && cJSON_AddNumberToObject(extra, "local_message_id", (double)record->view.local_id) && (record->view.picture || cJSON_AddStringToObject(extra, "file_header", record->header)) && (record->view.peer < 0 || cJSON_AddStringToObject(extra, "offer_id", record->view.offer));
+}
+
+/**
+ * @brief prevents a selected destination from changing after a reconnect, channel move or client ID reuse
+ *
+ * @param desktop_session_t* session -> protocol worker state
+ * @param const desktop_attachment_record_t* record -> transfer metadata
+ *
+ * @attention the caller must hold the attachment manager mutex
+ *
+ * @return boole -> TRUE when the originally selected destination remains available
+ */
+static boole _client_msg_attachments_internal__valid(desktop_session_t *session, const desktop_attachment_record_t *record)
+{
+    int64 slot = 0;
+
+    slot = desktop_session__client(session, record->view.peer);
+
+    // check a channel destination
+    if (record->view.peer < 0)
+    {
+        return !session->model.idle && session->model.channel == record->view.channel;
+    }
+
+    // check a direct destination
+    return slot >= 0 && session->model.clients[slot].serial == record->view.peer_serial;
 }

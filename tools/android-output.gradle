@@ -1,0 +1,65 @@
+// Keep the build cache separate from the APKs and app bundles.
+def product = rootProject.lemonApplication
+def output = rootProject.lemonOutput
+def work = new File(output, 'intermediate/android/' + product)
+def selection = providers.gradleProperty('nativeAbis').orElse('arm64-v8a,armeabi-v7a,x86_64').get()
+def abi = selection == 'arm64-v8a,armeabi-v7a,x86_64' ? 'all' : selection.replace(',', '_')
+if (product == 'native')
+{
+    if (!(abi ==~ /[a-zA-Z0-9_-]+/))
+    {
+        throw new GradleException('Invalid native ABI selection')
+    }
+    work = new File(work, abi)
+}
+def override = product == 'native' ? 'nativeBuildRoot' : 'serverBuildRoot'
+if (product != 'hybrid' && providers.gradleProperty(override).isPresent())
+{
+    work = file(providers.gradleProperty(override).get())
+}
+
+rootProject.ext.lemonWork = work
+allprojects
+{
+    layout.buildDirectory.set(new File(work, project == rootProject ? 'root' : project.name))
+}
+
+def destination = new File(output, product == 'server' ? 'android/server' : 'android/client')
+def prefix = 'lemon-' + product
+if (product == 'native')
+{
+    prefix += '-' + abi
+}
+if (providers.gradleProperty('verificationBuild').orElse('false').get().toBoolean())
+{
+    prefix += '-' + providers.gradleProperty('verificationSuffix').orElse('checks').get()
+}
+
+project(':app')
+{
+    tasks.configureEach
+    {
+        if (name in ['assembleDebug', 'assembleRelease', 'bundleDebug', 'bundleRelease'])
+        {
+            def variant = name.endsWith('Debug') ? 'debug' : 'release'
+            def bundle = name.startsWith('bundle')
+            def extension = bundle ? 'aab' : 'apk'
+            def artifacts = layout.buildDirectory.dir('outputs/' + (bundle ? 'bundle' : 'apk') + '/' + variant)
+            def published = new File(destination, prefix + '-' + variant + '.' + extension)
+            doLast
+            {
+                def packages = artifacts.get().asFile.listFiles().findAll
+                {
+                    it.isFile() && it.name.endsWith('.' + extension)
+                }
+                if (packages.size() != 1)
+                {
+                    throw new GradleException("Expected one ${extension} in ${artifacts.get().asFile}")
+                }
+                destination.mkdirs()
+                java.nio.file.Files.copy(packages.first().toPath(), published.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                logger.lifecycle("Package: ${published}")
+            }
+        }
+    }
+}

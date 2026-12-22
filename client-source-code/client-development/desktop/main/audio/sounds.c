@@ -1,3 +1,5 @@
+// this file loads and mixes notification sounds
+
 #include <stdlib.h>
 #include <stdio.h>
 #include "platform/thread.h"
@@ -7,8 +9,10 @@
 #include "miniaudio.h"
 #include "mbedtls/base64.h"
 
-#define SOUND_PLAYBACKS 128
+// local defines
+#define LOCAL_DEFINE__SOUND_PLAYBACKS 128
 
+// local structs
 typedef struct sound_clip_t
 {
     float *pcm;
@@ -31,66 +35,28 @@ struct desktop_sounds_t
     char *path;
     char *source;
     sound_clip_t clips[DESKTOP_SOUND_COUNT];
-    sound_playback_t playing[SOUND_PLAYBACKS];
+    sound_playback_t playing[LOCAL_DEFINE__SOUND_PLAYBACKS];
 };
 
+// static function declarations
+static boole _sounds_internal__decode(sound_clip_t *clip, const ubyte *bytes, size_t size);
+static void _sounds_internal__watch(void *context);
+
+// file globals
 static const char *const g_sound_names[DESKTOP_SOUND_COUNT] = {
     "connected", "user_entered_your_channel", "user_joined_your_channel", "channel_created", "channel_switched", "channel_edited", "channel_deleted", "user_left_your_channel", "user_disconnected_from_your_channel", "poke", "message_sent", "message_received", "call", "insufficient_permissions", "connection_lost", "disconnected", "error", "server_group_assigned", "server_group_revoked", "user_was_moved_out_of_your_channel", "user_was_moved_to_your_channel", "user_in_your_channel_was_banned_from_the_server", "user_was_kicked_to_your_channel", "user_was_kicked_out_of_your_channel", "you_edited_the_server", "microphone_muted", "microphone_activated", "you_were_kicked_from_the_server", "you_were_banned_from_the_server",
 };
 
 /**
- * @brief decodes a notification clip to mono PCM at 48 kHz
- *
- * @param sound_clip_t* clip -> output clip that owns the decoded samples
- * @param const ubyte* bytes -> encoded audio bytes
- * @param size_t size -> encoded byte count
- *
- * @return boole -> true when at least one frame was decoded within the duration limit
- */
-static boole _sounds_internal__decode(sound_clip_t *clip, const ubyte *bytes, size_t size)
-{
-    ma_decoder decoder;
-    ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 1, 48000);
-    ma_uint64 read = 0;
-    boole valid = FALSE;
-
-    // open the decoder
-    if (ma_decoder_init_memory(bytes, size, &config, &decoder) != MA_SUCCESS)
-    {
-        return FALSE;
-    }
-
-    // check the clip length
-    valid = ma_decoder_get_length_in_pcm_frames(&decoder, &clip->frames) == MA_SUCCESS && clip->frames > 0 && clip->frames <= 48000 * 30;
-
-    // read the PCM frames
-    if (valid)
-    {
-        clip->pcm = ma_malloc((size_t)clip->frames * sizeof(float), NULL);
-        if (clip->pcm)
-        {
-            ma_decoder_read_pcm_frames(&decoder, clip->pcm, clip->frames, &read);
-        }
-        valid = clip->pcm && read > 0;
-        clip->frames = read;
-    }
-
-    // close the decoder
-    ma_decoder_uninit(&decoder);
-    return valid;
-}
-
-// file reading and decoding run on the watcher, never on the speaker callback
-/**
  * @brief loads changed sound definitions while retaining the previous valid catalog on failure
  *
  * @param desktop_sounds_t* sounds -> sound owner with the catalog path
  *
- * @return boole -> true when the current file contains a valid catalog
+ * @return boole -> TRUE when the current file contains a valid catalog
  */
 boole desktop_sounds__reload(desktop_sounds_t *sounds)
 {
-    FILE *file = fopen(sounds->path, "rb");
+    FILE *file = NULL_POINTER;
     char *source = NULL_POINTER;
     ubyte *bytes = NULL_POINTER;
     cJSON *root = NULL_POINTER;
@@ -104,6 +70,8 @@ boole desktop_sounds__reload(desktop_sounds_t *sounds)
     size_t encoded_size = 0;
     int index = 0;
     boole valid = FALSE;
+
+    file = fopen(sounds->path, "rb");
 
     // check the file
     if (!file)
@@ -178,7 +146,7 @@ boole desktop_sounds__reload(desktop_sounds_t *sounds)
 
         // free the bytes
         free(bytes);
-        bytes = NULL;
+        bytes = NULL_POINTER;
     }
 
     // free the JSON
@@ -197,7 +165,7 @@ boole desktop_sounds__reload(desktop_sounds_t *sounds)
         // free the old clips
         for (index = 0; index < DESKTOP_SOUND_COUNT; index++)
         {
-            ma_free(previous[index].pcm, NULL);
+            ma_free(previous[index].pcm, NULL_POINTER);
         }
     }
     else
@@ -205,7 +173,7 @@ boole desktop_sounds__reload(desktop_sounds_t *sounds)
         // free the new clips
         for (index = 0; index < DESKTOP_SOUND_COUNT; index++)
         {
-            ma_free(clips[index].pcm, NULL);
+            ma_free(clips[index].pcm, NULL_POINTER);
         }
         fprintf(stderr, "Could not reload %s: invalid JSON, Base64 or audio; previous sounds remain active (entry %s).\n", sounds->path, failed_entry);
     }
@@ -217,44 +185,6 @@ boole desktop_sounds__reload(desktop_sounds_t *sounds)
 }
 
 /**
- * @brief reloads changed sound definitions until shutdown is requested
- *
- * @param void* context -> sound owner passed to the watcher thread
- *
- * @return void
- */
-static void _sounds_internal__watch(void *context)
-{
-    desktop_sounds_t *sounds = context;
-    uint64 next = 0;
-    boole stop = FALSE;
-
-    // loop until stopped
-    for (;;)
-    {
-        // read the stop flag
-        desktop_mutex__lock(sounds->mutex);
-        stop = sounds->stop;
-        desktop_mutex__unlock(sounds->mutex);
-        if (stop)
-        {
-            return;
-        }
-
-        // reload every second
-        if (desktop_system__milliseconds() >= next)
-        {
-            desktop_sounds__reload(sounds);
-            next = desktop_system__milliseconds() + 1000;
-        }
-
-        // wait before next check
-        desktop_system__sleep(100);
-    }
-}
-
-// runtime Base64 audio is loaded from a text file. The optional watcher reloads edits
-/**
  * @brief creates the notification sound owner and optionally watches its catalog
  *
  * @param const char* path -> sound catalog path
@@ -264,12 +194,14 @@ static void _sounds_internal__watch(void *context)
  */
 desktop_sounds_t *desktop_sounds__create(const char *path, boole watch)
 {
-    desktop_sounds_t *sounds = calloc(1, sizeof(*sounds));
+    desktop_sounds_t *sounds = NULL_POINTER;
+
+    sounds = calloc(1, sizeof(*sounds));
 
     // check the allocation
     if (!sounds)
     {
-        return NULL;
+        return NULL_POINTER;
     }
 
     // allocate mutex and path
@@ -278,7 +210,7 @@ desktop_sounds_t *desktop_sounds__create(const char *path, boole watch)
     if (!sounds->mutex || !sounds->path)
     {
         desktop_sounds__destroy(sounds);
-        return NULL;
+        return NULL_POINTER;
     }
 
     // copy the path
@@ -333,7 +265,7 @@ void desktop_sounds__destroy(desktop_sounds_t *sounds)
     // free the clips
     for (index = 0; index < DESKTOP_SOUND_COUNT; index++)
     {
-        ma_free(sounds->clips[index].pcm, NULL);
+        ma_free(sounds->clips[index].pcm, NULL_POINTER);
     }
 
     // free the other memory
@@ -349,7 +281,7 @@ void desktop_sounds__destroy(desktop_sounds_t *sounds)
  * @param desktop_sounds_t* sounds -> sound owner
  * @param desktop_sound_t id -> notification sound to play
  *
- * @return boole -> true when a playback slot was started
+ * @return boole -> TRUE when a playback slot was started
  */
 boole desktop_sounds__play(desktop_sounds_t *sounds, desktop_sound_t id)
 {
@@ -363,7 +295,7 @@ boole desktop_sounds__play(desktop_sounds_t *sounds, desktop_sound_t id)
 
     // find an inactive playback
     desktop_mutex__lock(sounds->mutex);
-    for (index = 0; index < SOUND_PLAYBACKS && sounds->clips[id].frames; index++)
+    for (index = 0; index < LOCAL_DEFINE__SOUND_PLAYBACKS && sounds->clips[id].frames; index++)
     {
         if (!sounds->playing[index].active)
         {
@@ -398,7 +330,7 @@ void desktop_sounds__stop(desktop_sounds_t *sounds, desktop_sound_t id)
 
     // stop matching playbacks
     desktop_mutex__lock(sounds->mutex);
-    for (index = 0; index < SOUND_PLAYBACKS; index++)
+    for (index = 0; index < LOCAL_DEFINE__SOUND_PLAYBACKS; index++)
     {
         if (sounds->playing[index].id == id)
         {
@@ -426,7 +358,6 @@ void desktop_sounds__clear(desktop_sounds_t *sounds)
     }
 }
 
-// called from the existing speaker callback: no decoding, allocation or file access
 /**
  * @brief adds active notifications to stereo output without waiting for the sound lock
  *
@@ -435,6 +366,8 @@ void desktop_sounds__clear(desktop_sounds_t *sounds)
  * @param uint64 frames -> number of stereo frames
  * @param int64 volume -> notification volume percentage
  *
+ * @attention the audio callback must avoid blocking, decoding and file access
+ *
  * @return void
  */
 void desktop_sounds__mix(desktop_sounds_t *sounds, float *stereo, uint64 frames, int64 volume)
@@ -442,9 +375,11 @@ void desktop_sounds__mix(desktop_sounds_t *sounds, float *stereo, uint64 frames,
     int index = 0;
     uint64 frame = 0;
     float value = 0;
-    float gain = (float)volume / 100.0f;
+    float gain = 0;
     sound_playback_t *playback = NULL_POINTER;
     sound_clip_t *clip = NULL_POINTER;
+
+    gain = (float)volume / 100.0f;
 
     // try to lock
     if (!sounds || !desktop_mutex__try_lock(sounds->mutex))
@@ -453,7 +388,7 @@ void desktop_sounds__mix(desktop_sounds_t *sounds, float *stereo, uint64 frames,
     }
 
     // add active playbacks
-    for (index = 0; index < SOUND_PLAYBACKS; index++)
+    for (index = 0; index < LOCAL_DEFINE__SOUND_PLAYBACKS; index++)
     {
         // skip inactive playbacks
         playback = &sounds->playing[index];
@@ -488,4 +423,89 @@ void desktop_sounds__mix(desktop_sounds_t *sounds, float *stereo, uint64 frames,
         }
     }
     desktop_mutex__unlock(sounds->mutex);
+}
+
+/**
+ * @brief decodes a notification clip to mono PCM at 48 kHz
+ *
+ * @param sound_clip_t* clip -> output clip that owns the decoded samples
+ * @param const ubyte* bytes -> encoded audio bytes
+ * @param size_t size -> encoded byte count
+ *
+ * @return boole -> TRUE when at least one frame was decoded within the duration limit
+ */
+static boole _sounds_internal__decode(sound_clip_t *clip, const ubyte *bytes, size_t size)
+{
+    ma_decoder decoder = { 0 };
+    ma_decoder_config config = { 0 };
+    ma_uint64 read = 0;
+    boole valid = FALSE;
+
+    config = ma_decoder_config_init(ma_format_f32, 1, 48000);
+
+    // open the decoder
+    if (ma_decoder_init_memory(bytes, size, &config, &decoder) != MA_SUCCESS)
+    {
+        return FALSE;
+    }
+
+    // check the clip length
+    valid = ma_decoder_get_length_in_pcm_frames(&decoder, &clip->frames) == MA_SUCCESS && clip->frames > 0 && clip->frames <= 48000 * 30;
+
+    // read the PCM frames
+    if (valid)
+    {
+        clip->pcm = ma_malloc((size_t)clip->frames * sizeof(float), NULL_POINTER);
+        if (clip->pcm)
+        {
+            ma_decoder_read_pcm_frames(&decoder, clip->pcm, clip->frames, &read);
+        }
+        valid = clip->pcm && read > 0;
+        clip->frames = read;
+    }
+
+    // close the decoder
+    ma_decoder_uninit(&decoder);
+    return valid;
+}
+
+/**
+ * @brief reloads changed sound definitions until shutdown is requested
+ *
+ * @param void* context -> sound owner passed to the watcher thread
+ *
+ * @return void
+ */
+static void _sounds_internal__watch(void *context)
+{
+    desktop_sounds_t *sounds = NULL_POINTER;
+    uint64 next = 0;
+    boole stop = FALSE;
+
+    sounds = context;
+
+    DBG_DESKTOP_LOG("Notification sound watcher started.");
+
+    // loop until stopped
+    for (;;)
+    {
+        // read the stop flag
+        desktop_mutex__lock(sounds->mutex);
+        stop = sounds->stop;
+        desktop_mutex__unlock(sounds->mutex);
+        if (stop)
+        {
+            return;
+        }
+
+        // reload every second
+        if (desktop_system__milliseconds() >= next)
+        {
+            desktop_sounds__reload(sounds);
+            next = desktop_system__milliseconds() + 1000;
+        }
+
+        // wait before next check
+        desktop_system__sleep(100);
+    }
 }

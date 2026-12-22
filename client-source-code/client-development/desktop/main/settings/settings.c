@@ -1,6 +1,7 @@
+// this file validates and stores desktop preferences as JSON
+
 #include "platform/memory.h"
 #include "crypto/crypto_session.h"
-// shared validation and JSON serialization for local desktop settings
 #include "settings/settings.h"
 #include "settings/settings_file.h"
 #include "platform/hotkey.h"
@@ -18,9 +19,11 @@
  */
 boole desktop_settings__valid_theme(const char *name)
 {
-    int64 length = clib__string_length(name, DESKTOP_THEME_NAME_CAPACITY);
+    int64 length = 0;
     int64 index = 0;
     char value = 0;
+
+    length = clib__string_length(name, DESKTOP_THEME_NAME_CAPACITY);
 
     // empty name is allowed
     if (length == 0)
@@ -92,7 +95,7 @@ boole desktop_settings__valid_bookmark(const desktop_bookmark_t *bookmark)
  *
  * @param const char* executable -> game executable basename
  *
- * @return boole -> 1 for a valid .exe name. 0 otherwise
+ * @return boole -> TRUE for a valid .exe name, otherwise FALSE
  */
 boole desktop_settings__valid_game(const char *executable)
 {
@@ -102,7 +105,7 @@ boole desktop_settings__valid_game(const char *executable)
     // check arguments
     if (!executable)
     {
-        return 0;
+        return FALSE;
     }
 
     // check every character
@@ -112,7 +115,7 @@ boole desktop_settings__valid_game(const char *executable)
         value = (ubyte)executable[length];
         if (value < 32 || clib__strchr("\\/:*?\"<>|", value))
         {
-            return 0;
+            return FALSE;
         }
         length++;
     }
@@ -141,6 +144,8 @@ void desktop_settings__load(desktop_settings_t *settings)
     const cJSON *address = NULL_POINTER;
     desktop_bookmark_t bookmark = { 0 };
     int64 index = 0;
+
+    DBG_DESKTOP_LOG("Loading desktop settings.");
 
     // set the defaults
     clib__null_memory(settings, sizeof(*settings));
@@ -171,7 +176,7 @@ void desktop_settings__load(desktop_settings_t *settings)
     }
 
     // read the JSON
-    root = cJSON_ParseWithLengthOpts(bytes, length + 1, NULL, 1);
+    root = cJSON_ParseWithLengthOpts(bytes, length + 1, NULL_POINTER, 1);
 
     // read the chat format
     desktop_chat_format__read(&settings->chat_format, cJSON_GetObjectItemCaseSensitive(root, "chat_format"));
@@ -348,14 +353,14 @@ void desktop_settings__load(desktop_settings_t *settings)
  *
  * @param const desktop_settings_t* settings -> preferences selected by the user
  *
- * @return boole -> 1 when saved. 0 on invalid input or a write error
+ * @return boole -> TRUE when saved, otherwise FALSE on invalid input or a write error
  */
 boole desktop_settings__save(const desktop_settings_t *settings)
 {
     cJSON *root = NULL_POINTER;
     char *bytes = NULL_POINTER;
-    boole complete = 0;
-    boole saved = 0;
+    boole complete = FALSE;
+    boole saved = FALSE;
     cJSON *bookmarks = NULL_POINTER;
     cJSON *bookmark = NULL_POINTER;
     int64 index = 0;
@@ -363,7 +368,7 @@ boole desktop_settings__save(const desktop_settings_t *settings)
     // check the settings
     if (!settings || !desktop_settings__valid_theme(settings->theme) || !clib__memchr(settings->game_executable, 0, sizeof(settings->game_executable)) || !clib__memchr(settings->address, 0, sizeof(settings->address)) || !clib__memchr(settings->username, 0, sizeof(settings->username)) || !clib__memchr(settings->identity, 0, sizeof(settings->identity)) || !clib__memchr(settings->server_keys, 0, sizeof(settings->server_keys)) || !clib__memchr(settings->input_device, 0, sizeof(settings->input_device)) || !clib__memchr(settings->output_device, 0, sizeof(settings->output_device)) || (settings->overlay_enabled && !desktop_settings__valid_game(settings->game_executable)) || settings->bookmark_count < 0 || settings->bookmark_count > DESKTOP_BOOKMARK_LIMIT)
     {
-        return 0;
+        return FALSE;
     }
 
     // check every bookmark
@@ -379,7 +384,7 @@ boole desktop_settings__save(const desktop_settings_t *settings)
     root = cJSON_CreateObject();
     if (!root)
     {
-        return 0;
+        return FALSE;
     }
 
     // add all settings
@@ -390,7 +395,7 @@ boole desktop_settings__save(const desktop_settings_t *settings)
     complete = complete && desktop_chat_format__write(&settings->chat_format, cJSON_AddObjectToObject(root, "chat_format"));
 
     // add the bookmarks
-    bookmarks = complete ? cJSON_AddArrayToObject(root, "bookmarks") : NULL;
+    bookmarks = complete ? cJSON_AddArrayToObject(root, "bookmarks") : NULL_POINTER;
     complete = complete && bookmarks;
     for (index = 0; complete && index < settings->bookmark_count; index++)
     {
@@ -403,7 +408,7 @@ boole desktop_settings__save(const desktop_settings_t *settings)
     }
 
     // build the JSON text
-    bytes = complete ? cJSON_PrintUnformatted(root) : NULL;
+    bytes = complete ? cJSON_PrintUnformatted(root) : NULL_POINTER;
     crypto_session__free_json(root);
 
     // write the settings file
@@ -412,6 +417,17 @@ boole desktop_settings__save(const desktop_settings_t *settings)
         saved = desktop_settings_file__write(bytes, clib__strlen(bytes));
         desktop_memory__erase(bytes, clib__strlen(bytes) + 1);
         cJSON_free(bytes);
+    }
+    DBG_DESKTOP
+    {
+        if (saved)
+        {
+            DBG_DESKTOP_LOG("Desktop settings saved.");
+        }
+        else
+        {
+            DBG_DESKTOP_LOG("Desktop settings save failed.");
+        }
     }
     return saved;
 }

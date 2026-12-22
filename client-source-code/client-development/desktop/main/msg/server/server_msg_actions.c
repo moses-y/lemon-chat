@@ -1,3 +1,5 @@
+// this file updates permissions and displays responses to client actions
+
 #include "clib.h"
 #include "session/session_internal.h"
 #include "msg/server/server_msg.h"
@@ -5,35 +7,50 @@
 /**
  * @brief accepts permission hints only for the matching identity and current channel
  *
- * @param desktop_session_t* session -> authenticated worker-owned connection
+ * @param desktop_session_t* session -> authenticated worker connection
  * @param const cJSON* message -> borrowed authenticated server message
  *
  * @return void
  */
 void server_msg__actions__receive(desktop_session_t *session, const cJSON *message)
 {
-    const char *type = server_msg__read_string(message, "type");
+    const char *type = NULL_POINTER;
     const char *text = NULL_POINTER;
     const cJSON *actions = NULL_POINTER;
-    int64 slot = desktop_session__client(session, server_msg__read_number(message, "client_id"));
-    desktop_client_t *client = slot >= 0 ? &session->model.clients[slot] : NULL;
-    uint64 length = 0;
+    int64 slot = 0;
+    desktop_client_t *client = NULL_POINTER;
+    int64 length = 0;
     int64 index = 0;
-    int64 channel_slot = desktop_session__channel(session, server_msg__read_number(message, "channel_id"));
-    desktop_channel_t *channel = channel_slot >= 0 ? &session->model.channels[channel_slot] : NULL;
+    int64 channel_slot = 0;
+    desktop_channel_t *channel = NULL_POINTER;
     const char *rights[6] = { "edit_channel_name", "edit_channel_description", "edit_channel_password", "edit_channel_powers", "edit_channel_options", "delete_channel" };
     int64 capacity = 0;
     const cJSON *feature = NULL_POINTER;
+    const char *picture_scope = NULL_POINTER;
+    boole pictures = FALSE;
     const cJSON *role = NULL_POINTER;
     int64 role_id = 0;
-    desktop_server_info_t *info = &session->model.server_info;
+    desktop_server_info_t *info = NULL_POINTER;
+
+    // find the affected client and channel
+    type = server_msg__read_string(message, "type");
+    slot = desktop_session__client(session, server_msg__read_number(message, "client_id"));
+    client = slot >= 0 ? &session->model.clients[slot] : NULL_POINTER;
+    channel_slot = desktop_session__channel(session, server_msg__read_number(message, "channel_id"));
+    channel = channel_slot >= 0 ? &session->model.channels[channel_slot] : NULL_POINTER;
+    info = &session->model.server_info;
 
     // choose by message type
-    if (clib__strcmp(type, "authentication_status") == 0)
+    if (clib__strcmp(type, "authentication_status") == 0 || clib__strcmp(type, "server_policy") == 0)
     {
+        DBG_DESKTOP_LOG("Received server feature settings");
+
         // read the allowed features
         feature = cJSON_GetObjectItemCaseSensitive(message, "is_chat_picture_allowed");
-        session->model.policy_pictures = !cJSON_IsBool(feature) || cJSON_IsTrue(feature);
+        pictures = !cJSON_IsBool(feature) || cJSON_IsTrue(feature);
+        picture_scope = server_msg__read_string(message, "chat_picture_scope");
+        session->model.policy_pictures = pictures && clib__strcmp(picture_scope, "private") != 0;
+        session->model.policy_private_pictures = pictures && clib__strcmp(picture_scope, "channel") != 0;
         feature = cJSON_GetObjectItemCaseSensitive(message, "is_file_upload_allowed");
         session->model.policy_files = !cJSON_IsBool(feature) || cJSON_IsTrue(feature);
         feature = cJSON_GetObjectItemCaseSensitive(message, "is_private_messaging_allowed");
@@ -52,7 +69,10 @@ void server_msg__actions__receive(desktop_session_t *session, const cJSON *messa
         }
 
         // read the remaining flags
-        session->model.permission_system = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(message, "is_permission_system_enabled"));
+        if (cJSON_IsBool(cJSON_GetObjectItemCaseSensitive(message, "is_permission_system_enabled")))
+        {
+            session->model.permission_system = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(message, "is_permission_system_enabled"));
+        }
         if (cJSON_IsBool(cJSON_GetObjectItemCaseSensitive(message, "is_idle_mode_allowed")))
         {
             session->model.policy_idle = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(message, "is_idle_mode_allowed"));
@@ -181,8 +201,8 @@ void server_msg__actions__receive(desktop_session_t *session, const cJSON *messa
 
         // copy the poke text
         text = server_msg__read_string(message, "poke_message");
-        length = (uint64)clib__strlen(text);
-        if (length >= sizeof(session->model.notice_text))
+        length = clib__strlen(text);
+        if (length >= (int64)sizeof(session->model.notice_text))
         {
             length = sizeof(session->model.notice_text) - 1;
             while (length && ((ubyte)text[length] & 0xc0) == 0x80)

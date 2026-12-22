@@ -1,8 +1,8 @@
+// this file sends usernames, avatars, visible country codes and stored client information
+
 #include "../../util.h"
 #include "../../clib/clib.h"
-// this file sends usernames, avatars, visible country codes and stored client information
 #include "../../core/permissions.h"
-
 #include "server_msg.h"
 #include "../../base.h"
 #include "../../core/identity_store.h"
@@ -10,7 +10,6 @@
 
 /**
  * @brief returns only the country code permitted by flag visibility settings
- *        country blocking must not expose a code hidden from other clients
  *
  * @param client_t* client -> the client being described
  *
@@ -35,12 +34,12 @@ cstring server_msg__profile__country_code_to_send(client_t *client)
 }
 
 /**
- * @brief this function sends client_rename_message to all authenticated clients
+ * @brief sends client_rename_message to all authenticated clients
  *
  * @param client_t* subject -> the client that changed its username
  * @param char* new_username -> self explanatory
  *
- * @attention this function is used within acquired readlock within msg/client/ client_msg__profile__process_change_client_username function
+ * @attention the caller holds at least the clients read lock
  *
  * @return void
  */
@@ -71,7 +70,7 @@ void server_msg__profile__send_client_rename_message_to_all_clients(client_t *su
  *
  * @param client_t* subject -> the client whose shown code changed
  *
- * @note must be called with the clients lock already held (like the group-event broadcasts)
+ * @attention the caller holds the clients lock
  *
  * @return void
  */
@@ -98,10 +97,9 @@ void server_msg__profile__send_client_country_code_changed_to_all_clients(client
 }
 
 /**
- * @brief re-sends every connected admin's shown country code to all clients, after the admin
- *        toggled is_admin_country_flag_hidden: the flags appear or vanish for everyone at once
+ * @brief refreshes visible administrator country codes after a privacy change
  *
- * @note must be called with the clients lock already held
+ * @attention the caller holds the clients lock
  *
  * @return void
  */
@@ -125,13 +123,11 @@ void server_msg__profile__send_admin_country_codes_to_all_clients(void)
 }
 
 /**
- * @brief broadcasts a lightweight "this client's avatar changed" event (no image payload) to all
- *        authenticated non-bot clients, so they can re-request that client's avatar if they show
- *        it
+ * @brief tells authenticated clients to refresh a changed avatar without sending the image
  *
  * @param client_t* subject -> the client whose avatar was set or deleted
  *
- * @note must be called with the clients lock already held (like the group-event broadcasts)
+ * @attention the caller holds the clients lock
  *
  * @return void
  */
@@ -147,6 +143,7 @@ void server_msg__profile__send_avatar_changed_event_to_all_clients(client_t *sub
     cJSON_AddNumberToObject(message, "client_id", (double)subject->client_id);
 
     // send to all clients
+    DBG_SERVER_MESSAGE log_info("Announcing avatar change");
     server_msg__delivery__send_json_to_all_clients(root, NULL_POINTER);
 
     // free the message
@@ -158,7 +155,7 @@ void server_msg__profile__send_avatar_changed_event_to_all_clients(client_t *sub
  *
  * @param client_t* receiver -> the client that asked for the avatar
  * @param uint64 avatar_owner_client_id -> whose avatar this is
- * @param char*          base64_avatar    -> the avatar data-url, or "" for none
+ * @param char* base64_avatar -> the avatar data url, or "" for none
  *
  * @return void
  */
@@ -188,11 +185,13 @@ void server_msg__profile__send_client_avatar_to_single_client(client_t *receiver
 }
 
 /**
- * @brief sends saved users' names, avatars and active group badges to a client with access to the
- *        list. Public keys and last seen times are included only when their server settings are
- *        enabled
+ * @brief sends stored names, avatars and group badges with only the permitted identity details
  *
- * @param receiver -> client receiving the list while the caller holds the clients lock
+ * @param client_t* receiver -> client receiving the list
+ *
+ * @attention the caller holds the clients lock
+ *
+ * @return void
  */
 void server_msg__profile__send_stored_clients_to_single_client(client_t *receiver)
 {
@@ -247,8 +246,7 @@ void server_msg__profile__send_stored_clients_to_single_client(client_t *receive
             cJSON_AddStringToObject(json_stored_client, "public_key", &g_client_stored_data[i].raw_public_key[0]);
         }
 
-        // when the admin enabled last-seen, tell the receiver when this identity was last connected
-        // (unix seconds). left out entirely while the setting is off, so nothing leaks
+        // include the last connection time in Unix seconds only when enabled
         if (g_server_settings.is_last_seen_enabled == TRUE && g_client_stored_data[i].last_seen_unix_seconds != 0)
         {
             cJSON_AddNumberToObject(json_stored_client, "last_seen", (double)g_client_stored_data[i].last_seen_unix_seconds);
@@ -287,6 +285,7 @@ void server_msg__profile__send_stored_clients_to_single_client(client_t *receive
     util__json_add_owned_object(message, "stored_clients", json_stored_clients);
 
     // send to the receiver
+    DBG_SERVER_MESSAGE log_info("Sending permitted saved client details");
     server_msg__delivery__send_json_to_client(receiver, root);
 
     // free the message

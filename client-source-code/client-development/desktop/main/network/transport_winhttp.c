@@ -1,5 +1,6 @@
+// this file manages asynchronous WinHTTP requests on the connection worker
+
 #include "platform/memory.h"
-// the connection worker owns asynchronous WinHTTP operations and every handle lifetime
 #include <windows.h>
 #include <winhttp.h>
 #include <stdlib.h>
@@ -9,6 +10,7 @@
 #include "platform/system.h"
 #include "clib.h"
 
+// local structs
 typedef struct transport_operation_t
 {
     HANDLE ready;
@@ -32,7 +34,7 @@ struct desktop_transport_t
     desktop_message_queue_t outgoing;
 };
 
-// declarations
+// static function declarations
 static void _transport_internal__status(desktop_transport_t *transport, desktop_transport_state_t state, const char *detail);
 static void CALLBACK _transport_internal__callback(HINTERNET handle, DWORD_PTR context, DWORD status, void *information, DWORD size);
 static boole _transport_internal__operation(transport_operation_t *operation);
@@ -42,6 +44,241 @@ static void _transport_internal__dispose(transport_operation_t *operation);
 static DWORD _transport_internal__wait(desktop_transport_t *transport, transport_operation_t *operation);
 static DWORD WINAPI _transport_internal__worker(void *context);
 static boole _transport_internal__send(desktop_transport_t *transport, const char *bytes, uint64 size, boole binary, uint64 expires);
+
+/**
+ * @brief allocates an idle transport with bounded queues and cancellation events
+ *
+ * @return desktop_transport_t* -> owned transport, or NULL_POINTER
+ */
+desktop_transport_t *desktop_transport__create(void)
+{
+    desktop_transport_t *transport = NULL_POINTER;
+
+    transport = calloc(1, sizeof(*transport));
+
+    // check the allocation
+    if (!transport)
+    {
+        return NULL_POINTER;
+    }
+
+    // create lock and events
+    InitializeCriticalSection(&transport->lock);
+    transport->stop = CreateEventW(NULL_POINTER, TRUE, FALSE, NULL_POINTER);
+    transport->queued = CreateEventW(NULL_POINTER, TRUE, FALSE, NULL_POINTER);
+    if (!transport->stop || !transport->queued)
+    {
+        desktop_transport__destroy(transport);
+        return NULL_POINTER;
+    }
+
+    // set the ready status
+    _transport_internal__status(transport, DESKTOP_TRANSPORT_DISCONNECTED, "Ready to connect");
+    return transport;
+}
+
+/**
+ * @brief requests that the connection worker stop
+ *
+ * @param desktop_transport_t* transport -> transport to stop, or null
+ *
+ * @return void
+ */
+void desktop_transport__disconnect(desktop_transport_t *transport)
+{
+    if (transport && transport->stop)
+    {
+        SetEvent(transport->stop);
+    }
+}
+
+/**
+ * @brief joins the worker before releasing callback visible queues and state
+ *
+ * @param desktop_transport_t* transport -> owned transport, or NULL_POINTER
+ *
+ * @return void
+ */
+void desktop_transport__destroy(desktop_transport_t *transport)
+{
+    // nothing to destroy
+    if (!transport)
+    {
+        return;
+    }
+
+    // stop the worker thread
+    desktop_transport__disconnect(transport);
+    if (transport->worker)
+    {
+        WaitForSingleObject(transport->worker, INFINITE);
+        CloseHandle(transport->worker);
+    }
+
+    // close the event handles
+    if (transport->stop)
+    {
+        CloseHandle(transport->stop);
+    }
+    if (transport->queued)
+    {
+        CloseHandle(transport->queued);
+    }
+
+    // free the transport
+    desktop_message_queue__clear(&transport->incoming);
+    desktop_message_queue__clear(&transport->outgoing);
+    DeleteCriticalSection(&transport->lock);
+    desktop_memory__erase(transport, sizeof(*transport));
+    free(transport);
+}
+
+/**
+ * @brief validates the address and starts a connection worker
+ *
+ * @param desktop_transport_t* transport -> transport with no active worker
+ * @param const char* url -> ws or wss address
+ *
+ * @return boole -> TRUE when the worker starts, before connection success is known
+ */
+boole desktop_transport__connect(desktop_transport_t *transport, const char *url)
+{
+    // check the transport
+    if (!transport)
+    {
+        return FALSE;
+    }
+
+    // check the old worker
+    if (transport->worker)
+    {
+        if (WaitForSingleObject(transport->worker, 0) != WAIT_OBJECT_0)
+        {
+            return FALSE;
+        }
+        CloseHandle(transport->worker);
+        transport->worker = NULL_POINTER;
+    }
+
+    // check the address
+    if (!desktop_endpoint__parse(url, &transport->endpoint))
+    {
+        _transport_internal__status(transport, DESKTOP_TRANSPORT_FAILED, "Enter a valid ws:// or wss:// address.");
+        return FALSE;
+    }
+
+    // reset the transport state
+    ResetEvent(transport->stop);
+    ResetEvent(transport->queued);
+    EnterCriticalSection(&transport->lock);
+    desktop_message_queue__clear(&transport->incoming);
+    desktop_message_queue__clear(&transport->outgoing);
+    clib__null_memory(&transport->status, sizeof(transport->status));
+    LeaveCriticalSection(&transport->lock);
+
+    // start the worker thread
+    _transport_internal__status(transport, DESKTOP_TRANSPORT_CONNECTING, "Connecting...");
+    transport->worker = CreateThread(NULL_POINTER, 0, _transport_internal__worker, transport, 0, NULL_POINTER);
+    if (!transport->worker)
+    {
+        _transport_internal__status(transport, DESKTOP_TRANSPORT_FAILED, "Could not start the connection worker.");
+    }
+    return transport->worker != NULL_POINTER;
+}
+
+/**
+ * @brief copies the connection status under its data lock
+ *
+ * @param desktop_transport_t* transport -> owned transport
+ * @param desktop_transport_status_t* status -> receives a value copy
+ *
+ * @return void
+ */
+void desktop_transport__status(desktop_transport_t *transport, desktop_transport_status_t *status)
+{
+    // copy the status
+    EnterCriticalSection(&transport->lock);
+    *status = transport->status;
+    status->finished = !transport->worker || WaitForSingleObject(transport->worker, 0) == WAIT_OBJECT_0;
+    LeaveCriticalSection(&transport->lock);
+}
+
+/**
+ * @brief queues a text frame for the connection worker
+ *
+ * @param desktop_transport_t* transport -> transport that owns the output queue
+ * @param const char* bytes -> frame bytes to copy
+ * @param uint64 size -> frame byte count
+ *
+ * @return boole -> TRUE when the queue accepts the frame
+ */
+boole desktop_transport__send(desktop_transport_t *transport, const char *bytes, uint64 size)
+{
+    return _transport_internal__send(transport, bytes, size, FALSE, 0);
+}
+
+/**
+ * @brief queues reliable binary data, including empty audio keepalives
+ *
+ * @param desktop_transport_t* transport -> connected transport
+ * @param const ubyte* bytes -> complete message, or NULL_POINTER when empty
+ * @param uint64 size -> byte count
+ *
+ * @return boole -> TRUE when queued
+ */
+boole desktop_transport__send_binary(desktop_transport_t *transport, const ubyte *bytes, uint64 size)
+{
+    return _transport_internal__send(transport, (const char *)bytes, size, TRUE, 0);
+}
+
+/**
+ * @brief queues voice that expires before it can accumulate a long sending delay
+ *
+ * @param desktop_transport_t* transport -> connected audio transport
+ * @param const ubyte* bytes -> encrypted voice frame
+ * @param uint64 size -> frame size
+ * @param uint64 expires -> nonzero monotonic expiry
+ *
+ * @return boole -> TRUE when queued
+ */
+boole desktop_transport__send_media(desktop_transport_t *transport, const ubyte *bytes, uint64 size, uint64 expires)
+{
+    return expires && _transport_internal__send(transport, (const char *)bytes, size, TRUE, expires);
+}
+
+/**
+ * @brief removes unsent voice when push to talk stops, retaining reliable attachment data
+ *
+ * @param desktop_transport_t* transport -> owned audio transport
+ *
+ * @return void
+ */
+void desktop_transport__discard_media(desktop_transport_t *transport)
+{
+    // discard unsent media
+    EnterCriticalSection(&transport->lock);
+    desktop_message_queue__expire(&transport->outgoing, 0);
+    LeaveCriticalSection(&transport->lock);
+}
+
+/**
+ * @brief transfers the next received message to its caller
+ *
+ * @param desktop_transport_t* transport -> owned transport
+ * @param desktop_message_t* message -> cleared output, released by caller
+ *
+ * @return boole -> TRUE when available
+ */
+boole desktop_transport__receive(desktop_transport_t *transport, desktop_message_t *message)
+{
+    boole received = FALSE;
+
+    // take the next message
+    EnterCriticalSection(&transport->lock);
+    received = desktop_message_queue__pop(&transport->incoming, message);
+    LeaveCriticalSection(&transport->lock);
+    return received;
+}
 
 /**
  * @brief updates the connection status under its short lived data lock
@@ -74,8 +311,12 @@ static void _transport_internal__status(desktop_transport_t *transport, desktop_
  */
 static void CALLBACK _transport_internal__callback(HINTERNET handle, DWORD_PTR context, DWORD status, void *information, DWORD size)
 {
-    transport_operation_t *operation = (transport_operation_t *)context;
-    WINHTTP_ASYNC_RESULT *result = information;
+    transport_operation_t *operation = NULL_POINTER;
+    WINHTTP_ASYNC_RESULT *result = NULL_POINTER;
+
+    operation = (transport_operation_t *)context;
+    result = information;
+
     (void)handle;
 
     // check the operation
@@ -138,9 +379,9 @@ static void CALLBACK _transport_internal__callback(HINTERNET handle, DWORD_PTR c
 static boole _transport_internal__operation(transport_operation_t *operation)
 {
     // create the three events
-    operation->ready = CreateEventW(NULL, TRUE, FALSE, NULL);
-    operation->written = CreateEventW(NULL, TRUE, FALSE, NULL);
-    operation->closed = CreateEventW(NULL, TRUE, FALSE, NULL);
+    operation->ready = CreateEventW(NULL_POINTER, TRUE, FALSE, NULL_POINTER);
+    operation->written = CreateEventW(NULL_POINTER, TRUE, FALSE, NULL_POINTER);
+    operation->closed = CreateEventW(NULL_POINTER, TRUE, FALSE, NULL_POINTER);
     return operation->ready && operation->written && operation->closed;
 }
 
@@ -154,7 +395,9 @@ static boole _transport_internal__operation(transport_operation_t *operation)
  */
 static boole _transport_internal__register(HINTERNET handle, transport_operation_t *operation)
 {
-    DWORD_PTR context = (DWORD_PTR)operation;
+    DWORD_PTR context = 0;
+
+    context = (DWORD_PTR)operation;
 
     // set the handle context
     if (!WinHttpSetOption(handle, WINHTTP_OPTION_CONTEXT_VALUE, &context, sizeof(context)))
@@ -223,7 +466,9 @@ static void _transport_internal__dispose(transport_operation_t *operation)
 static DWORD _transport_internal__wait(desktop_transport_t *transport, transport_operation_t *operation)
 {
     HANDLE events[2] = { transport->stop, operation->ready };
-    DWORD result = WaitForMultipleObjects(2, events, FALSE, 5000);
+    DWORD result = 0;
+
+    result = WaitForMultipleObjects(2, events, FALSE, 5000);
 
     // stop was requested
     if (result == WAIT_OBJECT_0)
@@ -251,13 +496,13 @@ static DWORD _transport_internal__wait(desktop_transport_t *transport, transport
  */
 static DWORD WINAPI _transport_internal__worker(void *context)
 {
-    desktop_transport_t *transport = context;
+    desktop_transport_t *transport = NULL_POINTER;
     transport_operation_t request_io = { 0 };
     transport_operation_t socket_io = { 0 };
-    HINTERNET session = NULL;
-    HINTERNET connection = NULL;
-    HINTERNET request = NULL;
-    HINTERNET socket = NULL;
+    HINTERNET session = NULL_POINTER;
+    HINTERNET connection = NULL_POINTER;
+    HINTERNET request = NULL_POINTER;
+    HINTERNET socket = NULL_POINTER;
     wchar_t host[256] = { 0 };
     wchar_t path[2048] = { 0 };
     char detail[128] = { 0 };
@@ -284,6 +529,10 @@ static DWORD WINAPI _transport_internal__worker(void *context)
     boole envelope = FALSE;
     WINHTTP_WEB_SOCKET_BUFFER_TYPE type = 0;
 
+    transport = context;
+
+    DBG_DESKTOP_LOG("WebSocket worker started.");
+
     // create the operation events
     if (!_transport_internal__operation(&request_io) || !_transport_internal__operation(&socket_io))
     {
@@ -300,7 +549,7 @@ static DWORD WINAPI _transport_internal__worker(void *context)
 
     // open the HTTP session
     loopback = clib__strcmp(transport->endpoint.host, "127.0.0.1") == 0 || clib__strcmp(transport->endpoint.host, "::1") == 0 || clib__strcmp(transport->endpoint.host, "localhost") == 0;
-    session = WinHttpOpen(L"LemonChatDesktop/0.2", loopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, WINHTTP_FLAG_ASYNC);
+    session = WinHttpOpen(L"LemonChatDesktop/0.2", loopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL_POINTER, NULL_POINTER, WINHTTP_FLAG_ASYNC);
     if (!session)
     {
         error = GetLastError();
@@ -312,18 +561,18 @@ static DWORD WINAPI _transport_internal__worker(void *context)
     connection = WinHttpConnect(session, host, transport->endpoint.port, 0);
     if (connection)
     {
-        request = WinHttpOpenRequest(connection, L"GET", path, NULL, NULL, NULL, transport->endpoint.secure ? WINHTTP_FLAG_SECURE : 0);
+        request = WinHttpOpenRequest(connection, L"GET", path, NULL_POINTER, NULL_POINTER, NULL_POINTER, transport->endpoint.secure ? WINHTTP_FLAG_SECURE : 0);
     }
 
     // set the request options
-    if (!request || !_transport_internal__register(request, &request_io) || !WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect)) || !WinHttpSetOption(request, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL, 0))
+    if (!request || !_transport_internal__register(request, &request_io) || !WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect)) || !WinHttpSetOption(request, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL_POINTER, 0))
     {
         error = GetLastError();
         goto label_finished;
     }
 
     // send the request
-    if (!WinHttpSendRequest(request, NULL, 0, NULL, 0, 0, (DWORD_PTR)&request_io))
+    if (!WinHttpSendRequest(request, NULL_POINTER, 0, NULL_POINTER, 0, 0, (DWORD_PTR)&request_io))
     {
         error = GetLastError();
         if (error != ERROR_IO_PENDING)
@@ -338,7 +587,7 @@ static DWORD WINAPI _transport_internal__worker(void *context)
     }
 
     // receive the response
-    if (!WinHttpReceiveResponse(request, NULL))
+    if (!WinHttpReceiveResponse(request, NULL_POINTER))
     {
         error = GetLastError();
         if (error != ERROR_IO_PENDING)
@@ -353,7 +602,7 @@ static DWORD WINAPI _transport_internal__worker(void *context)
     }
 
     // check the status code
-    if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &status_size, NULL) || status != 101)
+    if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL_POINTER, &status, &status_size, NULL_POINTER) || status != 101)
     {
         error = ERROR_WINHTTP_INVALID_SERVER_RESPONSE;
         goto label_finished;
@@ -369,7 +618,7 @@ static DWORD WINAPI _transport_internal__worker(void *context)
     // the socket inherits the callback but has its own context and completion events
     socket_io.registered = TRUE;
     _transport_internal__close(request, &request_io);
-    request = NULL;
+    request = NULL_POINTER;
 
     // allocate the message buffer
     message = calloc(1, DESKTOP_MESSAGE_LIMIT + 1);
@@ -431,7 +680,7 @@ static DWORD WINAPI _transport_internal__worker(void *context)
         {
             ResetEvent(socket_io.ready);
             reading = TRUE;
-            error = WinHttpWebSocketReceive(socket, message + used, (DWORD)(DESKTOP_MESSAGE_LIMIT + 1 - used), NULL, NULL);
+            error = WinHttpWebSocketReceive(socket, message + used, (DWORD)(DESKTOP_MESSAGE_LIMIT + 1 - used), NULL_POINTER, NULL_POINTER);
             if (error)
             {
                 break;
@@ -453,7 +702,7 @@ static DWORD WINAPI _transport_internal__worker(void *context)
             {
                 ResetEvent(socket_io.written);
                 send_deadline = desktop_system__milliseconds() + 5000;
-                error = WinHttpWebSocketSend(socket, outgoing.binary ? WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE : WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, outgoing.size ? outgoing.data : NULL, (DWORD)outgoing.size);
+                error = WinHttpWebSocketSend(socket, outgoing.binary ? WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE : WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, outgoing.size ? outgoing.data : NULL_POINTER, (DWORD)outgoing.size);
                 if (error)
                 {
                     break;
@@ -545,11 +794,10 @@ label_finished:
     {
         WinHttpCloseHandle(session);
     }
-    // closing callbacks have finished. No I/O can still reference these buffers
+    // release the buffers after all closing callbacks finish
     desktop_message__release(&outgoing);
     if (message)
     {
-        clib__null_memory(message, DESKTOP_MESSAGE_LIMIT + 1);
         desktop_memory__erase(message, DESKTOP_MESSAGE_LIMIT + 1);
         free(message);
     }
@@ -580,183 +828,10 @@ label_finished:
 }
 
 /**
- * @brief allocates an idle transport with bounded queues and cancellation events
- *
- * @return desktop_transport_t* -> owned transport, or NULL
- */
-desktop_transport_t *desktop_transport__create(void)
-{
-    desktop_transport_t *transport = calloc(1, sizeof(*transport));
-
-    // check the allocation
-    if (!transport)
-    {
-        return NULL;
-    }
-
-    // create lock and events
-    InitializeCriticalSection(&transport->lock);
-    transport->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
-    transport->queued = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (!transport->stop || !transport->queued)
-    {
-        desktop_transport__destroy(transport);
-        return NULL;
-    }
-
-    // set the ready status
-    _transport_internal__status(transport, DESKTOP_TRANSPORT_DISCONNECTED, "Ready to connect");
-    return transport;
-}
-
-/**
- * @brief signals cancellation without executing WinHTTP or waiting on the caller's thread
- *
- * @param desktop_transport_t* transport -> owned transport, or NULL
- *
- * @return void
- */
-/* Requests cancellation without waiting. Destroy joins before releasing storage. */
-/**
- * @brief requests that the connection worker stop
- *
- * @param desktop_transport_t* transport -> transport to stop, or null
- *
- * @return void
- */
-void desktop_transport__disconnect(desktop_transport_t *transport)
-{
-    if (transport && transport->stop)
-    {
-        SetEvent(transport->stop);
-    }
-}
-
-/**
- * @brief joins the worker before releasing callback visible queues and state
- *
- * @param desktop_transport_t* transport -> owned transport, or NULL
- *
- * @return void
- */
-void desktop_transport__destroy(desktop_transport_t *transport)
-{
-    // nothing to destroy
-    if (!transport)
-    {
-        return;
-    }
-
-    // stop the worker thread
-    desktop_transport__disconnect(transport);
-    if (transport->worker)
-    {
-        WaitForSingleObject(transport->worker, INFINITE);
-        CloseHandle(transport->worker);
-    }
-
-    // close the event handles
-    if (transport->stop)
-    {
-        CloseHandle(transport->stop);
-    }
-    if (transport->queued)
-    {
-        CloseHandle(transport->queued);
-    }
-
-    // free the transport
-    desktop_message_queue__clear(&transport->incoming);
-    desktop_message_queue__clear(&transport->outgoing);
-    DeleteCriticalSection(&transport->lock);
-    desktop_memory__erase(transport, sizeof(*transport));
-    free(transport);
-}
-
-/**
- * @brief starts a new connection after the previous worker releases its handles
- *
- * @param desktop_transport_t* transport -> idle owned transport
- * @param const char* url -> TCP WebSocket endpoint
- *
- * @return boole -> TRUE when setup started
- */
-/* Starts a worker. The GUI thread never performs a connection or receive. */
-/**
- * @brief validates the address and starts a connection worker
- *
- * @param desktop_transport_t* transport -> transport with no active worker
- * @param const char* url -> ws or wss address
- *
- * @return boole -> true when the worker starts, before connection success is known
- */
-boole desktop_transport__connect(desktop_transport_t *transport, const char *url)
-{
-    // check the transport
-    if (!transport)
-    {
-        return FALSE;
-    }
-
-    // check the old worker
-    if (transport->worker)
-    {
-        if (WaitForSingleObject(transport->worker, 0) != WAIT_OBJECT_0)
-        {
-            return FALSE;
-        }
-        CloseHandle(transport->worker);
-        transport->worker = NULL;
-    }
-
-    // check the address
-    if (!desktop_endpoint__parse(url, &transport->endpoint))
-    {
-        _transport_internal__status(transport, DESKTOP_TRANSPORT_FAILED, "Enter a valid ws:// or wss:// address.");
-        return FALSE;
-    }
-
-    // reset the transport state
-    ResetEvent(transport->stop);
-    ResetEvent(transport->queued);
-    EnterCriticalSection(&transport->lock);
-    desktop_message_queue__clear(&transport->incoming);
-    desktop_message_queue__clear(&transport->outgoing);
-    clib__null_memory(&transport->status, sizeof(transport->status));
-    LeaveCriticalSection(&transport->lock);
-
-    // start the worker thread
-    _transport_internal__status(transport, DESKTOP_TRANSPORT_CONNECTING, "Connecting...");
-    transport->worker = CreateThread(NULL, 0, _transport_internal__worker, transport, 0, NULL);
-    if (!transport->worker)
-    {
-        _transport_internal__status(transport, DESKTOP_TRANSPORT_FAILED, "Could not start the connection worker.");
-    }
-    return transport->worker != NULL;
-}
-
-/**
- * @brief copies the connection status under its data lock
- *
- * @param desktop_transport_t* transport -> owned transport
- * @param desktop_transport_status_t* status -> receives a value copy
- *
- * @return void
- */
-void desktop_transport__status(desktop_transport_t *transport, desktop_transport_status_t *status)
-{
-    // copy the status
-    EnterCriticalSection(&transport->lock);
-    *status = transport->status;
-    status->finished = !transport->worker || WaitForSingleObject(transport->worker, 0) == WAIT_OBJECT_0;
-    LeaveCriticalSection(&transport->lock);
-}
-
-/**
  * @brief copies a message while preserving reliable order and rejecting expired voice
  *
  * @param desktop_transport_t* transport -> connected transport
- * @param const char* bytes -> readable bytes, or NULL for an empty binary message
+ * @param const char* bytes -> readable bytes, or NULL_POINTER for an empty binary message
  * @param uint64 size -> bounded byte count
  * @param boole binary -> WebSocket message kind
  * @param uint64 expires -> zero for reliable data, otherwise a monotonic deadline
@@ -766,7 +841,9 @@ void desktop_transport__status(desktop_transport_t *transport, desktop_transport
 static boole _transport_internal__send(desktop_transport_t *transport, const char *bytes, uint64 size, boole binary, uint64 expires)
 {
     boole accepted = FALSE;
-    uint64 now = desktop_system__milliseconds();
+    uint64 now = 0;
+
+    now = desktop_system__milliseconds();
 
     // check arguments
     if (!transport || (!bytes && size) || (!binary && !size) || size > DESKTOP_MESSAGE_LIMIT || (expires && now >= expires))
@@ -787,91 +864,4 @@ static boole _transport_internal__send(desktop_transport_t *transport, const cha
     }
     LeaveCriticalSection(&transport->lock);
     return accepted;
-}
-
-/**
- * @brief queues reliable UTF-8 metadata without performing network I/O
- *
- * @param desktop_transport_t* transport -> connected transport
- * @param const char* bytes -> complete text message
- * @param uint64 size -> byte count
- *
- * @return boole -> TRUE when queued
- */
-/* Copies into a bounded queue. The connection worker owns all network operations. */
-/**
- * @brief queues a text frame for the connection worker
- *
- * @param desktop_transport_t* transport -> transport that owns the output queue
- * @param const char* bytes -> frame bytes to copy
- * @param uint64 size -> frame byte count
- *
- * @return boole -> true when the queue accepts the frame
- */
-boole desktop_transport__send(desktop_transport_t *transport, const char *bytes, uint64 size)
-{
-    return _transport_internal__send(transport, bytes, size, FALSE, 0);
-}
-
-/**
- * @brief queues reliable binary data, including empty audio keepalives
- *
- * @param desktop_transport_t* transport -> connected transport
- * @param const ubyte* bytes -> complete message, or NULL when empty
- * @param uint64 size -> byte count
- *
- * @return boole -> TRUE when queued
- */
-boole desktop_transport__send_binary(desktop_transport_t *transport, const ubyte *bytes, uint64 size)
-{
-    return _transport_internal__send(transport, (const char *)bytes, size, TRUE, 0);
-}
-
-/**
- * @brief queues voice that expires before it can accumulate a long sending delay
- *
- * @param desktop_transport_t* transport -> connected audio transport
- * @param const ubyte* bytes -> encrypted voice frame
- * @param uint64 size -> frame size
- * @param uint64 expires -> nonzero monotonic expiry
- *
- * @return boole -> TRUE when queued
- */
-boole desktop_transport__send_media(desktop_transport_t *transport, const ubyte *bytes, uint64 size, uint64 expires)
-{
-    return expires && _transport_internal__send(transport, (const char *)bytes, size, TRUE, expires);
-}
-
-/**
- * @brief removes unsent voice when push to talk stops, retaining reliable attachment data
- *
- * @param desktop_transport_t* transport -> owned audio transport
- *
- * @return void
- */
-void desktop_transport__discard_media(desktop_transport_t *transport)
-{
-    // discard unsent media
-    EnterCriticalSection(&transport->lock);
-    desktop_message_queue__expire(&transport->outgoing, 0);
-    LeaveCriticalSection(&transport->lock);
-}
-
-/**
- * @brief transfers the next received message to its caller
- *
- * @param desktop_transport_t* transport -> owned transport
- * @param desktop_message_t* message -> cleared output, released by caller
- *
- * @return boole -> TRUE when available
- */
-boole desktop_transport__receive(desktop_transport_t *transport, desktop_message_t *message)
-{
-    boole received = FALSE;
-
-    // take the next message
-    EnterCriticalSection(&transport->lock);
-    received = desktop_message_queue__pop(&transport->incoming, message);
-    LeaveCriticalSection(&transport->lock);
-    return received;
 }

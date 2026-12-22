@@ -92,7 +92,9 @@ When several groups provide power, the highest value normally applies. Values ar
 
 Full server admins can use all permissions. Disable does not restrict them. With groups enabled, membership in the built-in **Admin** group gives full server admin access. Its ID is `0`; it cannot be deleted and its permissions cannot be edited. Entering the admin password also gives admin access.
 
-A new group created with the **Admin preset** is different. It starts with all group actions enabled and powers of 1000, but its members do not become full server admins. Giving a group the name Admin or giving someone power 1000 does not change this. When groups are disabled, the built-in Admin membership no longer gives admin access; the admin password is required.
+A new group created with the **Admin preset** starts with powers of 1000. The server disables both password permissions when creating a custom group. Naming a group Admin or giving its members power 1000 does not make them full administrators.
+
+Suppose Alice should be able to replace a shared admin password but must keep password login available. Give her group `change_admin_password` and leave `manage_admin_password_login` disabled. Alice can set a new password while login is enabled. She cannot turn login off. A full administrator can grant the second permission separately. See [Administrator access](administration.md#administrator-access).
 
 The built-in Admin group starts with a grey shield icon. You can change its icon or choose **None**, then select **Use icon**. Save changes to keep the choice after a restart. Existing saved icon choices remain in use.
 
@@ -419,7 +421,7 @@ Before making a channel temporary, join it. You become its owner and cannot alre
 
 Making a temporary channel permanent removes temporary ownership. With groups enabled, the owner's Channel Admin assignment remains.
 
-Use **Save all settings** in Server administration to save the configuration. Temporary channels are not included. A request that does not specify a type keeps the current type. When connected to an older server, the selector is read-only.
+Use **Save settings** in Server administration to save the configuration. Temporary channels are not included. A request that does not specify a type keeps the current type. When connected to an older server, the selector is read-only.
 
 ## Bypass channel passwords
 

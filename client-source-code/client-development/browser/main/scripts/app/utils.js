@@ -196,10 +196,14 @@ function utils__custom_log(text, kind)
         if (g_textarea_log == null)
         {
             // a worker has no log element: the page adds the lines
-            global.postMessage({ type: "log", value: entries.map(function(entry)
+            global.postMessage(
             {
-                return entry.text;
-            }).join("\n") });
+                type: "log",
+                value: entries.map(function(entry)
+                {
+                    return entry.text;
+                }).join("\n")
+            });
             return;
         }
         utils__append_log_entries(entries);
@@ -312,7 +316,7 @@ function utils__hide_custom_alert(message = "", owner = null)
 function utils__bytesToBase64String(arr)
 {
     const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; // base64 alphabet
-    const bin = n => n.toString(2) .padStart(8, 0); // convert each byte to eight binary digits
+    const bin = n => n.toString(2).padStart(8, 0); // convert each byte to eight binary digits
     const l = arr.length;
     let result = '';
 
@@ -321,7 +325,7 @@ function utils__bytesToBase64String(arr)
         let c1 = i * 3 + 1 >= l; // case when "=" is on end
         let c2 = i * 3 + 2 >= l; // case when "=" is on end
         let chunk = bin(arr[3 * i]) + bin(c1 ? 0 : arr[3 * i + 1]) + bin(c2 ? 0 : arr[3 * i + 2]);
-        let r = chunk.match(/.{1,6}/g) .map((x, j) => j == 3 && c2 ? '=' : (j == 2 && c1 ? '=' : abc[+('0b' + x)]));
+        let r = chunk.match(/.{1,6}/g).map((x, j) => j == 3 && c2 ? '=' : (j == 2 && c1 ? '=' : abc[+('0b' + x)]));
         result += r.join('');
     }
 
@@ -343,13 +347,12 @@ function utils__base64StringToBytes(str)
     for (let i = 0; i < str.length / 4; i++)
     {
         let chunk = [...str.slice(4 * i, 4 * i + 4)];
-        let bin = chunk.map(x => abc.indexOf(x) .toString(2) .padStart(6, 0)) .join('');
-        let bytes = bin.match(/.{1,8}/g) .map(x => +('0b' + x));
+        let bin = chunk.map(x => abc.indexOf(x).toString(2).padStart(6, 0)).join('');
+        let bytes = bin.match(/.{1,8}/g).map(x => +('0b' + x));
         result.push(...bytes.slice(0, 3 - (str[4 * i + 2] == "=") - (str[4 * i + 3] == "=")));
     }
     return result;
 }
-
 
 /**
  * @brief cuts a string at its first null character, the way C strings end
@@ -537,4 +540,34 @@ function utils__detect_touch_device()
     }
 
     return false;
+}
+
+/**
+ * @brief updates the filled part of a slider using the shared fill property
+ */
+function utils__paint_range(input)
+{
+    const minimum = input.min === "" ? 0 : Number(input.min);
+    const maximum = input.max === "" ? 100 : Number(input.max);
+    const span = maximum - minimum;
+    const fraction = span > 0 ? Math.max(0, Math.min(1, (Number(input.value) - minimum) / span)) : 0;
+    input.style.setProperty("--range-fill", (fraction * 100) + "%");
+}
+
+/**
+ * @brief exposes slider values to stylesheets without changing their input handlers
+ */
+function utils__init_range_controls()
+{
+    for (const input of document.querySelectorAll('input[type="range"]'))
+    {
+        utils__paint_range(input);
+    }
+    document.addEventListener("input", event =>
+    {
+        if (event.target instanceof HTMLInputElement && event.target.type === "range")
+        {
+            utils__paint_range(event.target);
+        }
+    });
 }

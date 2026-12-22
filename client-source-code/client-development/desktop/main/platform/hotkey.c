@@ -1,6 +1,8 @@
+// this file maps saved push to talk keys to their display names
+
 #include "platform/hotkey.h"
 
-// F1..F12 retain their original saved values. Printable keys use ASCII
+// file globals
 static const struct
 {
     int64 key;
@@ -60,6 +62,9 @@ int64 desktop_hotkey__index(int64 key)
  */
 const char *desktop_hotkey__name(int64 key)
 {
-    int64 index = desktop_hotkey__index(key);
+    int64 index = 0;
+
+    index = desktop_hotkey__index(key);
+
     return index >= 0 ? g_keys[index].name : "Unknown";
 }

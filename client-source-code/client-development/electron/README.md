@@ -21,13 +21,13 @@ not changed, so the program has the same functions, themes and local settings as
 
 | File | System |
 |---|---|
-| `client-electron-amd64.exe` | Windows, x64 processors |
+| `client-electron-x86_64.exe` | Windows, x86_64 processors |
 | `client-electron-arm64.exe` | Windows, 64-bit ARM processors |
 | `client-electron-i386.exe` | Windows, 32-bit x86 processors |
-| `client-electron-amd64.AppImage` | Linux, x86-64 processors |
+| `client-electron-x86_64.AppImage` | Linux, x86_64 processors |
 | `client-electron-arm64.AppImage` | Linux, 64-bit ARM processors (aarch64) |
-| `client-electron-armhf.AppImage` | Linux, 32-bit ARM processors (armv7 with hardware floating point) |
-| `client-electron-amd64.dmg` | macOS, Intel processors |
+| `client-electron-armv7hf.AppImage` | Linux, 32-bit ARM processors (armv7 with hardware floating point) |
+| `client-electron-x86_64.dmg` | macOS, Intel processors |
 | `client-electron-arm64.dmg` | macOS, Apple processors (M1 and newer) |
 
 The .exe files are portable programs. At the first start of a new version the program unpacks itself into
@@ -58,7 +58,7 @@ Electron 23 and newer do not run on them.
 | macOS | `sh build-mac.sh` |
 
 Each script runs the client build in `../browser` with `--electron`. It builds `client.html` first and then the
-files of its system into `buildresult` at the top of the repository. The scripts take the options of the client
+files of its system into `buildresult/electron/<platform>-<architecture>` at the top of the repository. The scripts take the options of the client
 build, for example `--minified`. `../browser/build-windows.bat`, `../browser/build-linux.sh` and `../browser/build-mac.sh` ask
 whether to build the Electron app as well.
 

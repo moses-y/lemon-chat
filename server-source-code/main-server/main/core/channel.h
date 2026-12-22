@@ -1,3 +1,5 @@
+// this file declares channel membership, visibility and access operations
+
 #ifndef CHANNEL_H
 #define CHANNEL_H
 
@@ -19,7 +21,7 @@ void channel__mark_channels_for_deletion(uint64 channel_id, uint64 *out_current_
 client_t *channel__find_music_bot_in_channel(uint64 channel_id);
 void channel__destroy_temp_channel(uint64 temp_channel_id);
 void channel__move_client_into_channel(uint64 client_id, uint64 destination_channel_id, const char *reason);
-uint64 channel__get_other_clients_in_channel(int64 client_to_ignore, uint64 channel_id, int64 *out_receiving_client_ids);
+uint64 channel__get_other_clients_in_channel(int64 client_to_ignore, uint64 channel_id, uint64 *out_receiving_client_ids);
 boole channel__check_channel_access(client_t *client, channel_t *channel, char *password, boole password_already_proven);
 
 boole channel__replace_departed_maintainer(channel_t *channel, uint64 client_id);

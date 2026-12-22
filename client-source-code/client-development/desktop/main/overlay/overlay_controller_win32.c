@@ -1,5 +1,6 @@
+// this file manages the optional game overlay on Windows
+
 #include "platform/memory.h"
-// watches one configured game and manages opt in overlay loading and display updates
 #include <windows.h>
 #include <tlhelp32.h>
 #include <stdlib.h>

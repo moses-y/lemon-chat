@@ -1,3 +1,5 @@
+// this file shares attachment jobs and transfer records between workers
+
 #ifndef LEMON_DESKTOP_ATTACHMENTS_INTERNAL_H
 #define LEMON_DESKTOP_ATTACHMENTS_INTERNAL_H
 

@@ -10,25 +10,9 @@ import org.json.JSONObject;
 final class ServerFeatures
 {
     // settings keys, in the order the switches are shown, with the text of each switch
-    static final String[] KEYS =
-    {
-        "is_voice_chat_active", "is_music_bot_audio_active", "is_video_streaming_active", "is_chat_picture_allowed",
-        "is_file_upload_allowed", "is_avatar_upload_allowed", "is_link_preview_allowed", "is_typing_indicator_allowed",
-        "is_display_country_flags_active"
-    };
-    static final String[] LABELS =
-    {
-        "Voice chat", "Music bots", "Video and screen sharing", "Pictures in chat", "File uploads", "Profile pictures (avatars)",
-        "Link previews", "Show when someone is typing", "Country flags next to people"
-    };
-    static final String[] NOTES =
-    {
-        "People in the same channel can talk.", "Music bots can play songs into a channel, also when voice chat is off.",
-        "Uses more battery, processor time and network capacity.", "Pictures sent in chat messages.",
-        "Documents and other files sent in chat messages.", "People can upload a picture shown next to their name.",
-        "The server fetches a short preview of links sent in chat.", "The unfinished message itself is not sent.",
-        "Needs the country database included with the server."
-    };
+    static final String[] KEYS = {"is_voice_chat_active", "is_music_bot_audio_active", "is_video_streaming_active", "is_chat_picture_allowed", "is_file_upload_allowed", "is_avatar_upload_allowed", "is_link_preview_allowed", "is_typing_indicator_allowed", "is_display_country_flags_active"};
+    static final String[] LABELS = {"Voice chat", "Music bots", "Video and screen sharing", "Pictures in chat", "File uploads", "Profile pictures (avatars)", "Link previews", "Show when someone is typing", "Country flags next to people"};
+    static final String[] NOTES = {"People in the same channel can talk.", "Music bots can play songs into a channel, also when voice chat is off.", "Uses more battery, processor time and network capacity.", "Pictures sent in chat messages.", "Documents and other files sent in chat messages.", "People can upload a picture shown next to their name.", "The server fetches a short preview of links sent in chat.", "The unfinished message itself is not sent.", "Needs the country database included with the server."};
 
     // the values the desktop setup proposes; the C server uses the same values when a key is missing
     private static final boolean[] DEFAULTS = {true, true, false, true, false, false, false, false, false};

@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Build the lemon-chat server + bundled stunnel into ../../buildresult/ on macOS.
+# Package the server and its dependencies in buildresult/server.
 #   ./build-mac.sh
 # Browser output prompts for minified/unminified; LEMON_CLIENT_BUILD_MODE skips that prompt.
 # Example: LEMON_CLIENT_BUILD_MODE=minified ./build-mac.sh (or unminified).
@@ -15,6 +15,8 @@
 
 # sh mode for zsh
 if [ -n "${ZSH_VERSION:-}" ]; then emulate sh; fi
+
+set -e
 
 LRED=$(printf '\033[01;31m')
 GREEN=$(printf '\033[0;32m')
@@ -33,8 +35,13 @@ warning()
 
 ROOT_DIRECTORY="$(cd "$(dirname "$0")" && pwd)"
 THIRD_PARTY_DIRECTORY="$ROOT_DIRECTORY/third-party"
-
-LINK_DIR="$ROOT_DIRECTORY/build/linkage-files/macos"
+PROJECT_DIR="$(cd "$ROOT_DIRECTORY/../.." && pwd)"
+TARGET_NAME=$(sh "$PROJECT_DIR/tools/native-target.sh" macos clang)
+WORK="$PROJECT_DIR/buildresult/intermediate/server/$TARGET_NAME"
+DEPS="$WORK/dependencies"
+LINK_DIR="$WORK/libraries"
+OUTPUT_DIR="$PROJECT_DIR/buildresult/server/$TARGET_NAME"
+CLIENT_PAGE="$PROJECT_DIR/buildresult/browser/client.html"
 
 # =============================================================================
 # SETUP | Compiler and build options
@@ -65,20 +72,12 @@ do
     fi
 done
 
-# =============================================================================
-# OUTPUT | Recreate the runtime output directory
-# =============================================================================
+cmake "-DLEMON_SERVER_BUILD=$ROOT_DIRECTORY/build-mac.sh" -DLEMON_BUILD_STUNNEL=ON \
+    -P "$PROJECT_DIR/tools/build_libraries.cmake"
 
-# This existing step removes buildresult, including saved runtime files.
-rm -f -v -r "$ROOT_DIRECTORY/../../buildresult/"
-mkdir -p "$ROOT_DIRECTORY/../../buildresult/"
-mkdir -p "$LINK_DIR"
-
-# =============================================================================
-# CLEAN | Optional removal of dependency build artifacts
-# =============================================================================
-
-printf 'delete build files? '
+message "Server package: $OUTPUT_DIR"
+message "Build files: $WORK"
+printf 'Clean previous build files for %s? (y/n) [n]: ' "$TARGET_NAME"
 answer=''
 if [ -t 0 ]
 then
@@ -91,29 +90,8 @@ else
     read -r answer || :
 fi
 echo
-if [ "$answer" = y ] || [ "$answer" = Y ]
-then
-    rm -fv "$ROOT_DIRECTORY"/*.o
-    rm -rfv "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/CMakeFiles" "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/CMakeFiles"
-    rm -fv  "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/CMakeCache.txt"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/libmbedtls.a" "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/libmbedx509.a" "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/libmbedcrypto.a"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/CMakeFiles"
-    rm -fv  "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/CMakeCache.txt"
-    rm -fv  "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/"libdatachannel*.dylib
-    rm -rfv "$THIRD_PARTY_DIRECTORY/libtom/libtommath/CMakeFiles" "$THIRD_PARTY_DIRECTORY/libtom/libtommath/CMakeCache.txt" "$THIRD_PARTY_DIRECTORY/libtom/libtommath/libtommath.a"
-    rm -fv  "$THIRD_PARTY_DIRECTORY/libtom/libtomcrypt/libtomcrypt.a"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/theldus-websocket/CMakeFiles" "$THIRD_PARTY_DIRECTORY/theldus-websocket/CMakeCache.txt"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/libviolet-0.5.4/CMakeFiles" "$THIRD_PARTY_DIRECTORY/libviolet-0.5.4/CMakeCache.txt" "$THIRD_PARTY_DIRECTORY/libviolet-0.5.4/libviolet.a"
-    rm -rfv "$THIRD_PARTY_DIRECTORY/libopus-1.6.1/CMakeFiles" "$THIRD_PARTY_DIRECTORY/libopus-1.6.1/CMakeCache.txt"
-    rm -rfv "$LINK_DIR"/*
-    rm -rfv "$ROOT_DIRECTORY/build/macos"
-    rm -rfv "$ROOT_DIRECTORY/main/CMakeFiles" "$ROOT_DIRECTORY/main/CMakeCache.txt" "$ROOT_DIRECTORY/main/cmake_install.cmake" "$ROOT_DIRECTORY/main/build.ninja" "$ROOT_DIRECTORY/main/.ninja_deps" "$ROOT_DIRECTORY/main/.ninja_log"
-    ( cd "$THIRD_PARTY_DIRECTORY/stunnel/stunnel-5.75" && make distclean ) >/dev/null 2>&1
-    rm -rfv "$THIRD_PARTY_DIRECTORY/stunnel/openssl"
-    rm -fv  "$THIRD_PARTY_DIRECTORY/stunnel/stunnel-5.75/src/stunnel"
-fi
-
-# Dependency cleanup is complete; continue with the selected build settings.
+cmake "-DTARGET_NAME=$TARGET_NAME" "-DCLEAN_BUILD=$answer" -DBUILD_STUNNEL=ON \
+    -P "$PROJECT_DIR/tools/prepare_server_build.cmake"
 echo
 printf '%s  parallel build jobs (-j): %s%s%s   (override: JOBS=N ./build-mac.sh)%s\n' "$LCYAN" "$GREEN" "$JOBS" "$NC" "$NC"
 echo
@@ -122,11 +100,7 @@ echo
 # HELPERS | Shared CMake configuration
 # =============================================================================
 
-# CMake and configure record the folder they ran in. The folder can have another path later, for example after the
-# repository or the server folder was moved, or a Windows build can have configured the same library folder. The
-# recorded configuration then names files at the other path. CMake stops with "CMakeCache.txt directory ... is
-# different", and old dependency files name headers that no longer exist. This function removes only that generated
-# configuration, so that the next configure writes a new one.
+# Discard configuration that refers to a previous checkout location.
 remove_configuration_of_other_folder()
 {
     configured_folder=$1
@@ -167,10 +141,21 @@ remove_configuration_of_other_folder()
 # Pass each additional CMake option as its own argument.
 cmake_lib()
 {
-    # old configuration
-    remove_configuration_of_other_folder "$(pwd)"
+    source_dir="$1"
+    shift
+    if [ "$source_dir" = main ]
+    then
+        source_dir="$ROOT_DIRECTORY/main"
+        build_dir="$WORK/cmake"
+    else
+        build_dir="$DEPS/$source_dir"
+        source_dir="$THIRD_PARTY_DIRECTORY/$source_dir"
+    fi
+    remove_configuration_of_other_folder "$build_dir"
+    mkdir -p "$build_dir"
+    cd "$build_dir"
 
-    cmake -G Ninja . \
+    cmake -G Ninja -S "$source_dir" -B "$build_dir" \
         -DCMAKE_BUILD_TYPE="$BUILD_CONFIG" \
         -DCMAKE_LINKER="$CMAKE_LINKER" \
         -DCMAKE_C_COMPILER="$CMAKE_C_COMPILER" \
@@ -180,104 +165,76 @@ cmake_lib()
 }
 
 # =============================================================================
-# DEPENDENCY 1/8 | Mbed TLS: TLS and RSA libraries
+# DEPENDENCY 1/7 | Mbed TLS: TLS and RSA libraries
 # =============================================================================
 
 message "building mbedtls"
-cd "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6"
-cmake_lib -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC"
+cmake_lib mbedtls-3.6.8 -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC"
 cmake --build . -j"$JOBS" --target mbedtls
 
-# datachannel consumes mbedtls headers+libs from its deps/ tree
-mkdir -p "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/deps/mbedtls/lib"
-rm -rf "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/deps/mbedtls/include"
-cp -R "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/include" "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/deps/mbedtls/"
 for L in libmbedtls libmbedx509 libmbedcrypto
 do
-    cp -v "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/$L.a" "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/deps/mbedtls/lib/$L.a"
-    cp -v "$THIRD_PARTY_DIRECTORY/mbedtls-3.6.6/library/$L.a" "$LINK_DIR/$L.a"
+    cp -v "$DEPS/mbedtls-3.6.8/library/$L.a" "$LINK_DIR/$L.a"
 done
 
 # =============================================================================
-# DEPENDENCY 2/8 | libdatachannel: WebRTC transport
+# DEPENDENCY 2/7 | libdatachannel: WebRTC transport
 # =============================================================================
 
 message "building libdatachannel.dylib and its deps (libjuice, libsrtp, usrsctp)"
-cd "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2"
-cmake_lib
+cmake_lib libdatachannel-0.25.0 -C "$PROJECT_DIR/tools/mbedtls_paths.cmake"
 cmake --build . -j"$JOBS" --target datachannel
 
 # cmake produces libdatachannel.<version>.dylib plus a libdatachannel.dylib symlink; cp -L
 # copies the real file. then pin its install_name so the server records @rpath/libdatachannel.dylib.
-cp -L "$THIRD_PARTY_DIRECTORY/libdatachannel-0.24.2/libdatachannel.dylib" "$LINK_DIR/libdatachannel.dylib"
+cp -L "$DEPS/libdatachannel-0.25.0/libdatachannel.dylib" "$LINK_DIR/libdatachannel.dylib"
 install_name_tool -id "@rpath/libdatachannel.dylib" "$LINK_DIR/libdatachannel.dylib"
-cp -v "$LINK_DIR/libdatachannel.dylib" "$ROOT_DIRECTORY/../../buildresult/"
 
 # =============================================================================
-# DEPENDENCY 3/8 | LibTomMath: integer arithmetic
+# DEPENDENCY 3/7 | LibTomMath: integer arithmetic
 # =============================================================================
 
 message "building libtommath.a"
-cd "$THIRD_PARTY_DIRECTORY/libtom/libtommath"
-cmake_lib
+cmake_lib libtom/libtommath
 cmake --build . -j"$JOBS" --target libtommath
-cp -v "$THIRD_PARTY_DIRECTORY/libtom/libtommath/libtommath.a" "$LINK_DIR/libtommath.a"
+cp -v "$DEPS/libtom/libtommath/libtommath.a" "$LINK_DIR/libtommath.a"
 
 # =============================================================================
-# DEPENDENCY 4/8 | LibTomCrypt: cryptographic primitives
+# DEPENDENCY 4/7 | LibTomCrypt: cryptographic primitives
 # =============================================================================
 
 message "building libtomcrypt.a"
-cd "$THIRD_PARTY_DIRECTORY/libtom/libtomcrypt"
+cd "$DEPS/libtom/libtomcrypt"
 make -f makefile.unix -j"$JOBS" CC="$CMAKE_C_COMPILER"
-cp -v "$THIRD_PARTY_DIRECTORY/libtom/libtomcrypt/libtomcrypt.a" "$LINK_DIR/libtomcrypt.a"
+cp -v "$DEPS/libtom/libtomcrypt/libtomcrypt.a" "$LINK_DIR/libtomcrypt.a"
 
 # =============================================================================
-# DEPENDENCY 5/8 | WebSocket transport
-# =============================================================================
-
-message "building theldus-websocket (libws.a)"
-cd "$THIRD_PARTY_DIRECTORY/theldus-websocket"
-cmake_lib
-cmake --build . -j"$JOBS" --target ws
-cp -v "$THIRD_PARTY_DIRECTORY/theldus-websocket/libws.a" "$LINK_DIR/libws.a"
-
-# =============================================================================
-# DEPENDENCY 6/8 | Violet
+# DEPENDENCY 5/7 | Violet
 # =============================================================================
 
 message "building libviolet.a"
-cd "$THIRD_PARTY_DIRECTORY/libviolet-0.5.4"
-cmake_lib
+cmake_lib libviolet-0.5.4
 cmake --build . -j"$JOBS" --target violet
-cp -v "$THIRD_PARTY_DIRECTORY/libviolet-0.5.4/libviolet.a" "$LINK_DIR/libviolet.a"
+cp -v "$DEPS/libviolet-0.5.4/libviolet.a" "$LINK_DIR/libviolet.a"
 
 # =============================================================================
-# DEPENDENCY 7/8 | MaxMind DB: country lookup
+# DEPENDENCY 6/7 | MaxMind DB: country lookup
 # =============================================================================
 
 message "building libmaxminddb"
-cd "$THIRD_PARTY_DIRECTORY/libmaxminddb-1.12.2"
-remove_configuration_of_other_folder "$THIRD_PARTY_DIRECTORY/libmaxminddb-1.12.2"
-make clean ACLOCAL=: AUTOCONF=: AUTOHEADER=: AUTOMAKE=: >/dev/null 2>&1
-chmod +x configure
-./configure CC="$CMAKE_C_COMPILER"
-
-# ':' no-ops the autotools regen so fresh-checkout mtimes don't trigger aclocal/automake
-# Only src/ is built. The test folder t/ needs the Makefile of the test library t/libtap, which is not in the repository.
-make -C src -j"$JOBS" ACLOCAL=: AUTOCONF=: AUTOHEADER=: AUTOMAKE=:
-cp -v "$THIRD_PARTY_DIRECTORY/libmaxminddb-1.12.2/src/.libs/libmaxminddb.a" "$LINK_DIR/"
+cmake_lib libmaxminddb-1.12.2
+cmake --build . -j"$JOBS" --target maxminddb
+cp -v libmaxminddb.a "$LINK_DIR/"
 
 # =============================================================================
-# DEPENDENCY 8/8 | Opus: audio codec
+# DEPENDENCY 7/7 | Opus: audio codec
 # =============================================================================
 
 message "building libopus.a"
-cd "$THIRD_PARTY_DIRECTORY/libopus-1.6.1"
 # Restore upstream CPU detection defaults, including runtime SSE4.1/AVX2 selection.
-cmake_lib -DOPUS_DISABLE_INTRINSICS=OFF "-UOPUS_X86_*"
+cmake_lib libopus-1.6.1 -DOPUS_DISABLE_INTRINSICS=OFF "-UOPUS_X86_*"
 cmake --build . -j"$JOBS" --target opus
-cp -v "$THIRD_PARTY_DIRECTORY/libopus-1.6.1/libopus.a" "$LINK_DIR/libopus.a"
+cp -v "$DEPS/libopus-1.6.1/libopus.a" "$LINK_DIR/libopus.a"
 
 # =============================================================================
 # CLIENT | Generate the browser page
@@ -286,14 +243,14 @@ cp -v "$THIRD_PARTY_DIRECTORY/libopus-1.6.1/libopus.a" "$LINK_DIR/libopus.a"
 if command -v node >/dev/null 2>&1
 then
     message "building the browser client (client.html)"
-    if ! node "$ROOT_DIRECTORY/../../client-source-code/client-development/browser/build.cjs" --no-download-tools
+    if ! node "$ROOT_DIRECTORY/../../client-source-code/client-development/browser/build.cjs" --no-download-tools --no-server-copy
     then
         warning "browser client build failed; continuing the server build"
-        warning "The existing client-source-code/client.html will be packaged if available; it may be outdated"
+        warning "The existing browser page will be packaged if available; it may be outdated"
     fi
 else
     warning "Node.js not found; skipping browser client rebuild and continuing the server build"
-    warning "The existing client-source-code/client.html will be packaged if available; it may be outdated"
+    warning "The existing browser page will be packaged if available; it may be outdated"
 fi
 
 # =============================================================================
@@ -301,30 +258,32 @@ fi
 # =============================================================================
 
 message "building chat server executable"
-cd "$ROOT_DIRECTORY/main"
-# Keep compiler output and CMake's cache outside the source directory.
-remove_configuration_of_other_folder "$ROOT_DIRECTORY/build/macos"
-cmake_lib -B "$ROOT_DIRECTORY/build/macos"
-cmake --build "$ROOT_DIRECTORY/build/macos" -j"$JOBS"
-cp -v "$ROOT_DIRECTORY/build/macos/chat-server" "$ROOT_DIRECTORY/../../buildresult/chat-server.bin"
+cmake_lib main "-DLEMON_PACKAGE_TARGET=$TARGET_NAME"
+cmake --build "$WORK/cmake" -j"$JOBS"
+cp -v "$WORK/cmake/chat-server" "$OUTPUT_DIR/chat-server.bin"
+cp -v "$LINK_DIR/libdatachannel.dylib" "$OUTPUT_DIR/"
 
 # =============================================================================
 # PACKAGE | Runtime files and macOS launcher
 # =============================================================================
 
 # the http server serves client.html out of buildresult
-if [ -f "$ROOT_DIRECTORY/../../client-source-code/client.html" ]
+if [ ! -f "$CLIENT_PAGE" ]
 then
-    cp -v "$ROOT_DIRECTORY/../../client-source-code/client.html" "$ROOT_DIRECTORY/../../buildresult/"
+    CLIENT_PAGE="$PROJECT_DIR/client-source-code/client.html"
+fi
+if [ -f "$CLIENT_PAGE" ]
+then
+    cp -v "$CLIENT_PAGE" "$OUTPUT_DIR/"
 else
     warning "client.html not found - the bundled http server will have no page to serve"
 fi
 
-cp -v "$THIRD_PARTY_DIRECTORY/libmaxminddb-1.12.2/dbip-country-lite-2025-06.mmdb" "$ROOT_DIRECTORY/../../buildresult/" 2>/dev/null || warning "geoip mmdb not found (country flags will be unavailable)"
+cp -v "$THIRD_PARTY_DIRECTORY/libmaxminddb-1.12.2/dbip-country-lite-2025-06.mmdb" "$OUTPUT_DIR/" 2>/dev/null || warning "geoip mmdb not found (country flags will be unavailable)"
 
 # macOS start script: DYLD_LIBRARY_PATH (not LD_LIBRARY_PATH); the @loader_path rpath already
 # resolves libdatachannel.dylib, this is a belt-and-braces fallback. keeps the restart-on-crash loop.
-cat > "$ROOT_DIRECTORY/../../buildresult/start_server.sh" <<'STARTSCRIPT'
+cat > "$OUTPUT_DIR/start_server.sh" <<'STARTSCRIPT'
 #!/bin/sh
 cd "$(dirname "$0")"
 chmod +x chat-server.bin
@@ -342,7 +301,6 @@ then
             echo "server exited cleanly; not restarting."
             break
         fi
-        echo "$(date '+%Y-%m-%d %H:%M:%S') server crashed (exit code $EXIT_CODE), restarting" >> crashes.txt
         echo "server crashed (exit code $EXIT_CODE) - restarting in 3s (Ctrl+C to stop)..."
         sleep 3
     done
@@ -350,7 +308,7 @@ else
     ./chat-server.bin
 fi
 STARTSCRIPT
-chmod +x "$ROOT_DIRECTORY/../../buildresult/start_server.sh"
+chmod +x "$OUTPUT_DIR/start_server.sh"
 
 # =============================================================================
 # TLS FRONT-END | Build and collect stunnel
@@ -358,7 +316,7 @@ chmod +x "$ROOT_DIRECTORY/../../buildresult/start_server.sh"
 
 # the vendored OpenSSL builds via ./config, which auto-detects macOS, so this bundler is reused as-is.
 message "building + collecting bundled stunnel (wss front-end)"
-STUNNEL_DIRECTORY="$THIRD_PARTY_DIRECTORY/stunnel"
+STUNNEL_DIRECTORY="$DEPS/stunnel"
 if [ -f "$STUNNEL_DIRECTORY/_bundle_and_build.sh" ]
 then
     remove_configuration_of_other_folder "$STUNNEL_DIRECTORY/stunnel-5.75"
@@ -370,11 +328,11 @@ then
         message "removing the bundled OpenSSL installed for $openssl_recorded, it is built again"
         rm -rf "$STUNNEL_DIRECTORY/openssl"
     fi
-    sh "$STUNNEL_DIRECTORY/_bundle_and_build.sh"
-    cp -v "$STUNNEL_DIRECTORY/stunnel-5.75/src/stunnel" "$ROOT_DIRECTORY/../../buildresult/stunnel"
-    chmod +x "$ROOT_DIRECTORY/../../buildresult/stunnel"
+    LEMON_OPENSSL_BUILD_ROOT="$DEPS/openssl-src" sh "$STUNNEL_DIRECTORY/_bundle_and_build.sh"
+    cp -v "$STUNNEL_DIRECTORY/stunnel-5.75/src/stunnel" "$OUTPUT_DIR/stunnel"
+    chmod +x "$OUTPUT_DIR/stunnel"
 else
     warning "stunnel/_bundle_and_build.sh not found - wss auto-launch will be unavailable"
 fi
 
-message "build finished. Run ./start_server.sh in the buildresult directory."
+message "Build finished. Run $OUTPUT_DIR/start_server.sh"

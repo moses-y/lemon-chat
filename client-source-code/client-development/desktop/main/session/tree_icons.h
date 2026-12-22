@@ -1,3 +1,5 @@
+// this file decodes channel icons and flags into bounded pixel buffers
+
 #ifndef LEMON_DESKTOP_TREE_ICONS_H
 #define LEMON_DESKTOP_TREE_ICONS_H
 

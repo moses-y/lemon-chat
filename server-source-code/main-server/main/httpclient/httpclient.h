@@ -1,3 +1,5 @@
+// this file declares HTTP requests, responses and URL parsing
+
 #ifndef HTTPCLIENT_H
 #define HTTPCLIENT_H
 
@@ -42,10 +44,11 @@ typedef struct httpclient_response_t
 {
     uint64 status_code;
     char *headers;
-    ubyte *body;
+    uint8 *body;
     uint64 body_size;
     uint64 native_error;
     uint64 tls_protocol;
+    boole skip_shared_cache;
 } httpclient_response_t;
 
 httpclient_error_t httpclient__request(const httpclient_request_t *request, httpclient_response_t *response);

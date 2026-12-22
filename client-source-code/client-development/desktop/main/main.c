@@ -1,5 +1,5 @@
-// application startup, copies of received data for the window, and shutdown
-// button and menu actions live in ui/ui_window.c. Protocol handling lives in msg/.
+// this file starts the desktop client, updates the window and releases resources
+
 #include "platform/system.h"
 #include "platform/hotkey.h"
 #include "platform/memory.h"
@@ -13,26 +13,88 @@
 
 #ifdef LEMON_DESKTOP_STARTUP_CHECK
 #include "../checks/startup_check.h"
+#define LOCAL_DEFINE__HAS_STARTUP_CHECK TRUE
+#else
+#define LOCAL_DEFINE__HAS_STARTUP_CHECK FALSE
 #endif
 
-// main owns these objects for the entire application lifetime. UI modules borrow
-// their addresses. The window copies the state published by the connection thread
-// into g_session_view. That thread never changes this copy or accesses controls
-static desktop_session_t *g_session;
-static desktop_session_view_t g_session_view;
-static desktop_settings_t g_settings;
-static desktop_overlay_controller_t *g_overlay;
-
-// A failed startup uses the same cleanup as a closed window. These flags record
-// which cleanup functions can run, including a partially initialized UI
-static boole g_platform_initialized;
-static boole g_ui_initialized;
-
-// declarations
+// static function declarations
 static boole _main_internal__initialize(boole smoke, boole preview);
 static void _main_internal__load_settings(boole smoke);
 static void _main_internal__update(boole smoke);
 static void _main_internal__shutdown(void);
+
+// file globals
+// the window reads its own copy of the session data
+static desktop_session_t *g_session = NULL_POINTER;
+static desktop_session_view_t g_session_view;
+static desktop_settings_t g_settings;
+static desktop_overlay_controller_t *g_overlay;
+
+// track which resources need cleanup after a failed startup
+static boole g_platform_initialized;
+static boole g_ui_initialized;
+
+/**
+ * @brief opens the chat window, processes input until it closes, then releases application resources
+ *
+ * @param int argc -> command line argument count
+ * @param char** argv -> command line options for preview and startup checks
+ *
+ * @return int -> zero on normal exit or a passed check. Nonzero on startup or check failure
+ */
+int main(int argc, char **argv)
+{
+    boole smoke = FALSE;
+    boole preview = FALSE;
+    int64 index = 0;
+    int result = 1;
+
+    // keep warnings and errors, without logging every mouse click or loaded image
+    log_set_level(LOG_WARN);
+    DBG_DESKTOP_LOG("Desktop debug logging enabled.");
+
+    // read the arguments
+    for (index = 1; index < argc; index++)
+    {
+        if (clib__strcmp(argv[index], "--smoke") == 0)
+        {
+            smoke = TRUE;
+        }
+        if (clib__strcmp(argv[index], "--demo") == 0)
+        {
+            preview = TRUE;
+        }
+    }
+
+    // refuse unavailable checks
+    if (smoke && !LOCAL_DEFINE__HAS_STARTUP_CHECK)
+    {
+        log_error("Startup checks are not included in this build.");
+        return 1;
+    }
+
+    // run until window closes
+    if (_main_internal__initialize(smoke, preview))
+    {
+        result = 0;
+        while (platform__tick())
+        {
+            _main_internal__update(smoke);
+#ifdef LEMON_DESKTOP_STARTUP_CHECK
+            if (smoke && desktop_startup_check__tick(&g_session_view, &g_settings))
+            {
+                result = desktop_startup_check__result();
+                break;
+            }
+#endif
+        }
+    }
+
+    // release the resources
+    _main_internal__shutdown();
+    return result;
+}
 
 /**
  * @brief creates the native window, connection objects and controls in their required order
@@ -46,8 +108,7 @@ static boole _main_internal__initialize(boole smoke, boole preview)
 {
     gui_app_config_t configuration = { 0 };
 
-    // asset paths are relative to the application directory. on Linux, hotkey
-    // initialization must also enable Xlib threading before Meek opens a display
+    // set the asset directory and enable Xlib threading before opening a display
     if (!desktop_system__asset_directory() || !desktop_hotkey__initialize())
     {
         log_error("Could not initialize the application directory or keyboard support.");
@@ -67,8 +128,7 @@ static boole _main_internal__initialize(boole smoke, boole preview)
     }
     g_platform_initialized = TRUE;
 
-    // creating a session prepares its queues and audio state. It does not connect
-    // the overlay controller checks for the chosen game only when enabled in settings
+    // prepare the session and overlay without connecting
     g_session = desktop_session__create();
     g_overlay = desktop_overlay_controller__create();
     if (!g_session || !g_overlay)
@@ -77,8 +137,7 @@ static boole _main_internal__initialize(boole smoke, boole preview)
         return FALSE;
     }
 
-    // controls keep pointers to these objects, so neither may be a temporary local
-    // mark UI cleanup as required before registration: layout loading can fail later
+    // allow cleanup even if layout loading fails
     g_ui_initialized = TRUE;
     if (!desktop_ui_window__initialize(g_session, &g_session_view, &g_settings, g_overlay, preview, !smoke))
     {
@@ -89,6 +148,7 @@ static boole _main_internal__initialize(boole smoke, boole preview)
     // load and apply settings
     _main_internal__load_settings(smoke);
     desktop_ui_window__apply_settings();
+    DBG_DESKTOP_LOG("Desktop startup completed.");
     return TRUE;
 }
 
@@ -108,8 +168,7 @@ static void _main_internal__load_settings(boole smoke)
         return;
     }
 
-    // the check displays forms without opening a microphone, connecting to a
-    // server, or using a saved setting that could enable injection into a game
+    // keep the startup check independent of saved settings and audio devices
     g_settings.audio_volume = 100;
     g_settings.microphone_gain = 100;
     g_settings.push_to_talk_key = DESKTOP_HOTKEY_DEFAULT;
@@ -130,22 +189,18 @@ static void _main_internal__update(boole smoke)
     desktop_overlay_snapshot_t snapshot = { 0 };
     char overlay_status[256] = { 0 };
 
-    // a layout reload replaces controls, so reapply text limits and display
-    // settings before rebuilding their contents from the current connection
+    // restore control settings after a layout reload
     if (hot_reload__tick())
     {
         desktop_ui_window__reload();
     }
 
-    // the session and attachment manager copy their data while holding their own
-    // locks. no lock stays held while the window creates rows or uploads images
+    // release the session and attachment locks before updating controls
     changed = desktop_session__view(g_session, &g_session_view);
     changed |= desktop_attachments__view(desktop_session__attachments(g_session), &g_session_view.attachments);
     desktop_ui_window__update(changed);
 
-    // send only the channel and member display data to the overlay. on Windows,
-    // the controller shares this copy with the code drawing inside the chosen game
-    // preview uses example members and does not require a server connection
+    // send only channel and member display data to the overlay
     desktop_overlay_controller__status(g_overlay, overlay_status, sizeof(overlay_status));
 
     // build the overlay snapshot
@@ -169,30 +224,26 @@ static void _main_internal__update(boole smoke)
 
 /**
  * @brief stops game detection and connections, frees window resources, and clears retained data
- * also handles failed startup. NULL objects and initialization flags identify what exists
  *
  * @return void
  */
 static void _main_internal__shutdown(void)
 {
-    // stop checking game processes and stop supplying their overlay before releasing
-    // the window's data. destroy waits for the controller's thread to finish
+    // wait for game detection to stop before releasing window data
     desktop_overlay_controller__destroy(g_overlay);
-    g_overlay = NULL;
+    g_overlay = NULL_POINTER;
 
     // free the UI resources
     if (g_ui_initialized)
     {
-        // textures require a live renderer to be freed. connection fields are
-        // erased here while their editable text buffers still exist
+        // free textures and erase input buffers while the renderer is active
         desktop_ui_window__shutdown();
         g_ui_initialized = FALSE;
     }
 
-    // disconnect, join the connection thread and stop audio/file activity before
-    // clearing the copied messages, identities and preferences below
+    // stop the connection and audio workers before clearing their data
     desktop_session__destroy(g_session);
-    g_session = NULL;
+    g_session = NULL_POINTER;
 
     // close window and renderer
     if (g_platform_initialized)
@@ -207,65 +258,5 @@ static void _main_internal__shutdown(void)
     desktop_session__view_release(&g_session_view);
     desktop_memory__erase(&g_session_view, sizeof(g_session_view));
     desktop_memory__erase(&g_settings, sizeof(g_settings));
-}
-
-/**
- * @brief opens the chat window, processes input until it closes, then releases application resources
- *
- * @param int argc -> command line argument count
- * @param char** argv -> arguments. --demo shows example members, --smoke runs the optional startup check
- *
- * @return int -> zero on normal exit or a passed check. Nonzero on startup or check failure
- */
-int main(int argc, char **argv)
-{
-    boole smoke = FALSE;
-    boole preview = FALSE;
-    int64 index = 0;
-    int result = 1;
-
-    // keep warnings and errors, without logging every mouse click or loaded image
-    log_set_level(LOG_WARN);
-
-    // read the arguments
-    for (index = 1; index < argc; index++)
-    {
-        if (clib__strcmp(argv[index], "--smoke") == 0)
-        {
-            smoke = TRUE;
-        }
-        if (clib__strcmp(argv[index], "--demo") == 0)
-        {
-            preview = TRUE;
-        }
-    }
-#ifndef LEMON_DESKTOP_STARTUP_CHECK
-    // refuse the startup check
-    if (smoke)
-    {
-        log_error("Startup checks are not included in this build.");
-        return 1;
-    }
-#endif
-
-    // run until window closes
-    if (_main_internal__initialize(smoke, preview))
-    {
-        result = 0;
-        while (platform__tick())
-        {
-            _main_internal__update(smoke);
-#ifdef LEMON_DESKTOP_STARTUP_CHECK
-            if (smoke && desktop_startup_check__tick(&g_session_view, &g_settings))
-            {
-                result = desktop_startup_check__result();
-                break;
-            }
-#endif
-        }
-    }
-
-    // release the resources
-    _main_internal__shutdown();
-    return result;
+    DBG_DESKTOP_LOG("Desktop shutdown completed.");
 }

@@ -138,8 +138,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
     private Set<Integer> themeCollapsedChannels = new HashSet<>();
     private long themeTreeConnection = -1;
 
-    private final ServiceConnection connection = new ServiceConnection()
-    {
+    private final ServiceConnection connection = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder binder)
         {
@@ -147,7 +146,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             {
                 return;
             }
-            service = ((ChatService.LocalBinder) binder).service();
+            service = ((ChatService.LocalBinder)binder).service();
             service.addObserver(MainActivity.this);
             onFilesChanged();
             onAttachmentChanged();
@@ -172,11 +171,10 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         preferences = getSharedPreferences("preferences", MODE_PRIVATE);
         localSettings = LocalSettings.load(this);
         Object previous = getLastNonConfigurationInstance();
-        retained = previous instanceof RetainedUiState ? (RetainedUiState) previous : new RetainedUiState();
+        retained = previous instanceof RetainedUiState ? (RetainedUiState)previous : new RetainedUiState();
         avatarImages = new AvatarImages(getResources(), this::onImagesChanged);
         attachmentImages = new AttachmentImages(getResources(), this::onImagesChanged);
-        emojiImages = new EmojiImages(getResources(), this::onImagesChanged, id ->
-        {
+        emojiImages = new EmojiImages(getResources(), this::onImagesChanged, id -> {
             if (service != null)
             {
                 service.session().requestEmoji(id);
@@ -425,8 +423,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         root = vertical();
         root.setBackgroundColor(palette.bar);
         root.setTag("theme-root:" + palette.theme.id);
-        root.setOnApplyWindowInsetsListener((view, insets) ->
-        {
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30)
             {
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
@@ -482,7 +479,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         emojiImages.update(state());
         if (openDialog instanceof MemberDrawer && openDialog.isShowing())
         {
-            ((MemberDrawer) openDialog).render(state());
+            ((MemberDrawer)openDialog).render(state());
         }
         if (reactionAdapter != null)
         {
@@ -530,14 +527,10 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
     {
         SessionSnapshot snapshot = state();
         Member shownPeer = selectedPeer();
-        StringBuilder toolbarText = new StringBuilder().append(screen).append('|').append(System.identityHashCode(palette)).append('|')
-            .append(peerConversation).append('|').append(shownPeer == null ? "-" : ConversationMembers.describe(shownPeer)).append('|')
-            .append(conversationTitle()).append('|').append(localSettings.getBoolean("lemon_chat_search")).append('|')
-            .append(localSettings.getBoolean("lemon_strip_vertical")).append('|').append(canCall(shownPeer)).append('|');
+        StringBuilder toolbarText = new StringBuilder().append(screen).append('|').append(System.identityHashCode(palette)).append('|').append(peerConversation).append('|').append(shownPeer == null ? "-" : ConversationMembers.describe(shownPeer)).append('|').append(conversationTitle()).append('|').append(localSettings.getBoolean("lemon_chat_search")).append('|').append(localSettings.getBoolean("lemon_strip_vertical")).append('|').append(canCall(shownPeer)).append('|');
         if (snapshot != null)
         {
-            toolbarText.append(snapshot.connected).append(',').append(snapshot.idle).append(',').append(snapshot.username).append(',')
-                .append(snapshot.detail).append(',').append(snapshot.channelId).append('|');
+            toolbarText.append(snapshot.connected).append(',').append(snapshot.idle).append(',').append(snapshot.username).append(',').append(snapshot.detail).append(',').append(snapshot.channelId).append('|');
             for (Member member : membersInChannel(snapshot.channelId))
             {
                 toolbarText.append(ConversationMembers.describe(member));
@@ -573,8 +566,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             if (peerConversation == null)
             {
                 face.setContentDescription("Hold to choose a channel");
-                face.setOnLongClickListener(view ->
-                {
+                face.setOnLongClickListener(view -> {
                     selectScreen(2);
                     return true;
                 });
@@ -622,8 +614,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         }
         summary.addView(subtitle, new LinearLayout.LayoutParams(-1, -2));
         titleArea.addView(summary);
-        titleArea.setOnClickListener(view ->
-        {
+        titleArea.setOnClickListener(view -> {
             if (screen == 1 && peerConversation == null && state() != null && state().connected)
             {
                 showMembers();
@@ -674,8 +665,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             header.addView(themes, new LinearLayout.LayoutParams(dp(40), dp(44)));
         }
         ImageButton settings = toolbarButton("settings", "Connection settings");
-        settings.setOnClickListener(view ->
-        {
+        settings.setOnClickListener(view -> {
             // no guide while connected
             boolean isConnectedNow = service != null && service.snapshot() != null && service.snapshot().connected;
             if (palette.theme.tree || isConnectedNow)
@@ -812,16 +802,14 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             ChatMessage last = messages.get(messages.size() - 1);
             String title = service.conversationTitle(conversation);
             String preview = (last.outgoing ? "You: " : "") + last.text;
-            rows.add(new BrowseRow("recent:" + conversation, true, true, () ->
-            {
-                LinearLayout row = actionRow(title, preview, "chat", view ->
-                {
+            rows.add(new BrowseRow("recent:" + conversation, true, true, () -> {
+                LinearLayout row = actionRow(title, preview, "chat", view -> {
                     preserveDraft();
                     peerConversation = conversation;
                     selectScreen(1);
                 });
-                LinearLayout labels = (LinearLayout) row.getChildAt(1);
-                TextView detail = (TextView) labels.getChildAt(1);
+                LinearLayout labels = (LinearLayout)row.getChildAt(1);
+                TextView detail = (TextView)labels.getChildAt(1);
                 detail.setSingleLine();
                 detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 return row;
@@ -846,8 +834,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
                 preview = (latest.outgoing ? "You: " : "") + latest.text;
             }
             String detail = preview;
-            rows.add(new BrowseRow("member:" + (member.musicBot ? "bot:" + member.id : member.conversationId), true, !member.musicBot, () ->
-            {
+            rows.add(new BrowseRow("member:" + (member.musicBot ? "bot:" + member.id : member.conversationId), true, !member.musicBot, () -> {
                 LinearLayout row = personRow(member, detail);
                 if (!member.musicBot)
                 {
@@ -858,8 +845,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         }
         if (members.size() <= 1 && !hasOfflineConversations)
         {
-            rows.add(new BrowseRow("empty", false, false, () ->
-            {
+            rows.add(new BrowseRow("empty", false, false, () -> {
                 LinearLayout block = vertical();
                 empty(block, "You’re the first one here", "People will appear here when they connect. You can still explore the channels.");
                 return block;
@@ -877,7 +863,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         }
         SessionSnapshot snapshot = state();
         List<BrowseRow> rows = new ArrayList<>();
-        Map<Integer, List<Member>> channelMembers = new HashMap<>();
+        Map<Integer, List<Member> > channelMembers = new HashMap<>();
         for (Member member : snapshot.members)
         {
             channelMembers.computeIfAbsent(member.channelId, key -> new ArrayList<>()).add(member);
@@ -910,7 +896,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         {
             if (channelTree.getParent() instanceof ViewGroup)
             {
-                ((ViewGroup) channelTree.getParent()).removeView(channelTree);
+                ((ViewGroup)channelTree.getParent()).removeView(channelTree);
             }
             content.removeAllViews();
             content.addView(channelTree, new FrameLayout.LayoutParams(-1, -1));
@@ -919,8 +905,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
 
     private ChannelTreeView createChannelTree()
     {
-        return new ChannelTreeView(this, palette, new ChannelTreeView.Actions()
-        {
+        return new ChannelTreeView(this, palette, new ChannelTreeView.Actions() {
             @Override
             public void onJoin(Channel channel)
             {
@@ -1006,8 +991,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         {
             row.addView(avatarStack(members), new LinearLayout.LayoutParams(avatarStackWidth(members.size()), dp(30)));
         }
-        row.setOnClickListener(view ->
-        {
+        row.setOnClickListener(view -> {
             if (current)
             {
                 peerConversation = null;
@@ -1027,11 +1011,9 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         return row;
     }
 
-
     private BrowseRow browseSection(String key, String title)
     {
-        return new BrowseRow("section:" + key, false, false, () ->
-        {
+        return new BrowseRow("section:" + key, false, false, () -> {
             LinearLayout block = vertical();
             section(block, title);
             return block;
@@ -1059,7 +1041,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             list.setCacheColorHint(Color.TRANSPARENT);
             list.setAdapter(new BrowseAdapter());
         }
-        BrowseAdapter adapter = (BrowseAdapter) list.getAdapter();
+        BrowseAdapter adapter = (BrowseAdapter)list.getAdapter();
         int first = list.getFirstVisiblePosition();
         View firstView = list.getChildAt(0);
         int top = firstView != null ? firstView.getTop() - list.getPaddingTop() : 0;
@@ -1089,7 +1071,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         {
             if (list.getParent() instanceof ViewGroup)
             {
-                ((ViewGroup) list.getParent()).removeView(list);
+                ((ViewGroup)list.getParent()).removeView(list);
             }
             content.removeAllViews();
             content.addView(list, new FrameLayout.LayoutParams(-1, -1));
@@ -1151,7 +1133,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         @Override
         public View getView(int position, View recycled, ViewGroup parent)
         {
-            FrameLayout container = recycled instanceof FrameLayout ? (FrameLayout) recycled : new FrameLayout(MainActivity.this);
+            FrameLayout container = recycled instanceof FrameLayout ? (FrameLayout)recycled : new FrameLayout(MainActivity.this);
             container.removeAllViews();
             BrowseRow row = rows.get(position);
             container.setPadding(0, 0, 0, row.card ? dp(10) : 0);
@@ -1175,10 +1157,9 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             if (localSettings.getBoolean("lemon_chat_search") && (searchOpen || !retained.searchQuery.isEmpty() && conversation.equals(retained.searchConversation)))
             {
                 searchInput = input("Search this conversation", false);
-                searchInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(128)});
+                searchInput.setFilters(new InputFilter[] {new InputFilter.LengthFilter(128)});
                 searchInput.setText(conversation.equals(retained.searchConversation) ? retained.searchQuery : "");
-                searchInput.addTextChangedListener(new TextWatcher()
-                {
+                searchInput.addTextChangedListener(new TextWatcher() {
                     @Override
                     public void beforeTextChanged(CharSequence value, int start, int count, int after)
                     {
@@ -1237,7 +1218,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             composer.setMinLines(1);
             composer.setMaxLines(4);
             composer.setMaxHeight(dp(124));
-            composer.setFilters(new InputFilter[]{new InputFilter.LengthFilter(RetainedUiState.MESSAGE_LIMIT)});
+            composer.setFilters(new InputFilter[] {new InputFilter.LengthFilter(RetainedUiState.MESSAGE_LIMIT)});
             composer.setSaveEnabled(false);
             composer.setText(retained.drafts.getOrDefault(conversation, ""));
             composer.setSelection(composer.length());
@@ -1248,8 +1229,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             sendPosition.leftMargin = dp(4);
             composerRow.addView(send, sendPosition);
             send.setOnClickListener(view -> sendMessage());
-            composer.addTextChangedListener(new TextWatcher()
-            {
+            composer.addTextChangedListener(new TextWatcher() {
                 @Override
                 public void beforeTextChanged(CharSequence value, int start, int count, int after)
                 {
@@ -1280,8 +1260,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             conversationMembers = null;
             if (palette.theme.strip != NativeTheme.NO_STRIP)
             {
-                conversationMembers = new ConversationMembers(this, palette, localSettings, avatarImages, new ConversationMembers.Actions()
-                {
+                conversationMembers = new ConversationMembers(this, palette, localSettings, avatarImages, new ConversationMembers.Actions() {
                     @Override
                     public void open(Member member)
                     {
@@ -1383,8 +1362,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
 
     private View messageBubble(ChatMessage message)
     {
-        ChatMessageViews views = new ChatMessageViews(this, palette, localSettings, avatarImages, attachmentImages, emojiImages, new ChatMessageViews.Actions()
-        {
+        ChatMessageViews views = new ChatMessageViews(this, palette, localSettings, avatarImages, attachmentImages, emojiImages, new ChatMessageViews.Actions() {
             @Override
             public void onMessageActions(ChatMessage selected)
             {
@@ -1442,7 +1420,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         @Override
         public View getView(int position, View recycled, ViewGroup parent)
         {
-            FrameLayout row = recycled instanceof FrameLayout ? (FrameLayout) recycled : new FrameLayout(MainActivity.this);
+            FrameLayout row = recycled instanceof FrameLayout ? (FrameLayout)recycled : new FrameLayout(MainActivity.this);
             ChatMessage message = rows.get(position);
             String binding = messageRenderVersion + ":" + message.id;
             if (!binding.equals(row.getTag()))
@@ -1632,8 +1610,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         if (message.attachment == null && current && localSettings.getBoolean("lemon_chat_replies"))
         {
             names.add("Reply");
-            actions.add(() ->
-            {
+            actions.add(() -> {
                 retained.reply = message;
                 retained.replyConversation = message.conversationId;
                 renderDraftPreview();
@@ -1660,8 +1637,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         if (service != null)
         {
             names.add("Delete on this device");
-            actions.add(() ->
-            {
+            actions.add(() -> {
                 if (service != null)
                 {
                     service.deleteMessageLocally(message);
@@ -1683,8 +1659,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         }
         List<ServerEmoji> emojis = new ArrayList<>(state().emojis);
         long expectedConnection = state().connectionId;
-        reactionAdapter = new BaseAdapter()
-        {
+        reactionAdapter = new BaseAdapter() {
             @Override
             public void notifyDataSetChanged()
             {
@@ -1735,26 +1710,29 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
                 return name;
             }
         };
-        AlertDialog picker = new AlertDialog.Builder(this).setTitle("React to message").setAdapter(reactionAdapter, (dialog, index) ->
-        {
-            SessionSnapshot current = state();
-            if (service != null && current != null && current.connected && current.connectionId == expectedConnection && index >= 0 && index < emojis.size())
-            {
-                String selected = emojis.get(index).id;
-                for (ServerEmoji emoji : current.emojis)
-                {
-                    if (emoji.id.equals(selected))
-                    {
-                        service.session().reactToMessage(message, selected);
-                        break;
-                    }
-                }
-            }
-        }).setNegativeButton("Cancel", null).create();
+        AlertDialog picker = new AlertDialog.Builder(this)
+                                 .setTitle("React to message")
+                                 .setAdapter(reactionAdapter,
+                                             (dialog, index) -> {
+                                                 SessionSnapshot current = state();
+                                                 if (service != null && current != null && current.connected && current.connectionId == expectedConnection && index >= 0 && index < emojis.size())
+                                                 {
+                                                     String selected = emojis.get(index).id;
+                                                     for (ServerEmoji emoji : current.emojis)
+                                                     {
+                                                         if (emoji.id.equals(selected))
+                                                         {
+                                                             service.session().reactToMessage(message, selected);
+                                                             break;
+                                                         }
+                                                     }
+                                                 }
+                                             })
+                                 .setNegativeButton("Cancel", null)
+                                 .create();
         BaseAdapter adapter = reactionAdapter;
         reactionPicker = picker;
-        picker.setOnDismissListener(dialog ->
-        {
+        picker.setOnDismissListener(dialog -> {
             if (reactionAdapter == adapter)
             {
                 reactionAdapter = null;
@@ -1782,8 +1760,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             excerpt.setEllipsize(android.text.TextUtils.TruncateAt.END);
             quote.addView(excerpt, new LinearLayout.LayoutParams(0, -2, 1));
             ImageButton remove = iconButton("close", "Cancel reply", false);
-            remove.setOnClickListener(view ->
-            {
+            remove.setOnClickListener(view -> {
                 retained.reply = null;
                 retained.replyConversation = null;
                 renderDraftPreview();
@@ -1829,7 +1806,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         }
         ArrayList<String> choices = new ArrayList<>();
         ArrayList<Runnable> actions = new ArrayList<>();
-        if (state().capabilities.pictureUpload)
+        if (state().capabilities.allowsPicture(peerConversation != null))
         {
             choices.add("Picture");
             actions.add(() -> pickAttachment(true, false));
@@ -1841,7 +1818,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         }
         if (choices.isEmpty())
         {
-            showNotice("This server does not allow picture or file uploads");
+            showNotice("Pictures and files are unavailable in this chat");
             return;
         }
         showDialog(new AlertDialog.Builder(this).setTitle("Attach").setItems(choices.toArray(new String[0]), (dialog, selected) -> actions.get(selected).run()).create());
@@ -1854,7 +1831,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             return;
         }
         long limit = avatar ? state().capabilities.avatarMaxBytes : picture ? state().capabilities.pictureMaxBytes : state().capabilities.fileMaxBytes;
-        retained.attachments.picker = new AttachmentFiles.Ticket(service.conversationScope(), conversationId(), (int) Math.min(Attachment.MAX_BYTES, limit), picture, avatar);
+        retained.attachments.picker = new AttachmentFiles.Ticket(service.conversationScope(), conversationId(), (int)Math.min(Attachment.MAX_BYTES, limit), picture, avatar);
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         picker.addCategory(Intent.CATEGORY_OPENABLE);
         picker.setType(picture ? "image/*" : "*/*");
@@ -1999,33 +1976,36 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
 
     private void showAttachment(Attachment attachment)
     {
-        showDialog(new AlertDialog.Builder(this).setTitle(attachment.name).setItems(new String[]{"Open with another app", "Save a copy"}, (dialog, selected) ->
-        {
-            if (retained.attachments.busy)
-            {
-                showNotice("Wait for the current file operation to finish");
-                return;
-            }
-            if (selected == 0)
-            {
-                retained.attachments.open(getApplicationContext(), attachment);
-            }
-            else
-            {
-                retained.attachments.saving = attachment;
-                Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(attachment.mime);
-                save.putExtra(Intent.EXTRA_TITLE, attachment.name);
-                try
-                {
-                    startPicker(save, SAVE_ATTACHMENT);
-                }
-                catch (ActivityNotFoundException unavailable)
-                {
-                    retained.attachments.saving = null;
-                    showNotice("No file picker is available on this device");
-                }
-            }
-        }).create());
+        showDialog(new AlertDialog.Builder(this)
+                       .setTitle(attachment.name)
+                       .setItems(new String[] {"Open with another app", "Save a copy"},
+                                 (dialog, selected) -> {
+                                     if (retained.attachments.busy)
+                                     {
+                                         showNotice("Wait for the current file operation to finish");
+                                         return;
+                                     }
+                                     if (selected == 0)
+                                     {
+                                         retained.attachments.open(getApplicationContext(), attachment);
+                                     }
+                                     else
+                                     {
+                                         retained.attachments.saving = attachment;
+                                         Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(attachment.mime);
+                                         save.putExtra(Intent.EXTRA_TITLE, attachment.name);
+                                         try
+                                         {
+                                             startPicker(save, SAVE_ATTACHMENT);
+                                         }
+                                         catch (ActivityNotFoundException unavailable)
+                                         {
+                                             retained.attachments.saving = null;
+                                             showNotice("No file picker is available on this device");
+                                         }
+                                     }
+                                 })
+                       .create());
     }
 
     private void chooseMusic()
@@ -2038,13 +2018,18 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         }
         if (service.musicActive())
         {
-            showDialog(new AlertDialog.Builder(this).setTitle("Streaming music").setMessage(service.musicName()).setNegativeButton("Keep playing", null).setPositiveButton("Stop", (dialog, button) ->
-            {
-                if (service != null)
-                {
-                    service.stopMusic();
-                }
-            }).create());
+            showDialog(new AlertDialog.Builder(this)
+                           .setTitle("Streaming music")
+                           .setMessage(service.musicName())
+                           .setNegativeButton("Keep playing", null)
+                           .setPositiveButton("Stop",
+                                              (dialog, button) -> {
+                                                  if (service != null)
+                                                  {
+                                                      service.stopMusic();
+                                                  }
+                                              })
+                           .create());
             return;
         }
         retained.attachments.musicScope = service.conversationScope();
@@ -2065,8 +2050,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         {
             openDialog.dismiss();
         }
-        openDialog = LocalSettingsDialog.show(this, service, new LocalSettingsDialog.Callbacks()
-        {
+        openDialog = LocalSettingsDialog.show(this, service, new LocalSettingsDialog.Callbacks() {
             @Override
             public void onSaved()
             {
@@ -2128,8 +2112,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         {
             return;
         }
-        openDialog = HistoryDialog.show(this, service, true, () ->
-        {
+        openDialog = HistoryDialog.show(this, service, true, () -> {
             meFingerprint = null;
             render();
         });
@@ -2145,8 +2128,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         {
             openDialog.dismiss();
         }
-        openDialog = HistoryDialog.show(this, service, !service.historyPolicy().configured, () ->
-        {
+        openDialog = HistoryDialog.show(this, service, !service.historyPolicy().configured, () -> {
             meFingerprint = null;
             render();
         });
@@ -2159,21 +2141,24 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             showNotice("Connect to a server that allows avatars");
             return;
         }
-        showDialog(new AlertDialog.Builder(this).setTitle("Your avatar").setItems(new String[]{"Choose a picture", "Remove avatar"}, (dialog, selected) ->
-        {
-            if (service == null || state() == null || !state().connected)
-            {
-                return;
-            }
-            if (selected == 0)
-            {
-                pickAttachment(true, true);
-            }
-            else
-            {
-                service.session().deleteAvatar();
-            }
-        }).create());
+        showDialog(new AlertDialog.Builder(this)
+                       .setTitle("Your avatar")
+                       .setItems(new String[] {"Choose a picture", "Remove avatar"},
+                                 (dialog, selected) -> {
+                                     if (service == null || state() == null || !state().connected)
+                                     {
+                                         return;
+                                     }
+                                     if (selected == 0)
+                                     {
+                                         pickAttachment(true, true);
+                                     }
+                                     else
+                                     {
+                                         service.session().deleteAvatar();
+                                     }
+                                 })
+                       .create());
     }
 
     private void showGroups()
@@ -2225,8 +2210,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         if (!status.notificationsAllowed)
         {
             Button notifications = button("Allow notifications", false);
-            notifications.setOnClickListener(view ->
-            {
+            notifications.setOnClickListener(view -> {
                 openDialog.dismiss();
                 if (!BackgroundPermissions.openNotificationSettings(this))
                 {
@@ -2238,8 +2222,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         if (!status.fullScreenCallsAllowed)
         {
             Button calls = button("Allow incoming call screen", false);
-            calls.setOnClickListener(view ->
-            {
+            calls.setOnClickListener(view -> {
                 openDialog.dismiss();
                 if (!BackgroundPermissions.openFullScreenCallSettings(this))
                 {
@@ -2251,8 +2234,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         if (!status.batteryExempt)
         {
             Button request = button("Allow background connection", true);
-            request.setOnClickListener(view ->
-            {
+            request.setOnClickListener(view -> {
                 openDialog.dismiss();
                 if (!BackgroundPermissions.requestBatteryExemption(this))
                 {
@@ -2262,8 +2244,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             centeredAction(form, request);
         }
         Button battery = button("Battery settings", false);
-        battery.setOnClickListener(view ->
-        {
+        battery.setOnClickListener(view -> {
             openDialog.dismiss();
             if (!BackgroundPermissions.openBatterySettings(this))
             {
@@ -2272,8 +2253,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         });
         centeredAction(form, battery);
         Button app = button("App and notification settings", false);
-        app.setOnClickListener(view ->
-        {
+        app.setOnClickListener(view -> {
             openDialog.dismiss();
             if (!BackgroundPermissions.openAppSettings(this))
             {
@@ -2304,8 +2284,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             voiceLabel.setPadding(dp(8), dp(2), dp(8), dp(2));
             voiceLabel.setBackground(palette.rounded(palette.background, dp(8)));
             voiceDock.addView(voiceLabel);
-            microphone.setOnTouchListener((view, event) ->
-            {
+            microphone.setOnTouchListener((view, event) -> {
                 if (service == null)
                 {
                     return false;
@@ -2314,7 +2293,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
                 {
                     if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
                     {
-                        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, RECORD_AUDIO);
+                        requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, RECORD_AUDIO);
                     }
                     else
                     {
@@ -2362,7 +2341,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         int previousScroll = meScroll != null ? meScroll.getScrollY() : 0;
         content.removeAllViews();
         LinearLayout list = scrollContent();
-        meScroll = (ScrollView) list.getParent();
+        meScroll = (ScrollView)list.getParent();
         meFingerprint = fingerprint;
         LinearLayout profile = vertical();
         profile.setGravity(Gravity.CENTER);
@@ -2381,11 +2360,10 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         list.addView(actionRow("Theme", palette.theme.name, "theme", view -> showThemes()), rowMargins());
         if (palette.theme.allowsAppearance())
         {
-            list.addView(settingRow("Dark appearance", "Remembered for " + palette.theme.name, palette.dark, checked ->
-            {
-                preferences.edit().putBoolean("theme-dark-" + palette.theme.id, checked).apply();
-                rebuildTheme();
-            }), rowMargins());
+            list.addView(settingRow("Dark appearance", "Remembered for " + palette.theme.name, palette.dark, checked -> {
+                             preferences.edit().putBoolean("theme-dark-" + palette.theme.id, checked).apply();
+                             rebuildTheme();
+                         }), rowMargins());
         }
         list.addView(actionRow("Local settings", "Appearance, chat, audio, files and identity", "settings", view -> showLocalSettings()), rowMargins());
         if (service != null)
@@ -2417,14 +2395,13 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             list.addView(actionRow("Administration", "Server settings, groups and permissions", "lock", view -> showAdministration()), rowMargins());
         }
         boolean savedConnection = service != null && service.hasSavedConnection();
-        LinearLayout automatic = settingRow("Connect automatically", savedConnection ? "Use your saved server when Lemon opens or your phone restarts. Receive messages and calls while away." : "Connect to a server first to save its address and your identity.", service != null && service.automaticConnectionEnabled(), checked ->
-        {
+        LinearLayout automatic = settingRow("Connect automatically", savedConnection ? "Use your saved server when Lemon opens or your phone restarts. Receive messages and calls while away." : "Connect to a server first to save its address and your identity.", service != null && service.automaticConnectionEnabled(), checked -> {
             if (service != null)
             {
                 service.setAutomaticConnectionEnabled(checked);
                 if (checked && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                 {
-                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS);
+                    requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS);
                 }
             }
         });
@@ -2438,20 +2415,19 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         {
             String availability = snapshot.idle ? "Return to channel" : "Go away";
             String explanation = snapshot.idle ? "Join your previous channel to listen and speak again" : "Leave channel audio and stay available for messages and calls";
-            list.addView(actionRow(availability, explanation, "people", view ->
-            {
-                if (service != null && state() != null)
-                {
-                    if (state().idle)
-                    {
-                        service.leaveIdle();
-                    }
-                    else
-                    {
-                        service.enterIdle();
-                    }
-                }
-            }), rowMargins());
+            list.addView(actionRow(availability, explanation, "people", view -> {
+                             if (service != null && state() != null)
+                             {
+                                 if (state().idle)
+                                 {
+                                     service.leaveIdle();
+                                 }
+                                 else
+                                 {
+                                     service.enterIdle();
+                                 }
+                             }
+                         }), rowMargins());
         }
         if (state() != null && state().connected)
         {
@@ -2495,8 +2471,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             }
         }
         ConnectionWizard.Draft draft = retained.connectionDraft;
-        ConnectionWizard wizard = new ConnectionWizard(this, palette, draft, (endpoint, username, keys) ->
-        {
+        ConnectionWizard wizard = new ConnectionWizard(this, palette, draft, (endpoint, username, keys) -> {
             if (service == null || service.identity() == null)
             {
                 return "The client is still starting. Try Connect in a moment.";
@@ -2504,12 +2479,11 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             service.connect(endpoint, username, keys);
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             {
-                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS);
+                requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS);
             }
             return null;
         });
-        wizard.setOnDismissListener(dialog ->
-        {
+        wizard.setOnDismissListener(dialog -> {
             if (!isChangingConfigurations() && retained.connectionDraft == draft)
             {
                 retained.connectionDraft = null;
@@ -2530,8 +2504,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         form.addView(password);
         Button join = button("Join channel", true);
         centeredAction(form, join);
-        join.setOnClickListener(view ->
-        {
+        join.setOnClickListener(view -> {
             if (service != null)
             {
                 peerConversation = null;
@@ -2560,13 +2533,11 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         for (Member member : membersInChannel(channelId))
         {
             boolean selectable = !member.musicBot && member.id != localId;
-            rows.add(new BrowseRow("member:" + member.id, true, selectable, () ->
-            {
+            rows.add(new BrowseRow("member:" + member.id, true, selectable, () -> {
                 LinearLayout row = personRow(member, member.musicBot ? "Music bot" : member.id == localId ? "You" : member.idle ? "Away" : "In this channel");
                 if (selectable)
                 {
-                    row.setOnClickListener(view ->
-                    {
+                    row.setOnClickListener(view -> {
                         openDialog.dismiss();
                         openConversation(member);
                     });
@@ -2641,8 +2612,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             volume.setProgress(Math.round(service.peerGain(member.publicKey) * 100));
             level.setText(volume.getProgress() == 0 ? "Muted on this device" : volume.getProgress() + "% on this device");
             volume.setContentDescription("Playback volume for " + member.name);
-            volume.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener()
-            {
+            volume.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
                 @Override
                 public void onProgressChanged(android.widget.SeekBar bar, int progress, boolean fromUser)
                 {
@@ -2667,16 +2637,14 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             LinearLayout controls = horizontal();
             Button mute = button("Mute", false);
             Button reset = button("Reset", false);
-            mute.setOnClickListener(view ->
-            {
+            mute.setOnClickListener(view -> {
                 volume.setProgress(0);
                 if (service != null)
                 {
                     service.setPeerGain(member.publicKey, 0);
                 }
             });
-            reset.setOnClickListener(view ->
-            {
+            reset.setOnClickListener(view -> {
                 volume.setProgress(100);
                 if (service != null)
                 {
@@ -2697,8 +2665,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         {
             Button message = button("Open conversation", true);
             centeredAction(form, message);
-            message.setOnClickListener(view ->
-            {
+            message.setOnClickListener(view -> {
                 if (state() != null && state().connectionId == snapshot.connectionId)
                 {
                     openDialog.dismiss();
@@ -2710,8 +2677,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         {
             Button call = button("Call", false);
             centeredAction(form, call);
-            call.setOnClickListener(view ->
-            {
+            call.setOnClickListener(view -> {
                 if (currentCallTarget(member, snapshot.connectionId))
                 {
                     showCall(member);
@@ -2908,8 +2874,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
                 break;
             }
         }
-        size.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener()
-        {
+        size.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(android.widget.AdapterView<?> parent, View selected, int position, long id)
             {
@@ -2928,8 +2893,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         }
         Button confirm = button("Import identity", true);
         centeredAction(form, confirm);
-        confirm.setOnClickListener(view ->
-        {
+        confirm.setOnClickListener(view -> {
             if (service == null)
             {
                 showNotice("The client is still starting");
@@ -2942,8 +2906,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         importConfirm = confirm;
         confirm.setEnabled(!retained.importInFlight);
         Dialog shown = importDialog;
-        shown.setOnDismissListener(dialog ->
-        {
+        shown.setOnDismissListener(dialog -> {
             if (started && !isChangingConfigurations() && !retained.importInFlight && retained.importData == bytes)
             {
                 retained.clearImport();
@@ -3055,7 +3018,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         {
             int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(16), dp(520));
             form.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-            int maximumHeight = (int) (getResources().getDisplayMetrics().heightPixels * 0.82);
+            int maximumHeight = (int)(getResources().getDisplayMetrics().heightPixels * 0.82);
             window.setLayout(width, Math.min(form.getMeasuredHeight(), maximumHeight));
         }
     }
@@ -3100,8 +3063,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         {
             openDialog.dismiss();
         }
-        MemberDrawer drawer = new MemberDrawer(this, palette, new MemberDrawer.Actions()
-        {
+        MemberDrawer drawer = new MemberDrawer(this, palette, new MemberDrawer.Actions() {
             @Override
             public View row(Member member)
             {
@@ -3132,26 +3094,22 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         android.widget.PopupMenu menu = new android.widget.PopupMenu(new android.view.ContextThemeWrapper(this, palette.theme.windowStyle(palette.dark)), anchor);
         if (screen == 1 && localSettings.getBoolean("lemon_chat_search"))
         {
-            menu.getMenu().add("Search conversation").setOnMenuItemClickListener(item ->
-            {
+            menu.getMenu().add("Search conversation").setOnMenuItemClickListener(item -> {
                 openSearch();
                 return true;
             });
         }
-        menu.getMenu().add("Local settings").setOnMenuItemClickListener(item ->
-        {
+        menu.getMenu().add("Local settings").setOnMenuItemClickListener(item -> {
             showLocalSettings();
             return true;
         });
-        menu.getMenu().add("Choose theme").setOnMenuItemClickListener(item ->
-        {
+        menu.getMenu().add("Choose theme").setOnMenuItemClickListener(item -> {
             showThemes();
             return true;
         });
         if (service != null && service.snapshot().connected)
         {
-            menu.getMenu().add("Administration").setOnMenuItemClickListener(item ->
-            {
+            menu.getMenu().add("Administration").setOnMenuItemClickListener(item -> {
                 showAdministration();
                 return true;
             });
@@ -3160,8 +3118,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         // guide only while disconnected
         if (service == null || !service.snapshot().connected)
         {
-            menu.getMenu().add("Connection settings").setOnMenuItemClickListener(item ->
-            {
+            menu.getMenu().add("Connection settings").setOnMenuItemClickListener(item -> {
                 showConnection();
                 return true;
             });
@@ -3201,8 +3158,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
             labels.addView(text(theme.description, 12, palette.secondary, false));
             choice.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
             choice.setContentDescription(theme.name + (theme == palette.theme ? ", selected" : ""));
-            choice.setOnClickListener(view ->
-            {
+            choice.setOnClickListener(view -> {
                 openDialog.dismiss();
                 selectTheme(theme.id);
             });
@@ -3372,8 +3328,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         }
         Map<String, Object> draft = localSettings.asMap();
         draft.put("lemon_strip_vertical", !localSettings.getBoolean("lemon_strip_vertical"));
-        service.saveLocalSettings(draft, error ->
-        {
+        service.saveLocalSettings(draft, error -> {
             if (isFinishing() || isDestroyed() || !started)
             {
                 return;
@@ -3418,8 +3373,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         form.addView(description);
         Button call = button("Call", true);
         centeredAction(form, call);
-        call.setOnClickListener(view ->
-        {
+        call.setOnClickListener(view -> {
             if (currentCallTarget(member, origin) && service.callMember(member.id))
             {
                 openDialog.dismiss();
@@ -3680,8 +3634,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
     private LinearLayout personRow(Member member, String subtitle)
     {
         LinearLayout row = horizontal();
-        row.setOnLongClickListener(view ->
-        {
+        row.setOnLongClickListener(view -> {
             showMemberInfo(member);
             return true;
         });
@@ -3754,8 +3707,7 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
         toggle.setContentDescription(title);
         toggle.setChecked(value);
         toggle.setThumbTintList(android.content.res.ColorStateList.valueOf(value ? palette.accentText : palette.secondary));
-        toggle.setOnCheckedChangeListener((button, checked) ->
-        {
+        toggle.setOnCheckedChangeListener((button, checked) -> {
             toggle.setThumbTintList(android.content.res.ColorStateList.valueOf(checked ? palette.accentText : palette.secondary));
             changed.accept(checked);
         });
@@ -3999,6 +3951,6 @@ public final class MainActivity extends UiScaleActivity implements ChatService.O
 
     private int dp(float value)
     {
-        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+        return (int)(value * getResources().getDisplayMetrics().density + 0.5f);
     }
 }

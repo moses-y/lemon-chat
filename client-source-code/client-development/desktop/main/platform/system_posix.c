@@ -1,5 +1,7 @@
-// Linux/macOS clock and executable directory access. String operations use Lemon clib
+// this file provides clock and asset access on Linux and macOS
+
 #define _POSIX_C_SOURCE 200809L
+
 #include <errno.h>
 #include <stdlib.h>
 #include <time.h>
@@ -60,7 +62,7 @@ void desktop_system__sleep(int64 milliseconds)
 /**
  * @brief resolves assets beside the actual executable, including symlink launches
  *
- * @return boole -> 1 on success. 0 on a path or directory error
+ * @return boole -> TRUE on success, otherwise FALSE on a path or directory error
  */
 boole desktop_system__asset_directory(void)
 {
@@ -77,14 +79,14 @@ boole desktop_system__asset_directory(void)
     // read the program path
     if (_NSGetExecutablePath(path, &capacity) != 0)
     {
-        return 0;
+        return FALSE;
     }
 
     // resolve symbolic links
-    resolved = realpath(path, NULL);
+    resolved = realpath(path, NULL_POINTER);
     if (!resolved)
     {
-        return 0;
+        return FALSE;
     }
 
     // copy the real path
@@ -93,7 +95,7 @@ boole desktop_system__asset_directory(void)
     free(resolved);
     if (!length)
     {
-        return 0;
+        return FALSE;
     }
     length = clib__strlen(path);
 #else
@@ -101,7 +103,7 @@ boole desktop_system__asset_directory(void)
     received = readlink("/proc/self/exe", path, sizeof(path) - 1);
     if (received <= 0 || received >= sizeof(path) - 1)
     {
-        return 0;
+        return FALSE;
     }
     length = (uint64)received;
     path[length] = 0;
@@ -114,7 +116,7 @@ boole desktop_system__asset_directory(void)
     }
     if (!length)
     {
-        return 0;
+        return FALSE;
     }
     path[length] = 0;
 
@@ -134,13 +136,16 @@ boole desktop_system__asset_directory(void)
 boole desktop_system__font_path(char *path, uint64 capacity, boole bold)
 {
     const char *candidate = NULL_POINTER;
-#ifdef __APPLE__
-    // choose the macOS font
-    candidate = bold ? "/System/Library/Fonts/Supplemental/Arial Bold.ttf" : "/System/Library/Fonts/Supplemental/Arial.ttf";
-#else
-    // choose the DejaVu font
-    candidate = bold ? "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
-#endif
+
+    // choose the system font
+    RUNTIME_MACOS
+    {
+        candidate = bold ? "/System/Library/Fonts/Supplemental/Arial Bold.ttf" : "/System/Library/Fonts/Supplemental/Arial.ttf";
+    }
+    else
+    {
+        candidate = bold ? "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+    }
 
     // check the font file
     clib__null_memory(path, capacity);

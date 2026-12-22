@@ -18,51 +18,66 @@ and can optionally show a small voice overlay inside supported games.
 Windows, Linux and macOS are supported as desktop applications. The game overlay
 currently supports Windows games using Direct3D 11.
 
-## Build on Windows
+## Build the desktop client
 
-Run:
+Suppose your computer has four logical CPUs and you are running other programs.
+The build can use up to four compiler jobs at once. If memory is low, the script
+may suggest one. Press Enter to accept it or type another number from 1 to 4.
+The estimate allows 1 GiB for other programs and 1.5 GiB per job.
+Actual memory use varies.
+
+Choose verbose output to see each file as it compiles. Compact output shows
+the stages and diagnostics. Both print to the console.
+
+### Windows
 
 ```bat
 build-windows.bat
 ```
 
-The script detects the number of processor cores and uses that many build jobs.
-If required build tools are missing, it can download verified portable copies.
-It also asks whether an existing build directory should be cleaned.
+If tools are missing, the script offers to download verified portable copies.
+Use `--no-download` to use only installed tools. If a build directory already
+exists, the cleanup prompt defaults to Yes. Choose No to reuse compiled files.
 
-The finished program is placed at:
+The executable is `buildresult/desktop/windows-x86_64/lemon-chat-desktop.exe`. Keep the DLL files,
+`assets` and `fonts` beside it.
 
-```text
-build\package\lemon-chat-desktop.exe
-```
+### Linux and macOS
 
-Keep the DLL files, `assets` and `fonts` beside the executable.
+Run `sh build-linux.sh` on Linux or `sh build-mac.sh` on macOS. The package
+goes into `buildresult/desktop/<platform>-<architecture>`. Both reuse files from
+`buildresult/intermediate/desktop` by default.
 
-Useful options:
+Use a C11 compiler, CMake 3.22 or newer and libcurl 7.86 or newer with WebSocket
+support. Linux also needs pkg-config and the X11, EGL and GLES development files.
+On macOS, install the Xcode command line tools.
+
+### Build options
+
+To build with two jobs and keep the previous compilation, use the command for
+your system.
 
 ```bat
-build-windows.bat Debug
-build-windows.bat Release
-build-windows.bat --clean
-build-windows.bat --keep-build
-build-windows.bat --no-download
+build-windows.bat --jobs 2 --compact --keep-build
 ```
-
-## Build on Linux or macOS
-
-Run:
 
 ```sh
-sh build-linux.sh   # Linux
-sh build-mac.sh     # macOS
+sh build-linux.sh --jobs 2 --compact --keep-build
+sh build-mac.sh --jobs 2 --compact --keep-build
 ```
 
-Linux needs a C compiler, CMake, libcurl with WebSocket support, pkg-config and
-the X11, EGL and GLES development files. macOS needs the Xcode command-line tools,
-CMake and a libcurl build with WebSocket support.
+Use `--verbose` to show file progress and `--test` to run local checks before
+packaging. Checks are kept outside Git. The default configuration is
+`RelWithDebInfo`. You can also pass `Debug` or `Release`.
 
-The finished package is placed in `build-linux/package` or
-`build-macos/package`.
+`--clean` removes the generated build directory on Windows. On Linux and macOS
+it asks CMake to clean compiled targets before rebuilding. `--keep-build`
+skips cleanup on all three platforms.
+
+For automated builds, `CMAKE_BUILD_PARALLEL_LEVEL` sets the number of jobs
+unless you pass `--jobs`. With redirected input, the scripts skip prompts,
+keep existing files and show full progress by default. Use
+`LEMON_DESKTOP_BUILD_DIR` to select an alternative output directory.
 
 ## Connect to a server
 

@@ -72,12 +72,12 @@ final class MemoryInfo
     {
         if (slotBytes == 0)
         {
-            return "Memory estimate unavailable. More slots reserve more RAM at startup; use a small number for a " +
-                   "phone.";
+            return "Memory estimate unavailable. More slots reserve more RAM at startup; use a small number for a "
+                + "phone.";
         }
         return String.format(Locale.getDefault(),
-                             "Each reserved slot uses about %.1f KiB. %,d slots, %,d channel entries and fixed tables reserve at least %.1f " +
-                             "MiB. Active clients, audio/video and Android need extra RAM.",
+                             "Each reserved slot uses about %.1f KiB. %,d slots, %,d channel entries and fixed tables reserve at least %.1f "
+                                 + "MiB. Active clients, audio/video and Android need extra RAM.",
                              slotBytes / 1024.0, slots, channels, Estimate(slots, channels) / 1048576.0);
     }
 }

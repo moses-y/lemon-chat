@@ -91,7 +91,7 @@ elseif (-not [Console]::IsInputRedirected)
 {
     Write-Host ''
     Write-Host '1. client.html only'
-    Write-Host '2. client.html and the Electron app, client-electron-amd64.exe, client-electron-arm64.exe and client-electron-i386.exe in buildresult'
+    Write-Host '2. client.html and the Electron app, client-electron-x86_64.exe, client-electron-arm64.exe and client-electron-i386.exe in buildresult/electron'
     do
     {
         $answer = Read-Host 'Choose [1/2]'

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds client.html and the Electron app for macOS, client-electron-amd64.dmg and client-electron-arm64.dmg in
-# buildresult. It runs the client build in ../browser with --electron, which takes the same options, for example
+# Builds client.html and the Electron app for macOS, client-electron-x86_64.dmg and client-electron-arm64.dmg in
+# buildresult/electron. It runs the client build in ../browser with --electron, which takes the same options, for example
 # --minified. It needs the Xcode command line tools, installed with xcode-select --install.
 if [ "$(uname -s)" != Darwin ]
 then

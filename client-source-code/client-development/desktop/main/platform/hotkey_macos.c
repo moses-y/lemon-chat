@@ -1,3 +1,5 @@
+// this file reads the push to talk key state on macOS
+
 #include "platform/memory.h"
 #include "clib.h"
 #include <stdlib.h>
@@ -5,25 +7,26 @@
 #include <Carbon/Carbon.h>
 #include "platform/hotkey.h"
 
-/**
- * @brief prepares the platform key adapter before the GUI starts
- *
- * @return boole -> 1. Quartz key state polling needs no initialization
- */
-boole desktop_hotkey__initialize(void)
-{
-    return 1;
-}
-
+// local structs
 struct desktop_hotkey_t
 {
     boole available;
 };
 
 /**
- * @brief creates a push to talk polling context. MacOS controls input monitoring authorization
+ * @brief prepares the platform key adapter before the GUI starts
  *
- * @return desktop_hotkey_t* -> owned context, or NULL
+ * @return boole -> TRUE. Quartz key state polling needs no initialization
+ */
+boole desktop_hotkey__initialize(void)
+{
+    return TRUE;
+}
+
+/**
+ * @brief creates a push to talk polling context
+ *
+ * @return desktop_hotkey_t* -> owned context, or NULL_POINTER
  */
 desktop_hotkey_t *desktop_hotkey__create(void)
 {
@@ -33,7 +36,7 @@ desktop_hotkey_t *desktop_hotkey__create(void)
 /**
  * @brief releases the polling context after its worker exits
  *
- * @param desktop_hotkey_t* hotkey -> owned context, or NULL
+ * @param desktop_hotkey_t* hotkey -> owned context, or NULL_POINTER
  *
  * @return void
  */
@@ -49,7 +52,7 @@ void desktop_hotkey__destroy(desktop_hotkey_t *hotkey)
  * @param desktop_hotkey_t* hotkey -> initialized polling context
  * @param int64 key -> printable ASCII key or legacy F key number
  *
- * @return boole -> nonzero while the authorized key query reports it held
+ * @return boole -> TRUE while the authorized key query reports it held
  */
 boole desktop_hotkey__down(desktop_hotkey_t *hotkey, int64 key)
 {

@@ -20,7 +20,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEV = os.path.normpath(os.path.join(HERE, "..", "..", "browser"))
 SRC = os.path.join(DEV, "main")
 TEMPLATE = os.path.join(HERE, "node-template.js")
-OUT = os.path.join(HERE, "bundle.js")
+BUILD_ROOT = os.path.normpath(os.path.join(HERE, "../../../..", "buildresult"))
+OUT = os.path.join(BUILD_ROOT, "node", "bundle.js")
+WASM = os.path.join(BUILD_ROOT, "intermediate", "browser", "wasm")
 
 INCLUDE_RE = re.compile(r"^\s*/\*\s*@@INCLUDE:\s*(.+?)\s*@@\s*\*/\s*$")
 # same token build.cjs resolves: rsa-crypto.js carries its wasm as @@WASM:wasm/rsa_keygen.wasm@@
@@ -38,6 +40,13 @@ def resolve(rel):
     return os.path.join(SRC, rel)
 
 
+def wasm_path(relative):
+    generated = os.path.join(WASM, os.path.basename(relative))
+    if "--built-wasm" in sys.argv or os.path.isfile(generated):
+        return generated
+    return os.path.join(SRC, relative)
+
+
 def input_paths():
     paths = {os.path.abspath(__file__), TEMPLATE}
     for runtime in ["android-main.js", "android-bridge-client.js", "loopback-ui-server.js",
@@ -49,7 +58,7 @@ def input_paths():
             source = resolve(match.group(1).strip())
             paths.add(source)
             for wasm in WASM_RE.finditer(read_text(source)):
-                paths.add(os.path.join(SRC, wasm.group(1).strip()))
+                paths.add(wasm_path(wasm.group(1).strip()))
     lock_path = os.path.join(HERE, "vendor", "ws-lock.json")
     paths.add(lock_path)
     lock = json.loads(read_text(lock_path))
@@ -101,7 +110,7 @@ def main():
 
     def sub_wasm(m):
         rel = m.group(1).strip()
-        with open(os.path.join(SRC, rel), "rb") as f:
+        with open(wasm_path(rel), "rb") as f:
             raw = f.read()
         b64 = base64.b64encode(raw).decode("ascii")
         n_wasm[0] += 1
@@ -110,8 +119,7 @@ def main():
         return b64
     assembled = WASM_RE.sub(sub_wasm, assembled)
 
-    if os.path.exists(OUT):
-        os.remove(OUT)
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8", newline="") as f:
         f.write(assembled)
 

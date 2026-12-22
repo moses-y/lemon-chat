@@ -2,11 +2,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
-const {checkResampler} = require('./resampler-lifecycle.cjs');
+const { checkResampler } = require('./resampler-lifecycle.cjs');
 const browser = path.resolve(__dirname, '../../..');
-const file = process.argv[2] || path.join(__dirname, '../build/libopus.wasm');
-const context = vm.createContext({console, WebAssembly, Uint8Array, Int32Array, Float32Array,
-    atob});
+const file = process.argv[2] || require('../../compiler.cjs').moduleOutput('libopus.wasm');
+const context = vm.createContext(
+{
+    console,
+    WebAssembly,
+    Uint8Array,
+    Int32Array,
+    Float32Array,
+    atob
+});
 const runtime = fs.readFileSync(path.join(browser, 'main/scripts/app/audio/opus-runtime.js'), 'utf8')
     .replace('@@WASM:wasm/libopus.wasm@@', fs.readFileSync(file).toString('base64'));
 vm.runInContext(runtime, context);

@@ -1,3 +1,5 @@
+// this file declares channel roles, group permissions and mutes
+
 #pragma once
 
 #include "../definitions.h"
@@ -38,8 +40,9 @@ boole channel_groups__set(channel_t *channel, cstring identity, uint64 role);
 void channel_groups__refresh(client_t *client);
 void channel_groups__refresh_locked(client_t *client);
 boole channel_groups__mute(channel_t *channel, cstring identity, uint64 until_ms);
+void channel_groups__prune_members(channel_t *channel, uint64 removed_role);
 void channel_groups__clear(channel_t *channel);
-void channel_groups__read(channel_t *channel, cJSON *members);
+boole channel_groups__read(channel_t *channel, cJSON *members);
 cJSON *channel_groups__write(const channel_t *channel);
 
 uint64 channel_groups__assigned_role(const client_t *client, const channel_t *channel);

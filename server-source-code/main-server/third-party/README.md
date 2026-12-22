@@ -30,12 +30,13 @@ toolchain (MinGW typically produces `.a`, while MSVC produces `.lib`).
 | Library | Linkage |
 | --- | --- |
 | libopus-1.6.1 | static |
-| mbedtls-3.6.6 | static |
+| mbedtls-3.6.8 | static |
 | libviolet | static |
-| theldus-websocket | static |
 | libtom | static |
 | libdatachannel | dynamic |
 | libmaxminddb-1.12.2 | static |
+
+The [Mbed TLS 3.6.8 release](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8) uses the official `mbedtls-3.6.8.tar.bz2` archive. Its SHA-256 digest is `bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b`. Lemon Chat enables `MBEDTLS_SSL_DTLS_SRTP` in the server copy because libdatachannel uses its protection profiles during DTLS setup. Preserve this option when replacing the library.
 
 ## Libraries that do not contain their own `CMakeLists.txt`
 
@@ -93,8 +94,7 @@ uses libviolet directly.
 | libopus-1.6.1 | Encodes PCM audio to Opus format for music bots |
 | libtom | Cryptographic functionality |
 | libviolet | TURN/STUN functionality for the main project; also a dependency of libdatachannel |
-| mbedtls-3.6.6 | Dependency of libdatachannel; also used for general cryptographic operations |
+| mbedtls-3.6.8 | Dependency of libdatachannel; also used for general cryptographic operations |
 | rxi-log | Logging |
 | stunnel | Standalone TLS proxy (not linked in); terminates HTTPS/`wss` in front of the plaintext WebSocket so the chat works on HTTPS sites, forwarding the real client IP as `X-Stunnel-Client-IP`. The server can launch it automatically |
-| theldus-websocket | WebSocket functionality |
 | zhicheng | Base64 encoding/decoding |

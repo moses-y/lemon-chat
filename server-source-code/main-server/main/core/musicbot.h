@@ -1,3 +1,5 @@
+// this file defines music preparation data and playback controls
+
 #ifndef MUSIC_BOT_H
 #define MUSIC_BOT_H 1
 
@@ -7,7 +9,7 @@
 typedef struct musicbot_add_song_arg_struct_t
 {
     char song_name[SONG_NAME_MAX_LENGTH];
-    ubyte *mp3_data_buffer;
+    uint8 *mp3_data_buffer;
     uint64 mp3_data_buffer_length;
     client_t *music_bot;
     uint64 sender_client_id;
@@ -27,7 +29,7 @@ typedef struct musicbot_prepared_song_t
     uint64 song_length_seconds;
 } musicbot_prepared_song_t;
 
-// argument/result carrier for the preload thread; owned (allocated, joined, freed) by the bot thread
+// the music bot thread owns the preload arguments and result
 typedef struct musicbot_prepare_arg_t
 {
     client_t *music_bot_client;

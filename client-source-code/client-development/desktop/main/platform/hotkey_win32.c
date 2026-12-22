@@ -1,28 +1,31 @@
+// this file reads the push to talk key state on Windows
+
 #include "platform/memory.h"
 #include "clib.h"
 #include <windows.h>
 #include <stdlib.h>
 #include "platform/hotkey.h"
 
-/**
- * @brief prepares the platform key adapter before the GUI starts
- *
- * @return boole -> 1. Windows key state polling needs no initialization
- */
-boole desktop_hotkey__initialize(void)
-{
-    return 1;
-}
-
+// local structs
 struct desktop_hotkey_t
 {
     boole available;
 };
 
 /**
+ * @brief prepares the platform key adapter before the GUI starts
+ *
+ * @return boole -> TRUE. Windows key state polling needs no initialization
+ */
+boole desktop_hotkey__initialize(void)
+{
+    return TRUE;
+}
+
+/**
  * @brief creates a polling context for the user's chosen global push to talk key
  *
- * @return desktop_hotkey_t* -> owned context, or NULL on allocation failure
+ * @return desktop_hotkey_t* -> owned context, or NULL_POINTER on allocation failure
  */
 desktop_hotkey_t *desktop_hotkey__create(void)
 {
@@ -32,7 +35,7 @@ desktop_hotkey_t *desktop_hotkey__create(void)
 /**
  * @brief releases a push to talk context after its polling worker stops
  *
- * @param desktop_hotkey_t* hotkey -> owned context, or NULL
+ * @param desktop_hotkey_t* hotkey -> owned context, or NULL_POINTER
  *
  * @return void
  */
@@ -48,7 +51,7 @@ void desktop_hotkey__destroy(desktop_hotkey_t *hotkey)
  * @param desktop_hotkey_t* hotkey -> initialized polling context
  * @param int64 key -> printable ASCII key or legacy F key number
  *
- * @return boole -> nonzero while the key is held. Never consumes the key
+ * @return boole -> TRUE while the key is held. Never consumes the key
  */
 boole desktop_hotkey__down(desktop_hotkey_t *hotkey, int64 key)
 {

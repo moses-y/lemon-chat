@@ -1,3 +1,5 @@
+// this file declares the HTTP listener and browser page settings
+
 #ifndef HTTP_SERVER_H
 #define HTTP_SERVER_H
 

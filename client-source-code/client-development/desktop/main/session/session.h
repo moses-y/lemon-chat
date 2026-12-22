@@ -1,3 +1,5 @@
+// this file manages authentication and publishes session snapshots for the window
+
 #ifndef LEMON_DESKTOP_SESSION_H
 #define LEMON_DESKTOP_SESSION_H
 
@@ -193,6 +195,7 @@ typedef struct desktop_session_view_t
     boole policy_idle;
     boole policy_rename;
     boole policy_pictures;
+    boole policy_private_pictures;
     boole policy_files;
     boole policy_private;
     uint64 picture_limit;
@@ -227,7 +230,7 @@ typedef struct desktop_session_view_t
     desktop_client_t clients[DESKTOP_SESSION_CLIENTS];
     desktop_chat_t chats[DESKTOP_SESSION_HISTORY];
     desktop_attachments_view_t attachments;
-    // owned channel storage. Copy views with desktop_session__view_copy, never by assignment
+    // use desktop_session__view_copy to copy owned channel storage
     desktop_channel_t *channels;
     int64 channel_capacity;
 } desktop_session_view_t;

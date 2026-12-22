@@ -89,6 +89,17 @@ add_executable(chat-server
         base.c
         core/channel.c
         chat_websocket.c
+        definitions.h
+        ../third-party/theldus-websocket/base64.h
+        ../third-party/theldus-websocket/sha1.h
+        ../third-party/theldus-websocket/utf8.h
+        ../third-party/theldus-websocket/ws.h
+        ../third-party/theldus-websocket/ws_platform.h
+        ../third-party/theldus-websocket/base64.c
+        ../third-party/theldus-websocket/handshake.c
+        ../third-party/theldus-websocket/sha1.c
+        ../third-party/theldus-websocket/utf8.c
+        ../third-party/theldus-websocket/ws.c
         crypto/auth_rsa.c
         core/client_session.c
         core/attachments.c
@@ -174,7 +185,7 @@ target_include_directories(chat-server PRIVATE
     ${PROJECT_SOURCE_DIR}/../third-party/libtomcrypt/src/headers
     ${PROJECT_SOURCE_DIR}/../third-party/libviolet-0.5.4/deps/libjuice/include
     ${PROJECT_SOURCE_DIR}/../third-party/libviolet-0.5.4/deps/libjuice/include/juice
-    ${PROJECT_SOURCE_DIR}/../third-party/mbedtls-3.6.6/include)
+    ${PROJECT_SOURCE_DIR}/../third-party/mbedtls-3.6.8/include)
 
 # Allocation tracking takes a shared lock on every allocation and free.
 # Keep it in Debug builds; Release builds can enable it when investigating leaks.
@@ -182,19 +193,9 @@ target_compile_definitions(chat-server PRIVATE
     LEMON_TRACK_ALLOCATIONS=$<IF:$<CONFIG:Debug>,1,$<BOOL:${LEMON_TRACK_ALLOCATIONS}>>)
 
 
-# Build the parser from source so security fixes cannot be bypassed by a stale
-# prebuilt libws.a in linkage-files.
 find_package(Threads REQUIRED)
-add_library(server-websocket STATIC
-    ../third-party/theldus-websocket/src/ws.c
-    ../third-party/theldus-websocket/src/base64.c
-    ../third-party/theldus-websocket/src/sha1.c
-    ../third-party/theldus-websocket/src/handshake.c
-    ../third-party/theldus-websocket/src/utf8.c)
-target_compile_definitions(server-websocket PRIVATE VALIDATE_UTF8)
-target_include_directories(server-websocket PRIVATE ../third-party/theldus-websocket/include)
-target_link_libraries(server-websocket PUBLIC Threads::Threads ${LEMON_ATOMIC_LIBRARY})
-target_link_libraries(chat-server PRIVATE server-websocket)
+target_link_libraries(chat-server PRIVATE Threads::Threads ${LEMON_ATOMIC_LIBRARY})
+set_source_files_properties(../third-party/theldus-websocket/ws.c PROPERTIES COMPILE_DEFINITIONS VALIDATE_UTF8)
 
 # Keep Debug builds easy to inspect. CMake checks both the compiler and linker
 # before enabling optimization across the server's C files in Release builds.
@@ -202,7 +203,7 @@ if(LEMON_ENABLE_LTO)
     include(CheckIPOSupported)
     check_ipo_supported(RESULT LEMON_LTO_SUPPORTED OUTPUT LEMON_LTO_ERROR LANGUAGES C)
     if(LEMON_LTO_SUPPORTED)
-        set_target_properties(chat-server server-websocket PROPERTIES
+        set_target_properties(chat-server PROPERTIES
             INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE
             INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO TRUE)
     else()
@@ -213,7 +214,7 @@ endif()
 if(WIN32)
     target_sources(chat-server PRIVATE httpclient/httpclient_windows.c)
     set_source_files_properties(httpclient/httpclient.c httpclient/httpclient_windows.c
-        PROPERTIES COMPILE_DEFINITIONS "_WIN32_WINNT=0x0A00")
+        PROPERTIES COMPILE_DEFINITIONS "_WIN32_WINNT=0x0a00")
     target_link_libraries(chat-server PRIVATE secur32 psapi iphlpapi)
 else()
     target_sources(chat-server PRIVATE httpclient/httpclient_posix.c)
@@ -228,45 +229,49 @@ if(ANDROID)
         android_violet MbedTLS::MbedTLS android_maxminddb opus dl m)
 endif()
 
-# The build scripts copy the compiled libraries into server-source-code/main-server/build/linkage-files/<system>.
-get_filename_component(LEMON_LINKAGE_FILES_DIRECTORY "${PROJECT_SOURCE_DIR}/../build/linkage-files" ABSOLUTE)
-
-#linux uses forward slash for path, windows two backward slashes
+# The build scripts place the libraries beside the server CMake directory.
+if(NOT ANDROID)
+    if(LEMON_PACKAGE_TARGET AND NOT SERVER_REGRESSION_TESTS)
+        target_compile_definitions(chat-server PRIVATE LEMON_PACKAGE_TARGET="${LEMON_PACKAGE_TARGET}")
+    endif()
+    get_filename_component(LEMON_LINKAGE_FILES_DIRECTORY "${CMAKE_BINARY_DIR}/../libraries" ABSOLUTE)
+    target_include_directories(chat-server PRIVATE "${CMAKE_BINARY_DIR}/../dependencies/libmaxminddb-1.12.2/generated")
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
-    # The CMake build of libmaxminddb writes maxminddb_config.h into its generated folder.
-    # The configure script on Linux and macOS writes it into include, where it is found first.
-    target_include_directories(chat-server PRIVATE ${PROJECT_SOURCE_DIR}/../third-party/libmaxminddb-1.12.2/generated)
-    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}\\windows\\libdatachannel.dll.a) #dll needs complementary .lib (.a) file in this case
-    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}\\windows\\libtommath.a)
-    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}\\windows\\libtomcrypt.a)
-    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}\\windows\\libviolet.a)
-    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}\\windows\\libmbedtls.a)
-    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}\\windows\\libmbedx509.a)
-    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}\\windows\\libmbedcrypto.a)
-    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}\\windows\\libmaxminddb.a)
-    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}\\windows\\libopus.a)
-    target_link_libraries(chat-server PRIVATE ws2_32 wsock32 bcrypt) #system libraries
+    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}/libdatachannel.dll.a) #dll needs complementary .lib (.a) file in this case
+    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}/libtommath.a)
+    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}/libtomcrypt.a)
+    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}/libviolet.a)
+    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}/libmbedtls.a)
+    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}/libmbedx509.a)
+    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}/libmbedcrypto.a)
+    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}/libmaxminddb.a)
+    target_link_libraries(chat-server PRIVATE ${LEMON_LINKAGE_FILES_DIRECTORY}/libopus.a)
+    target_link_libraries(chat-server PRIVATE ws2_32 wsock32 bcrypt advapi32) #system libraries
 endif()
 
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(chat-server
     PRIVATE
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/linux/libtommath.a
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/linux/libtomcrypt.a
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/linux/libviolet.a
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/linux/libmbedtls.a
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/linux/libmbedx509.a
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/linux/libmbedcrypto.a
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/linux/libmaxminddb.a
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/linux/libopus.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libtommath.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libtomcrypt.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libviolet.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libmbedtls.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libmbedx509.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libmbedcrypto.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libmaxminddb.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libopus.a
     dl
     m
     )
 
+    if(NOT SERVER_REGRESSION_TESTS)
+        set_target_properties(chat-server PROPERTIES BUILD_WITH_INSTALL_RPATH YES INSTALL_RPATH "$ORIGIN")
+    endif()
     add_library(datachannel SHARED IMPORTED GLOBAL)
-    set_target_properties(datachannel PROPERTIES IMPORTED_LOCATION ${LEMON_LINKAGE_FILES_DIRECTORY}/linux/libdatachannel.so)
+    set_target_properties(datachannel PROPERTIES IMPORTED_LOCATION ${LEMON_LINKAGE_FILES_DIRECTORY}/libdatachannel.so)
     target_link_libraries(chat-server PRIVATE datachannel)
 
 endif()
@@ -275,14 +280,14 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(chat-server
     PRIVATE
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/macos/libtommath.a
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/macos/libtomcrypt.a
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/macos/libviolet.a
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/macos/libmbedtls.a
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/macos/libmbedx509.a
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/macos/libmbedcrypto.a
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/macos/libmaxminddb.a
-    ${LEMON_LINKAGE_FILES_DIRECTORY}/macos/libopus.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libtommath.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libtomcrypt.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libviolet.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libmbedtls.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libmbedx509.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libmbedcrypto.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libmaxminddb.a
+    ${LEMON_LINKAGE_FILES_DIRECTORY}/libopus.a
     m
     )
     # dlopen lives in libSystem on macOS, so there is no separate -ldl. if the datachannel
@@ -292,7 +297,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     # the build script normalises its install_name to @rpath/libdatachannel.dylib, and the
     # executable gets an @loader_path rpath (above), so it resolves from its own directory.
     add_library(datachannel SHARED IMPORTED GLOBAL)
-    set_target_properties(datachannel PROPERTIES IMPORTED_LOCATION ${LEMON_LINKAGE_FILES_DIRECTORY}/macos/libdatachannel.dylib)
+    set_target_properties(datachannel PROPERTIES IMPORTED_LOCATION ${LEMON_LINKAGE_FILES_DIRECTORY}/libdatachannel.dylib)
     target_link_libraries(chat-server PRIVATE datachannel)
 endif()
 
@@ -303,7 +308,7 @@ if(SERVER_REGRESSION_TESTS)
     if(WIN32)
         add_custom_command(TARGET chat-server POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${LEMON_LINKAGE_FILES_DIRECTORY}/windows/libdatachannel.dll"
+                "${LEMON_LINKAGE_FILES_DIRECTORY}/libdatachannel.dll"
                 "$<TARGET_FILE_DIR:chat-server>")
     endif()
     add_test(NAME channel_maintainer
@@ -336,7 +341,7 @@ if(SERVER_REGRESSION_TESTS)
     if(WIN32)
         add_custom_command(TARGET first-time-setup-driver POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${LEMON_LINKAGE_FILES_DIRECTORY}/windows/libdatachannel.dll"
+                "${LEMON_LINKAGE_FILES_DIRECTORY}/libdatachannel.dll"
                 "$<TARGET_FILE_DIR:first-time-setup-driver>")
     endif()
     add_test(NAME first_time_setup

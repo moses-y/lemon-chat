@@ -18,13 +18,21 @@ try
     $buildPath = (Resolve-Path -LiteralPath $BuildDirectory).Path.TrimEnd('\', '/')
     $buildName = Split-Path -Leaf $buildPath
     $buildParent = Split-Path -Parent $buildPath
-    if ($buildParent -ne $sourcePath -or $buildName -notmatch '^build($|[-_])')
+    $root = [IO.Path]::GetFullPath((Join-Path $sourcePath '..\..\..'))
+    $defaultBuild = Join-Path $root 'buildresult\intermediate\desktop\windows-x86_64'
+    $localBuild = $buildParent -eq $sourcePath -and $buildName -match '^build($|[-_])'
+    if ($buildPath -ne $defaultBuild -and !$localBuild)
     {
-        throw 'Automatic cleanup is limited to build, build-* or build_* directories directly inside this desktop project. Use --keep-build for another output directory.'
+        throw 'Automatic cleanup is limited to the desktop intermediate directory or a local build directory. Use --keep-build for another path.'
     }
-    if ((Get-Item -LiteralPath $buildPath).Attributes -band [IO.FileAttributes]::ReparsePoint)
+    $folder = $buildPath
+    while ($folder -and $folder -ne $root)
     {
-        throw 'Refusing to clean a build directory that is a link or junction.'
+        if ((Get-Item -LiteralPath $folder).Attributes -band [IO.FileAttributes]::ReparsePoint)
+        {
+            throw 'Refusing to clean through a link or junction.'
+        }
+        $folder = Split-Path -Parent $folder
     }
     $cachePath = Join-Path $buildPath 'CMakeCache.txt'
     if (Test-Path -LiteralPath $cachePath)

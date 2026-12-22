@@ -74,8 +74,7 @@ final class HostingSettings
      */
     static void SetWebPage(Context context, String page, int port, boolean isConfigEmbedded)
     {
-        Preferences(context).edit().putString("web_page", page).putInt("web_page_port", port)
-            .putBoolean("is_page_config_embedded", isConfigEmbedded).putBoolean("funnel", page.equals(PAGE_FUNNEL)).apply();
+        Preferences(context).edit().putString("web_page", page).putInt("web_page_port", port).putBoolean("is_page_config_embedded", isConfigEmbedded).putBoolean("funnel", page.equals(PAGE_FUNNEL)).apply();
     }
 
     /**

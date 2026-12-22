@@ -1,12 +1,5 @@
-// this file provides the Linux and macOS connections used for URL previews
-// when a client posts a website link in chat. The feature must be enabled in
-// the server settings. It lets the server download the page and preview
-// picture that will be shown below the message
-//
-// it uses the operating system's sockets for HTTP and the bundled mbedTLS
-// library for HTTPS. The website name and certificate are checked before the
-// HTTPS request is sent. Each connection keeps its own encryption state and
-// memory for the downloaded bytes, so several pages can be fetched at once
+// this file connects to preview sites on Linux and macOS
+
 #include "httpclient_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -25,15 +18,17 @@
 #include <Security/Security.h>
 #endif
 
+// local defines
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
 
+// local structs
 struct https_connection_t
 {
-    int socket; // POSIX socket descriptors use int
+    int32 socket; // POSIX socket descriptors use int
     boole is_https;
-    uint64 deadline;
+    uint64 deadline_ms;
     httpclient_response_t *response;
     mbedtls_ssl_context ssl;
     mbedtls_ssl_config config;
@@ -42,223 +37,16 @@ struct https_connection_t
     mbedtls_ctr_drbg_context random;
 };
 
-// declarations
-static uint64 _httpclient_posix_internal__now(void);
+// static function declarations
+static uint64 _httpclient_posix_internal__now_ms(void);
 static httpclient_error_t _httpclient_posix_internal__wait(httpclient_connection_t *connection, boole writing);
-
-// these signatures must match the callbacks passed to mbedtls_ssl_set_bio()
-static int _httpclient_posix_internal__tls_send(void *context, const ubyte *bytes, size_t size);
-static int _httpclient_posix_internal__tls_receive(void *context, ubyte *bytes, size_t size);
+// match the mbedTLS callbacks
+static int32 _httpclient_posix_internal__tls_send(void *context, const uint8 *bytes, size_t size);
+static int32 _httpclient_posix_internal__tls_receive(void *context, uint8 *bytes, size_t size);
 static boole _httpclient_posix_internal__load_roots(httpclient_connection_t *connection, const char *ca_file);
 
 /**
- * @brief reads the clock used to measure how long a URL preview connection has been waiting
- *
- * this clock moves forward independently of changes to the computer's date and time
- *
- * @return uint64 -> the monotonic clock value in milliseconds
- */
-static uint64 _httpclient_posix_internal__now(void)
-{
-    struct timespec now = { 0 };
-
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64)now.tv_sec * 1000 + (uint64)now.tv_nsec / 1000000;
-}
-
-/**
- * @brief waits for a URL preview socket to become ready or reach its existing time limit
- *
- * the same deadline covers connecting, TLS negotiation and all body reads
- * A website that keeps sending small pieces does not restart the time limit
- *
- * @param httpclient_connection_t* connection -> the connection whose socket and deadline are checked
- * @param boole writing -> TRUE to wait for writing, or FALSE to wait for reading
- *
- * @return httpclient_error_t -> HTTPCLIENT_OK when the socket reports an event, or a timeout or socket error
- */
-static httpclient_error_t _httpclient_posix_internal__wait(httpclient_connection_t *connection, boole writing)
-{
-    uint64 now = 0;
-    uint64 remaining = 0;
-    int64 status = 0;
-    struct pollfd descriptor = { 0 };
-
-    // set the poll event
-    descriptor.fd = connection->socket;
-    descriptor.events = writing ? POLLOUT : POLLIN;
-
-    // repeat until an event
-    for (;;)
-    {
-        // check shared deadline
-        now = _httpclient_posix_internal__now();
-        if (now >= connection->deadline)
-        {
-            return HTTPCLIENT_TIMEOUT;
-        }
-        remaining = connection->deadline - now;
-
-        // wait for socket
-        status = poll(&descriptor, 1, remaining > INT_MAX ? INT_MAX : (int)remaining);
-        if (status > 0)
-        {
-            if (descriptor.revents & POLLNVAL)
-            {
-                return HTTPCLIENT_SOCKET;
-            }
-            return HTTPCLIENT_OK;
-        }
-
-        // check the deadline again
-        if (status == 0)
-        {
-            continue;
-        }
-
-        // report socket error
-        if (errno != EINTR)
-        {
-            connection->response->native_error = (uint)errno;
-            return HTTPCLIENT_SOCKET;
-        }
-    }
-}
-
-/**
- * @brief sends bytes on a URL preview socket and reports the result in the form expected by
- *        mbedTLS
- *
- * @param void* context -> the httpclient_connection_t that owns the socket
- * @param const ubyte* bytes -> the bytes to send
- * @param size_t size -> the number of bytes available to send
- *
- * @return int -> the number of bytes sent, a retry code when writing must wait, or a send error
- */
-static int _httpclient_posix_internal__tls_send(void *context, const ubyte *bytes, size_t size)
-{
-    httpclient_connection_t *connection = context;
-
-    // the callback reports an int byte count, even when size_t is wider
-    uint64 amount = size > INT_MAX ? INT_MAX : size;
-    int64 sent = send(connection->socket, bytes, amount, MSG_NOSIGNAL);
-
-    // handle socket errors
-    if (sent < 0)
-    {
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
-        {
-            return MBEDTLS_ERR_SSL_WANT_WRITE;
-        }
-        connection->response->native_error = (uint)errno;
-        return MBEDTLS_ERR_NET_SEND_FAILED;
-    }
-    return (int)sent;
-}
-
-/**
- * @brief reads bytes from a URL preview socket and reports the result in the form expected by
- *        mbedTLS
- *
- * @param void* context -> the httpclient_connection_t that owns the socket
- * @param ubyte* bytes -> the buffer that receives the bytes
- * @param size_t size -> the size of that buffer in bytes
- *
- * @return int -> the number of bytes read, zero for a closed socket, a retry code, or a receive error
- */
-static int _httpclient_posix_internal__tls_receive(void *context, ubyte *bytes, size_t size)
-{
-    httpclient_connection_t *connection = context;
-
-    // the callback reports an int byte count, even when size_t is wider
-    uint64 amount = size > INT_MAX ? INT_MAX : size;
-    int64 received = recv(connection->socket, bytes, amount, 0);
-
-    // handle socket errors
-    if (received < 0)
-    {
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
-        {
-            return MBEDTLS_ERR_SSL_WANT_READ;
-        }
-        connection->response->native_error = (uint)errno;
-        return MBEDTLS_ERR_NET_RECV_FAILED;
-    }
-    return (int)received;
-}
-
-/**
- * @brief loads trusted certificates so an HTTPS preview can check the website's certificate
- *
- * A supplied certificate file is used on its own. Otherwise the function reads
- * the certificates trusted by macOS or looks in the usual Linux and Android locations
- *
- * @param httpclient_connection_t* connection -> the connection whose trusted certificate list is filled
- * @param const char* ca_file -> a certificate file path, or NULL to use the operating system's certificates
- *
- * @return boole -> TRUE when at least one certificate was loaded, otherwise FALSE
- */
-static boole _httpclient_posix_internal__load_roots(httpclient_connection_t *connection, const char *ca_file)
-{
-#ifdef __APPLE__
-    CFArrayRef certificates = NULL;
-    SecCertificateRef certificate = NULL;
-    CFDataRef bytes = NULL;
-    int64 index = 0;
-#else
-    static const char *files[] = { "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem" };
-    uint64 index = 0;
-#endif
-
-    // use specified certificates
-    if (ca_file != NULL)
-    {
-        return mbedtls_x509_crt_parse_file(&connection->roots, ca_file) >= 0 && connection->roots.raw.p != NULL;
-    }
-#ifdef __APPLE__
-    // ask macOS for its trusted roots instead of requiring a Homebrew install
-    // or a downloaded certificate bundle next to the chat server
-    if (SecTrustCopyAnchorCertificates(&certificates) == errSecSuccess && certificates != NULL)
-    {
-        for (index = 0; index < CFArrayGetCount(certificates); index++)
-        {
-            certificate = (SecCertificateRef)CFArrayGetValueAtIndex(certificates, index);
-            bytes = SecCertificateCopyData(certificate);
-            if (bytes != NULL)
-            {
-                mbedtls_x509_crt_parse_der(&connection->roots, CFDataGetBytePtr(bytes), (size_t)CFDataGetLength(bytes));
-                CFRelease(bytes);
-            }
-        }
-        CFRelease(certificates);
-    }
-#else
-    // try system certificates
-    for (index = 0; index < sizeof(files) / sizeof(files[0]); index++)
-    {
-        if (mbedtls_x509_crt_parse_file(&connection->roots, files[index]) >= 0 && connection->roots.raw.p != NULL)
-        {
-            break;
-        }
-    }
-#ifdef __ANDROID__
-    // try Android certificates
-    if (connection->roots.raw.p == NULL)
-    {
-        mbedtls_x509_crt_parse_path(&connection->roots, "/apex/com.android.conscrypt/cacerts");
-        mbedtls_x509_crt_parse_path(&connection->roots, "/system/etc/security/cacerts");
-    }
-#endif
-#endif
-
-    // check loaded certificates
-    return connection->roots.raw.p != NULL;
-}
-
-/**
  * @brief opens a connection to a website and prepares TLS when a URL preview uses HTTPS
- *
- * always close *output, even on failure, to release any partly initialized resources
  *
  * @param const httpclient_request_t* request -> the timeout, allowed-address policy and other connection options
  * @param const httpclient_url_t* url -> the parsed hostname, port and HTTPS flag
@@ -270,20 +58,22 @@ static boole _httpclient_posix_internal__load_roots(httpclient_connection_t *con
 httpclient_error_t httpclient_transport__open(const httpclient_request_t *request, const httpclient_url_t *url, httpclient_response_t *response, httpclient_connection_t **output)
 {
 #ifdef SO_NOSIGPIPE
-    int no_sigpipe = 1; // setsockopt reads an int
+    int32 no_sigpipe = 1; // setsockopt reads an int
 #endif
     int64 status = 0;
-    uint64 now = 0;
-    uint64 timeout = 0;
+    uint64 now_ms = 0;
+    uint64 timeout_ms = 0;
     struct addrinfo *address = NULL_POINTER;
-    int flags = 0; // fcntl expects an int mask
-    int socket_error = 0; // getsockopt writes an int
+    int32 flags = 0; // fcntl expects an int mask
+    int32 socket_error = 0; // getsockopt writes an int
     socklen_t length = 0;
-    static const ubyte purpose[] = "lemon-chat-url-resolver";
+    static const uint8 purpose[] = "lemon-chat-url-resolver";
     struct addrinfo hints = { 0 };
     struct addrinfo *addresses = NULL_POINTER;
     httpclient_error_t error = HTTPCLIENT_SOCKET;
-    httpclient_connection_t *connection = calloc(1, sizeof(*connection));
+    httpclient_connection_t *connection = NULL_POINTER;
+
+    connection = calloc(1, sizeof(*connection));
 
     // keep cleanup handle
     *output = connection;
@@ -310,19 +100,19 @@ httpclient_error_t httpclient_transport__open(const httpclient_request_t *reques
     status = getaddrinfo(url->host, url->port, &hints, &addresses);
     if (status != 0)
     {
-        response->native_error = (uint)status;
+        response->native_error = (uint32)status;
         return HTTPCLIENT_DNS;
     }
 
     // set shared deadline
-    now = _httpclient_posix_internal__now();
-    timeout = request->timeout_ms == 0 ? 15000 : request->timeout_ms;
-    if (timeout > UINT64_MAX - now)
+    now_ms = _httpclient_posix_internal__now_ms();
+    timeout_ms = request->timeout_ms == 0 ? 15000 : request->timeout_ms;
+    if (timeout_ms > UINT64_MAX - now_ms)
     {
         freeaddrinfo(addresses);
         return HTTPCLIENT_ARGUMENT;
     }
-    connection->deadline = now + timeout;
+    connection->deadline_ms = now_ms + timeout_ms;
 
     // try allowed addresses
     for (address = addresses; address != NULL; address = address->ai_next)
@@ -361,7 +151,7 @@ httpclient_error_t httpclient_transport__open(const httpclient_request_t *reques
                 length = sizeof(socket_error);
                 if (error == HTTPCLIENT_OK && (getsockopt(connection->socket, SOL_SOCKET, SO_ERROR, &socket_error, &length) != 0 || socket_error != 0))
                 {
-                    response->native_error = (uint)(socket_error != 0 ? socket_error : errno);
+                    response->native_error = (uint32)(socket_error != 0 ? socket_error : errno);
                     error = HTTPCLIENT_SOCKET;
                 }
             }
@@ -414,9 +204,7 @@ httpclient_error_t httpclient_transport__open(const httpclient_request_t *reques
         mbedtls_ssl_conf_authmode(&connection->config, MBEDTLS_SSL_VERIFY_REQUIRED);
         mbedtls_ssl_conf_min_tls_version(&connection->config, MBEDTLS_SSL_VERSION_TLS1_2);
 
-        // the bundled library has no locks for the shared key storage used by
-        // TLS 1.3. use TLS 1.2 here so simultaneous downloads keep all their
-        // encryption state inside their own connection objects
+        // serialize shared library access
         mbedtls_ssl_conf_max_tls_version(&connection->config, MBEDTLS_SSL_VERSION_TLS1_2);
         mbedtls_ssl_conf_ca_chain(&connection->config, &connection->roots, NULL);
         mbedtls_ssl_conf_rng(&connection->config, mbedtls_ctr_drbg_random, &connection->random);
@@ -431,7 +219,7 @@ httpclient_error_t httpclient_transport__open(const httpclient_request_t *reques
     // report the TLS error
     if (status != 0)
     {
-        response->native_error = (uint)status;
+        response->native_error = (uint32)status;
         return HTTPCLIENT_TLS;
     }
 
@@ -451,7 +239,7 @@ httpclient_error_t httpclient_transport__open(const httpclient_request_t *reques
         // report the TLS error
         if (status != MBEDTLS_ERR_SSL_WANT_READ && status != MBEDTLS_ERR_SSL_WANT_WRITE)
         {
-            response->native_error = (uint)status;
+            response->native_error = (uint32)status;
             return HTTPCLIENT_TLS;
         }
 
@@ -490,7 +278,7 @@ httpclient_error_t httpclient_transport__write(httpclient_connection_t *connecti
     while (sent < size)
     {
         // check the deadline
-        if (_httpclient_posix_internal__now() >= connection->deadline)
+        if (_httpclient_posix_internal__now_ms() >= connection->deadline_ms)
         {
             return HTTPCLIENT_TIMEOUT;
         }
@@ -499,7 +287,7 @@ httpclient_error_t httpclient_transport__write(httpclient_connection_t *connecti
         amount = size - sent > INT_MAX ? INT_MAX : size - sent;
 
         // send request bytes
-        status = connection->is_https ? mbedtls_ssl_write(&connection->ssl, (const ubyte *)data + sent, amount) : _httpclient_posix_internal__tls_send(connection, (const ubyte *)data + sent, amount);
+        status = connection->is_https ? mbedtls_ssl_write(&connection->ssl, (const uint8 *)data + sent, amount) : _httpclient_posix_internal__tls_send(connection, (const uint8 *)data + sent, amount);
         if (status > 0)
         {
             sent += (uint64)status;
@@ -509,7 +297,7 @@ httpclient_error_t httpclient_transport__write(httpclient_connection_t *connecti
         // report send failure
         if (status != MBEDTLS_ERR_SSL_WANT_READ && status != MBEDTLS_ERR_SSL_WANT_WRITE)
         {
-            connection->response->native_error = (uint)status;
+            connection->response->native_error = (uint32)status;
             return connection->is_https ? HTTPCLIENT_TLS : HTTPCLIENT_SOCKET;
         }
 
@@ -524,10 +312,7 @@ httpclient_error_t httpclient_transport__write(httpclient_connection_t *connecti
 }
 
 /**
- * @brief reads URL preview response data, decrypts HTTPS data if needed and continues parsing the
- *        response
- *
- * HTTPS socket closure without a TLS close notification is reported as truncated
+ * @brief reads the response for a link preview
  *
  * @param httpclient_connection_t* connection -> the open connection and its response object
  * @param http_parser_t* parser -> the reading state and buffers for the HTTP response
@@ -540,7 +325,7 @@ httpclient_error_t httpclient_transport__read(httpclient_connection_t *connectio
     int64 status = 0;
     httpclient_error_t parse_error = 0;
     httpclient_error_t error = 0;
-    ubyte bytes[16384] = { 0 };
+    uint8 bytes[16384] = { 0 };
 
     // clear the closed flag
     *closed = 0;
@@ -549,7 +334,7 @@ httpclient_error_t httpclient_transport__read(httpclient_connection_t *connectio
     for (;;)
     {
         // check the deadline
-        if (_httpclient_posix_internal__now() >= connection->deadline)
+        if (_httpclient_posix_internal__now_ms() >= connection->deadline_ms)
         {
             return HTTPCLIENT_TIMEOUT;
         }
@@ -579,7 +364,7 @@ httpclient_error_t httpclient_transport__read(httpclient_connection_t *connectio
         // report read failure
         if (status != MBEDTLS_ERR_SSL_WANT_READ && status != MBEDTLS_ERR_SSL_WANT_WRITE)
         {
-            connection->response->native_error = (uint)status;
+            connection->response->native_error = (uint32)status;
             return connection->is_https ? HTTPCLIENT_TLS : HTTPCLIENT_SOCKET;
         }
 
@@ -622,4 +407,205 @@ void httpclient_transport__close(httpclient_connection_t *connection)
 
     // free the connection
     free(connection);
+}
+
+/**
+ * @brief reads the clock used to measure how long a URL preview connection has been waiting
+ *
+ * @return uint64 -> the monotonic clock value in milliseconds
+ */
+static uint64 _httpclient_posix_internal__now_ms(void)
+{
+    struct timespec clock_reading = { 0 };
+
+    clock_gettime(CLOCK_MONOTONIC, &clock_reading);
+    return (uint64)clock_reading.tv_sec * 1000 + (uint64)clock_reading.tv_nsec / 1000000;
+}
+
+/**
+ * @brief waits for a URL preview socket to become ready or reach its existing time limit
+ *
+ * @param httpclient_connection_t* connection -> the connection whose socket and deadline are checked
+ * @param boole writing -> TRUE to wait for writing, or FALSE to wait for reading
+ *
+ * @return httpclient_error_t -> HTTPCLIENT_OK when the socket reports an event, or a timeout or socket error
+ */
+static httpclient_error_t _httpclient_posix_internal__wait(httpclient_connection_t *connection, boole writing)
+{
+    uint64 now_ms = 0;
+    uint64 remaining_ms = 0;
+    int64 status = 0;
+    struct pollfd descriptor = { 0 };
+
+    // set the poll event
+    descriptor.fd = connection->socket;
+    descriptor.events = writing ? POLLOUT : POLLIN;
+
+    // repeat until an event
+    for (;;)
+    {
+        // check shared deadline
+        now_ms = _httpclient_posix_internal__now_ms();
+        if (now_ms >= connection->deadline_ms)
+        {
+            return HTTPCLIENT_TIMEOUT;
+        }
+        remaining_ms = connection->deadline_ms - now_ms;
+
+        // wait for socket
+        status = poll(&descriptor, 1, remaining_ms > INT_MAX ? INT_MAX : (int32)remaining_ms);
+        if (status > 0)
+        {
+            if (descriptor.revents & POLLNVAL)
+            {
+                return HTTPCLIENT_SOCKET;
+            }
+            return HTTPCLIENT_OK;
+        }
+
+        // check the deadline again
+        if (status == 0)
+        {
+            continue;
+        }
+
+        // report socket error
+        if (errno != EINTR)
+        {
+            connection->response->native_error = (uint32)errno;
+            return HTTPCLIENT_SOCKET;
+        }
+    }
+}
+
+/**
+ * @brief sends preview request bytes
+ *
+ * @param void* context -> the httpclient_connection_t that owns the socket
+ * @param const uint8* bytes -> the bytes to send
+ * @param size_t size -> the number of bytes available to send
+ *
+ * @return int32 -> the number of bytes sent, a retry code when writing must wait, or a send error
+ */
+static int32 _httpclient_posix_internal__tls_send(void *context, const uint8 *bytes, size_t size)
+{
+    httpclient_connection_t *connection = NULL_POINTER;
+    uint64 amount = 0;
+    int64 sent = 0;
+
+    // limit the callback result
+    connection = context;
+    amount = size > INT_MAX ? INT_MAX : size;
+    sent = send(connection->socket, bytes, amount, MSG_NOSIGNAL);
+
+    // handle socket errors
+    if (sent < 0)
+    {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+        {
+            return MBEDTLS_ERR_SSL_WANT_WRITE;
+        }
+        connection->response->native_error = (uint32)errno;
+        return MBEDTLS_ERR_NET_SEND_FAILED;
+    }
+    return (int32)sent;
+}
+
+/**
+ * @brief receives preview response bytes
+ *
+ * @param void* context -> the httpclient_connection_t that owns the socket
+ * @param uint8* bytes -> the buffer that receives the bytes
+ * @param size_t size -> the size of that buffer in bytes
+ *
+ * @return int32 -> the number of bytes read, zero for a closed socket, a retry code, or a receive error
+ */
+static int32 _httpclient_posix_internal__tls_receive(void *context, uint8 *bytes, size_t size)
+{
+    httpclient_connection_t *connection = NULL_POINTER;
+    uint64 amount = 0;
+    int64 received = 0;
+
+    // limit the callback result
+    connection = context;
+    amount = size > INT_MAX ? INT_MAX : size;
+    received = recv(connection->socket, bytes, amount, 0);
+
+    // handle socket errors
+    if (received < 0)
+    {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+        {
+            return MBEDTLS_ERR_SSL_WANT_READ;
+        }
+        connection->response->native_error = (uint32)errno;
+        return MBEDTLS_ERR_NET_RECV_FAILED;
+    }
+    return (int32)received;
+}
+
+/**
+ * @brief loads trusted certificates so an HTTPS preview can check the website's certificate
+ *
+ * @param httpclient_connection_t* connection -> the connection whose trusted certificate list is filled
+ * @param const char* ca_file -> a certificate file path, or NULL to use the operating system's certificates
+ *
+ * @return boole -> TRUE when at least one certificate was loaded, otherwise FALSE
+ */
+static boole _httpclient_posix_internal__load_roots(httpclient_connection_t *connection, const char *ca_file)
+{
+#ifdef __APPLE__
+    CFArrayRef certificates = NULL;
+    SecCertificateRef certificate = NULL;
+    CFDataRef bytes = NULL;
+    int64 index = 0;
+#else
+    static const char *files[] = { "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem" };
+    uint64 index = 0;
+#endif
+
+    // use specified certificates
+    if (ca_file != NULL)
+    {
+        return mbedtls_x509_crt_parse_file(&connection->roots, ca_file) >= 0 && connection->roots.raw.p != NULL;
+    }
+#ifdef __APPLE__
+    // use macOS trust settings
+    if (SecTrustCopyAnchorCertificates(&certificates) == errSecSuccess && certificates != NULL)
+    {
+        for (index = 0; index < CFArrayGetCount(certificates); index++)
+        {
+            certificate = (SecCertificateRef)CFArrayGetValueAtIndex(certificates, index);
+            bytes = SecCertificateCopyData(certificate);
+            if (bytes != NULL)
+            {
+                mbedtls_x509_crt_parse_der(&connection->roots, CFDataGetBytePtr(bytes), (size_t)CFDataGetLength(bytes));
+                CFRelease(bytes);
+            }
+        }
+        CFRelease(certificates);
+    }
+#else
+    // try system certificates
+    for (index = 0; index < sizeof(files) / sizeof(files[0]); index++)
+    {
+        if (mbedtls_x509_crt_parse_file(&connection->roots, files[index]) >= 0 && connection->roots.raw.p != NULL)
+        {
+            break;
+        }
+    }
+
+    // try Android certificates
+    RUNTIME_ANDROID
+    {
+        if (connection->roots.raw.p == NULL)
+        {
+            mbedtls_x509_crt_parse_path(&connection->roots, "/apex/com.android.conscrypt/cacerts");
+            mbedtls_x509_crt_parse_path(&connection->roots, "/system/etc/security/cacerts");
+        }
+    }
+#endif
+
+    // check loaded certificates
+    return connection->roots.raw.p != NULL;
 }

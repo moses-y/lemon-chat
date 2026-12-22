@@ -1,3 +1,5 @@
+// this file provides worker threads and mutexes for the desktop client
+
 #ifndef LEMON_DESKTOP_THREAD_H
 #define LEMON_DESKTOP_THREAD_H
 

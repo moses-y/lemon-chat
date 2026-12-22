@@ -1,4 +1,5 @@
-// initializes and validates the bounded display format used across process boundaries
+// this file checks channel snapshots and builds preview data for the overlay
+
 #include "overlay_data.h"
 #include "clib.h"
 
@@ -24,16 +25,16 @@ void desktop_overlay_data__clear(desktop_overlay_snapshot_t *snapshot)
  *
  * @param const desktop_overlay_snapshot_t* snapshot -> bounded channel display snapshot
  *
- * @return boole -> 1 for a valid snapshot. 0 otherwise
+ * @return boole -> TRUE for a valid snapshot, otherwise FALSE
  */
 boole desktop_overlay_data__valid(const desktop_overlay_snapshot_t *snapshot)
 {
-    uint index = 0;
+    int64 index = 0;
 
     // check the header fields
     if (!snapshot || snapshot->magic != DESKTOP_OVERLAY_MAGIC || snapshot->version != DESKTOP_OVERLAY_VERSION || snapshot->size != sizeof(*snapshot) || snapshot->member_count > DESKTOP_OVERLAY_MEMBERS || snapshot->total_member_count < snapshot->member_count || snapshot->enabled > 1 || snapshot->preview > 1 || !clib__memchr(snapshot->channel, 0, sizeof(snapshot->channel)))
     {
-        return 0;
+        return FALSE;
     }
 
     // check every member
@@ -41,10 +42,10 @@ boole desktop_overlay_data__valid(const desktop_overlay_snapshot_t *snapshot)
     {
         if (!clib__memchr(snapshot->members[index].name, 0, sizeof(snapshot->members[index].name)) || (snapshot->members[index].flags & ~(DESKTOP_OVERLAY_SPEAKING | DESKTOP_OVERLAY_MUTED | DESKTOP_OVERLAY_LOCAL | DESKTOP_OVERLAY_DEAFENED | DESKTOP_OVERLAY_LOCAL_MUTE)))
         {
-            return 0;
+            return FALSE;
         }
     }
-    return 1;
+    return TRUE;
 }
 
 /**
@@ -53,7 +54,7 @@ boole desktop_overlay_data__valid(const desktop_overlay_snapshot_t *snapshot)
  * @param const desktop_overlay_snapshot_t* snapshot -> bounded channel display snapshot
  * @param uint64 now_ms -> monotonic time in milliseconds
  *
- * @return boole -> 1 when the snapshot may be drawn. 0 otherwise
+ * @return boole -> TRUE when the snapshot may be drawn, otherwise FALSE
  */
 boole desktop_overlay_data__visible(const desktop_overlay_snapshot_t *snapshot, uint64 now_ms)
 {
@@ -71,7 +72,7 @@ boole desktop_overlay_data__visible(const desktop_overlay_snapshot_t *snapshot, 
 void desktop_overlay_data__preview(desktop_overlay_snapshot_t *snapshot, uint64 now_ms)
 {
     const char *names[] = { "You", "Alice", "Sam", "Taylor", "Jordan", "Morgan" };
-    uint index = 0;
+    int64 index = 0;
 
     // set the sample channel
     desktop_overlay_data__clear(snapshot);

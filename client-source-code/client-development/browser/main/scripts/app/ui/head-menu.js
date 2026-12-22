@@ -63,7 +63,6 @@ function head_menu__init()
         close_button.onclick = connection__hide_connect_window;
     }
 
-
     // close menus on outside clicks
     document.addEventListener("click", head_menu__close_all);
     document.addEventListener("keydown", function(event)
@@ -472,5 +471,417 @@ function head_menu__identity_item_onclick(event)
     else
     {
         UI.import_identity_button_onclick();
+    }
+}
+
+// Shared desktop menus can be enabled by the stylesheet.
+var head_menu_desktop_bar = null;
+var head_menu_tree_observer = null;
+var head_menu_output_volume = null;
+var head_menu_popup_styles = new Map();
+
+/**
+ * @brief opens search in the visible chat panel
+ */
+function head_menu__open_chat_search()
+{
+    if (g_is_chat_hidden)
+    {
+        UI.hide_chat_container();
+    }
+    document.getElementById("chat-search").hidden = false;
+    document.getElementById("chat-search-input").focus();
+}
+
+/**
+ * @brief updates the toolbar and menu checks from the existing controls
+ */
+function head_menu__refresh_desktop_controls()
+{
+    if (head_menu_desktop_bar == null || head_menu_desktop_bar.hidden)
+    {
+        return;
+    }
+    const microphone = document.getElementById("toggle-microphone");
+    for (const item of head_menu_desktop_bar.querySelectorAll('[data-control-target="toggle-microphone"]'))
+    {
+        item.setAttribute(item.closest("nav") ? "aria-checked" : "aria-pressed", String(!microphone.checked));
+    }
+    for (const item of head_menu_desktop_bar.querySelectorAll('[data-control-target="connections-menu-disconnect"], [data-control-target="enter-server-settings"]'))
+    {
+        item.disabled = !g_is_authenticated;
+    }
+    for (const item of head_menu_desktop_bar.querySelectorAll('[data-control-server-info]'))
+    {
+        item.disabled = !g_is_authenticated;
+    }
+    const filter = head_menu_desktop_bar.querySelector('[aria-label="Channel Filter"]');
+    filter.setAttribute("aria-pressed", String(document.body.classList.contains("filter-empty-channels")));
+    const layout = head_menu_desktop_bar.querySelector('[data-control-target="layout-edit-button"]');
+    layout.disabled = !g_layout.grid_active || !g_is_authenticated;
+    layout.setAttribute("aria-pressed", String(g_layout.edit_active));
+    for (const input of document.querySelectorAll('input[type="range"]'))
+    {
+        utils__paint_range(input);
+    }
+}
+
+/**
+ * @brief moves focus through enabled menu actions
+ *
+ * @param KeyboardEvent event -> navigation key pressed inside the menu
+ * @param HTMLElement container -> menu containing the available actions
+ */
+function head_menu__move_menu_focus(event, container)
+{
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) || event.target.matches('input[type="range"]'))
+    {
+        return;
+    }
+    const items = Array.from(container.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"], input[type="range"]')).filter(item => !item.disabled && item.getAttribute("aria-disabled") !== "true" && !item.hidden);
+    if (items.length === 0)
+    {
+        return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const index = items.indexOf(document.activeElement);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next].focus();
+}
+
+/**
+ * @brief opens an existing Lemon Chat control from a shared desktop menu
+ *
+ * @param string id -> ID of the control to activate
+ * @param HTMLElement anchor -> positions the resulting popup below this element when provided
+ */
+function head_menu__invoke_control(id, anchor)
+{
+    const target = document.getElementById(id);
+    if (target == null)
+    {
+        return;
+    }
+    if (id === "connections-menu-disconnect")
+    {
+        head_menu__close_all();
+        head_menu__toggle("connections-menu");
+    }
+    target.click();
+    const popups = {
+        "choose-theme-button": "choose-theme-button-list",
+        "bookmarks-menu-button": "bookmarks-menu-list",
+        "show-secret-identity-string": "identity-menu-list",
+        "connections-menu-disconnect": "connections-menu-list"
+    };
+    const popup = document.getElementById(popups[id]);
+    if (popup != null && anchor != null)
+    {
+        if (!head_menu_popup_styles.has(popup))
+        {
+            head_menu_popup_styles.set(popup, [popup.style.position, popup.style.left, popup.style.top, popup.style.zIndex]);
+        }
+        const bounds = anchor.getBoundingClientRect();
+        popup.style.position = "fixed";
+        popup.style.left = utils__position_px(bounds.left);
+        popup.style.top = utils__position_px(bounds.bottom);
+        popup.style.zIndex = "100001";
+    }
+}
+
+/**
+ * @brief installs theme controls once and restores the ordinary layout when leaving the theme
+ */
+function head_menu__apply_layout()
+{
+    const active = getComputedStyle(document.body).getPropertyValue("--desktop-controls").trim() === "1";
+    document.body.toggleAttribute("data-desktop-controls", active);
+    if (active)
+    {
+        document.body.setAttribute("data-desktop-controls", "true");
+    }
+    if (head_menu_desktop_bar == null && active)
+    {
+        head_menu_desktop_bar = document.createElement("div");
+        head_menu_desktop_bar.id = "desktop-menu-bar";
+        const menus = document.createElement("nav");
+        menus.setAttribute("aria-label", "Application menu");
+        const proxy = id =>
+        {
+            const action = button => head_menu__invoke_control(id, button);
+            action.target = id;
+            return action;
+        };
+        const menu_definitions = [
+            ["Server", [["Connect...", proxy("connections-menu-connect"), "applications-internet"], null, ["Disconnect", proxy("connections-menu-disconnect")], ["Information", () => server_info__open(), "Information-icon"], ["Search...", head_menu__open_chat_search, "magnifier"], null, ["Bookmarks", proxy("bookmarks-menu-button")], ["Server settings", proxy("enter-server-settings")], ["Server groups", proxy("groups-menu-button")]]],
+            ["Self", [["Mute Self", proxy("toggle-microphone")], ["Identity...", proxy("show-secret-identity-string")], ["Attach picture...", proxy("choose_image_input")], ["Attach file...", proxy("choose-file-input")], ["Share video...", proxy("video-stream-button")]]],
+            ["Configure", [["Settings", proxy("local-settings-button")], ["Themes", proxy("choose-theme-button")], ["Show / hide chat", proxy("hide-chat-button")], ["Clear chat", proxy("clear-chat-button")], ["Sound effects", proxy("sound-effects-button")], ["Client log", proxy("show-hide-log-button")]]],
+            ["Help", [["Permission help", () =>
+                {
+                    groups__open();
+                    const help = Array.from(document.querySelectorAll("#groups-dialog button")).find(button => button.textContent === "Permission help");
+                    if (help != null)
+                    {
+                        help.click();
+                    }
+            }], ["About Lemon Chat", () => utils__custom_alert("Lemon Chat provides channel chat, private messages, voice and media sharing.")]]]
+        ];
+        for (const [title, entries] of menu_definitions)
+        {
+            const menu = document.createElement("details");
+            const summary = document.createElement("summary");
+            summary.textContent = title;
+            menu.appendChild(summary);
+            const list = document.createElement("div");
+            list.className = "desktop-menu";
+            list.setAttribute("role", "menu");
+            for (const entry of entries)
+            {
+                if (entry == null)
+                {
+                    const separator = document.createElement("hr");
+                    separator.setAttribute("role", "separator");
+                    list.appendChild(separator);
+                    continue;
+                }
+                const [label, action, icon] = entry;
+                const button = document.createElement("button");
+                button.type = "button";
+                button.textContent = label;
+                button.setAttribute("role", "menuitem");
+                button.dataset.controlTarget = action.target || "";
+                if (icon != null)
+                {
+                    button.style.backgroundImage = "var(--desktop-icon-" + icon + ")";
+                }
+                if (label === "Information")
+                {
+                    button.dataset.controlServerInfo = "true";
+                }
+                if (action.target === "toggle-microphone")
+                {
+                    button.setAttribute("role", "menuitemcheckbox");
+                }
+                button.onclick = event =>
+                {
+                    event.stopPropagation();
+                    menu.open = false;
+                    action(summary);
+                };
+                list.appendChild(button);
+            }
+            menu.appendChild(list);
+            list.onkeydown = event => head_menu__move_menu_focus(event, list);
+            menu.onkeydown = event =>
+            {
+                if (event.key === "ArrowLeft" || event.key === "ArrowRight")
+                {
+                    event.preventDefault();
+                    const siblings = Array.from(menus.children);
+                    const index = siblings.indexOf(menu);
+                    const next = siblings[(index + (event.key === "ArrowRight" ? 1 : -1) + siblings.length) % siblings.length];
+                    const next_summary = next.querySelector("summary");
+                    const was_open = menu.open;
+                    menu.open = false;
+                    next_summary.focus();
+                    if (was_open)
+                    {
+                        next_summary.click();
+                        next.querySelector("button:not(:disabled)")?.focus();
+                    }
+                }
+            };
+            summary.onclick = () =>
+            {
+                for (const button of list.querySelectorAll("[data-control-target]"))
+                {
+                    const target = document.getElementById(button.dataset.controlTarget);
+                    button.disabled = target != null && (target.disabled || target.classList.contains("is-disabled"));
+                }
+                head_menu__refresh_desktop_controls();
+                for (const other of menus.querySelectorAll("details"))
+                {
+                    if (other !== menu)
+                    {
+                        other.open = false;
+                    }
+                }
+            };
+            summary.onmouseenter = () =>
+            {
+                if (!menu.open && menus.querySelector("details[open]") != null)
+                {
+                    summary.click();
+                }
+            };
+            summary.onkeydown = event =>
+            {
+                if (event.key === "ArrowDown" || event.key === "ArrowUp")
+                {
+                    event.preventDefault();
+                    if (!menu.open)
+                    {
+                        summary.click();
+                    }
+                    const buttons = Array.from(list.querySelectorAll("button:not(:disabled)"));
+                    (event.key === "ArrowDown" ? buttons[0] : buttons.at(-1))?.focus();
+                }
+            };
+            menus.appendChild(menu);
+        }
+        head_menu_desktop_bar.appendChild(menus);
+        const toolbar = document.createElement("div");
+        toolbar.id = "desktop-toolbar";
+        toolbar.setAttribute("role", "toolbar");
+        toolbar.setAttribute("aria-label", "Voice and channel controls");
+        const tools = [
+            ["Connect", "applications-internet", proxy("connections-menu-connect")],
+            ["Information", "Information-icon", () => server_info__open()],
+            null,
+            ["Mute Self", "audio-input-microphone", proxy("toggle-microphone")],
+            ["Toggle playback audio", "self-undeafened", button =>
+                {
+                    if (g_audio_player_gain_node == null)
+                    {
+                        return;
+                    }
+                    if (head_menu_output_volume == null)
+                    {
+                        head_menu_output_volume = g_audio_player_gain_node.gain.value;
+                        g_audio_player_gain_node.gain.value = 0;
+                    }
+                    else
+                    {
+                        g_audio_player_gain_node.gain.value = head_menu_output_volume;
+                        head_menu_output_volume = null;
+                    }
+                    button.setAttribute("aria-pressed", String(head_menu_output_volume != null));
+            }],
+            ["Record (not available in Lemon Chat)", "media-record", null],
+            null,
+            ["Chat", "self-comment", () =>
+                {
+                    if (g_is_chat_hidden)
+                    {
+                        UI.hide_chat_container();
+                    }
+                    document.getElementById("chat-input-container-text-input").focus();
+            }],
+            null,
+            ["Settings", "config-basic", proxy("local-settings-button")],
+            ["Rearrange panels", "panel-layout", proxy("layout-edit-button")],
+            null,
+            ["Channel Filter", "filter-off", button =>
+                {
+                    const filtered = document.body.classList.toggle("filter-empty-channels");
+                    button.setAttribute("aria-pressed", String(filtered));
+                    channel_tree__mark_empty_channels();
+            }],
+            null,
+            ["Search", "magnifier", head_menu__open_chat_search]
+        ];
+        for (const tool of tools)
+        {
+            if (tool == null)
+            {
+                const separator = document.createElement("span");
+                separator.className = "desktop-toolbar-separator";
+                toolbar.appendChild(separator);
+                continue;
+            }
+            const [title, icon, action] = tool;
+            const button = document.createElement("button");
+            button.type = "button";
+            button.title = title;
+            button.setAttribute("aria-label", title);
+            button.style.backgroundImage = "var(--desktop-icon-" + icon + ")";
+            button.disabled = action == null;
+            button.dataset.controlTarget = action?.target || "";
+            if (title === "Information")
+            {
+                button.dataset.controlServerInfo = "true";
+            }
+            button.onclick = event =>
+            {
+                event.stopPropagation();
+                if (action != null)
+                {
+                    action(button);
+                    head_menu__refresh_desktop_controls();
+                }
+            };
+            if (title === "Mute Self")
+            {
+                button.className = "desktop-microphone";
+            }
+            toolbar.appendChild(button);
+        }
+        head_menu_desktop_bar.appendChild(toolbar);
+        document.getElementById("body-container").prepend(head_menu_desktop_bar);
+        document.getElementById("toggle-microphone").addEventListener("change", head_menu__refresh_desktop_controls);
+        g_connection_status_listeners.push(head_menu__refresh_desktop_controls);
+        layout__init_panel_splitter(
+        {
+            id: "chat-panel-divider",
+            panel_id: "space-devider2",
+            container_id: "communication-system-container",
+            width_property: "--chat-panel-width",
+            label: "Chat panel width"
+        });
+        document.addEventListener("click", event =>
+        {
+            if (!head_menu_desktop_bar.contains(event.target))
+            {
+                for (const menu of menus.querySelectorAll("details"))
+                {
+                    menu.open = false;
+                }
+            }
+        });
+        document.addEventListener("keydown", event =>
+        {
+            if (event.key === "Escape")
+            {
+                for (const menu of menus.querySelectorAll("details"))
+                {
+                    if (menu.open)
+                    {
+                        menu.open = false;
+                        menu.querySelector("summary").focus();
+                    }
+                }
+                if (document.body.hasAttribute("data-desktop-controls"))
+                {
+                    UI.delete_contextmenus(true);
+                }
+            }
+            if (document.body.hasAttribute("data-desktop-controls") && event.ctrlKey && event.key.toLowerCase() === "f")
+            {
+                event.preventDefault();
+                head_menu__open_chat_search();
+            }
+        });
+        head_menu_tree_observer = new MutationObserver(channel_tree__mark_empty_channels);
+    }
+    if (head_menu_desktop_bar != null)
+    {
+        head_menu_desktop_bar.hidden = !active;
+        document.getElementById("chat-panel-divider").hidden = !active;
+        head_menu_tree_observer.disconnect();
+        if (active)
+        {
+            head_menu_tree_observer.observe(document.getElementById("channel-list-container"), { childList: true, subtree: true });
+            channel_tree__mark_empty_channels();
+            head_menu__refresh_desktop_controls();
+        }
+        else
+        {
+            for (const [popup, values] of head_menu_popup_styles)
+            {
+                [popup.style.position, popup.style.left, popup.style.top, popup.style.zIndex] = values;
+            }
+            head_menu_popup_styles.clear();
+        }
     }
 }

@@ -61,16 +61,17 @@ public class MainActivity extends Activity
     private boolean setupOpened;
     private String settingsProgress = "";
     private AlertDialog settingsDialog;
-    private final Runnable refresh = new Runnable()
-    {
-        @Override public void run()
+    private final Runnable refresh = new Runnable() {
+        @Override
+        public void run()
         {
             RenderStatus();
             handler.postDelayed(this, 1000);
         }
     };
 
-    @Override public void onCreate(Bundle saved)
+    @Override
+    public void onCreate(Bundle saved)
     {
         super.onCreate(saved);
         setupOpened = saved != null && saved.getBoolean("setup_opened", false);
@@ -79,10 +80,8 @@ public class MainActivity extends Activity
         LinearLayout page = CreateColumn();
         page.setPadding(Dp(24), Dp(24), Dp(24), Dp(24));
         scroll.addView(page);
-        scroll.setOnApplyWindowInsetsListener((view, insets) ->
-        {
-            view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
-                            insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+            view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
         });
         setContentView(scroll);
@@ -105,14 +104,11 @@ public class MainActivity extends Activity
         address = AddLabel(card, "Checking network…", 22, true);
         address.setTextIsSelectable(true);
         portLabel = AddLabel(card, "Websocket port: 1111", 18, true);
-        copy = AddButton(card, "Copy address", () ->
-        {
-            getSystemService(ClipboardManager.class)
-                .setPrimaryClip(ClipData.newPlainText("Lemon Chat address", shareAddress));
+        copy = AddButton(card, "Copy address", () -> {
+            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Lemon Chat address", shareAddress));
             Toast.makeText(this, "Address copied", Toast.LENGTH_SHORT).show();
         });
-        tailscaleSignIn = AddButton(card, "Sign in to Tailscale", () ->
-        {
+        tailscaleSignIn = AddButton(card, "Sign in to Tailscale", () -> {
             android.net.Uri uri = android.net.Uri.parse(ServerService.funnelLogin);
             if ("https".equals(uri.getScheme()) && "login.tailscale.com".equals(uri.getHost()))
             {
@@ -120,8 +116,7 @@ public class MainActivity extends Activity
             }
         });
         tailscaleSignIn.setVisibility(View.GONE);
-        start = AddButton(page, "Start server", () ->
-        {
+        start = AddButton(page, "Start server", () -> {
             if (!ServerSettings.Exists(getFilesDir()))
             {
                 OpenSetup();
@@ -131,31 +126,25 @@ public class MainActivity extends Activity
                 StartServer();
             }
         });
-        stop = AddButton(
-            page, "Stop server",
-            ()
-                -> new AlertDialog.Builder(this)
-                       .setTitle("Stop the server?")
-                       .setMessage("Everyone connected will be disconnected.")
-                       .setNegativeButton("Keep hosting", null)
-                       .setPositiveButton(
-                           "Stop server",
-                           (dialog, which) ->
-                           {
-                               stop.setEnabled(false);
-                               startService(new Intent(this, ServerService.class).setAction(ServerService.ACTION_STOP));
-                           })
-                       .show());
+        stop = AddButton(page, "Stop server",
+                         ()
+                             -> new AlertDialog.Builder(this)
+                                    .setTitle("Stop the server?")
+                                    .setMessage("Everyone connected will be disconnected.")
+                                    .setNegativeButton("Keep hosting", null)
+                                    .setPositiveButton("Stop server",
+                                                       (dialog, which) -> {
+                                                           stop.setEnabled(false);
+                                                           startService(new Intent(this, ServerService.class).setAction(ServerService.ACTION_STOP));
+                                                       })
+                                    .show());
         settings = AddButton(page, "Settings", () -> ShowSettings(false));
-        AddLabel(page, "Stop the server before changing startup settings. Advanced options are inside Settings.", 14,
-                 false);
+        AddLabel(page, "Stop the server before changing startup settings. Advanced options are inside Settings.", 14, false);
         AddButton(page, "Instructions", () -> startActivity(new Intent(this, InstructionsActivity.class).putExtra("port", port)));
         AddButton(page, "View log", this::ShowLog);
-        new Thread(() ->
-        {
+        new Thread(() -> {
             MemoryInfo.Load(new File(getApplicationInfo().nativeLibraryDir, "libchat-server.so"));
-            handler.post(() ->
-            {
+            handler.post(() -> {
                 if (memory != null && memory.getTag() instanceof Integer)
                 {
                     memory.setText(MemoryInfo.Describe((Integer)memory.getTag(), channels));
@@ -164,7 +153,8 @@ public class MainActivity extends Activity
         }, "lemon-memory-info").start();
     }
 
-    @Override public void onResume()
+    @Override
+    public void onResume()
     {
         super.onResume();
         boolean configured = ServerSettings.Exists(getFilesDir());
@@ -179,7 +169,8 @@ public class MainActivity extends Activity
         handler.removeCallbacks(refresh);
         handler.post(refresh);
     }
-    @Override public void onPause()
+    @Override
+    public void onPause()
     {
         handler.removeCallbacks(refresh);
         super.onPause();
@@ -192,7 +183,8 @@ public class MainActivity extends Activity
         super.onSaveInstanceState(saved);
     }
 
-    @Override public void onDestroy()
+    @Override
+    public void onDestroy()
     {
         if (settingsDialog != null)
         {
@@ -219,8 +211,7 @@ public class MainActivity extends Activity
         settingsBusy = true;
         settingsProgress = progress;
         RenderStatus();
-        new Thread(() ->
-        {
+        new Thread(() -> {
             JSONObject result = null;
             Exception failure = null;
             try
@@ -233,8 +224,7 @@ public class MainActivity extends Activity
             }
             final JSONObject loaded = result;
             final Exception error = failure;
-            handler.post(() ->
-            {
+            handler.post(() -> {
                 settingsBusy = false;
                 if (isFinishing() || isDestroyed())
                 {
@@ -255,9 +245,7 @@ public class MainActivity extends Activity
 
     private void LoadSummary()
     {
-        RunSettingsTask("Reading settings…", () -> ServerSettings.Read(getFilesDir()), this::ApplySummary, error ->
-        {
-        });
+        RunSettingsTask("Reading settings…", () -> ServerSettings.Read(getFilesDir()), this::ApplySummary, error -> {});
     }
 
     /**
@@ -298,12 +286,7 @@ public class MainActivity extends Activity
         address.setText(display.length() == 0 ? "No LAN address yet" : display.toString());
         portLabel.setText("Websocket port: " + port);
         copy.setEnabled(ServerService.hosting && !shareAddress.isEmpty());
-        guidance.setText(ServerService.hosting
-                             ? (addresses.isEmpty() ? "Join Wi-Fi or enable a hotspot so friends can connect."
-                                                    : "Ready to join. Share the IP address and port below with your friends.")
-                             : (ServerService.active
-                                    ? "Please wait while the server starts or stops."
-                                    : "Start the server when you're ready. Settings are saved on this phone."));
+        guidance.setText(ServerService.hosting ? (addresses.isEmpty() ? "Join Wi-Fi or enable a hotspot so friends can connect." : "Ready to join. Share the IP address and port below with your friends.") : (ServerService.active ? "Please wait while the server starts or stops." : "Start the server when you're ready. Settings are saved on this phone."));
         tailscaleSignIn.setVisibility(ServerService.funnelLogin.isEmpty() ? View.GONE : View.VISIBLE);
 
         // web page address
@@ -318,8 +301,8 @@ public class MainActivity extends Activity
             address.setText(shareAddress.isEmpty() ? "Public address not ready" : shareAddress);
             portLabel.setText("HTTPS: 443   WSS: 8443");
             copy.setEnabled(!shareAddress.isEmpty());
-            guidance.setText("Visitors can open the HTTPS address without installing Tailscale. " +
-                "In the client, use the same hostname and WSS port 8443. Audio and video use WebSocket.");
+            guidance.setText("Visitors can open the HTTPS address without installing Tailscale. "
+                             + "In the client, use the same hostname and WSS port 8443. Audio and video use WebSocket.");
         }
     }
 
@@ -333,9 +316,7 @@ public class MainActivity extends Activity
             {
                 NetworkCapabilities capabilities = manager.getNetworkCapabilities(network);
                 LinkProperties properties = manager.getLinkProperties(network);
-                if (capabilities == null || properties == null ||
-                    (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-                     !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)))
+                if (capabilities == null || properties == null || (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)))
                 {
                     continue;
                 }
@@ -354,8 +335,7 @@ public class MainActivity extends Activity
                         continue;
                     }
                     String name = network.getName();
-                    if (!(name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("swlan") ||
-                          name.startsWith("eth")))
+                    if (!(name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("eth")))
                     {
                         continue;
                     }
@@ -392,26 +372,29 @@ public class MainActivity extends Activity
     /** shows the available hosting approaches without changing settings */
     private void ShowAdvancedOptions()
     {
-        new AlertDialog.Builder(this).setTitle("Advanced options")
-            .setItems(new String[] {"Public address with Tailscale", "Other ways to connect", "Server startup settings"}, (dialog, which) ->
-            {
-                if (which == 0)
-                {
-                    startActivity(new Intent(this, FunnelActivity.class));
-                }
-                else if (which == 1)
-                {
-                    startActivity(new Intent(this, InstructionsActivity.class).putExtra("port", port).putExtra("advanced", true));
-                }
-                else if (ServerService.active || startPending)
-                {
-                    ShowMessage("Server is running", "Stop the server before changing its startup settings.");
-                }
-                else
-                {
-                    ShowSettings(false);
-                }
-            }).setNegativeButton("Close", null).show();
+        new AlertDialog.Builder(this)
+            .setTitle("Advanced options")
+            .setItems(new String[] {"Public address with Tailscale", "Other ways to connect", "Server startup settings"},
+                      (dialog, which) -> {
+                          if (which == 0)
+                          {
+                              startActivity(new Intent(this, FunnelActivity.class));
+                          }
+                          else if (which == 1)
+                          {
+                              startActivity(new Intent(this, InstructionsActivity.class).putExtra("port", port).putExtra("advanced", true));
+                          }
+                          else if (ServerService.active || startPending)
+                          {
+                              ShowMessage("Server is running", "Stop the server before changing its startup settings.");
+                          }
+                          else
+                          {
+                              ShowSettings(false);
+                          }
+                      })
+            .setNegativeButton("Close", null)
+            .show();
     }
 
     private void OpenSetup()
@@ -452,8 +435,8 @@ public class MainActivity extends Activity
         {
             new AlertDialog.Builder(this)
                 .setTitle("Large memory reservation")
-                .setMessage(MemoryInfo.Describe(slots, channels) + ("\n\nThis may cause Android to close apps or stop the " +
-                                                          "server. A smaller slot count is recommended for a phone."))
+                .setMessage(MemoryInfo.Describe(slots, channels) + ("\n\nThis may cause Android to close apps or stop the "
+                                                                    + "server. A smaller slot count is recommended for a phone."))
                 .setNegativeButton("Back to settings", (dialog, which) -> ShowSettings(false))
                 .setPositiveButton("Start anyway", (dialog, which) -> RequestStart())
                 .show();
@@ -470,8 +453,7 @@ public class MainActivity extends Activity
         {
             return;
         }
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
         {
             requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
@@ -481,7 +463,8 @@ public class MainActivity extends Activity
         }
     }
 
-    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results)
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results)
     {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == 1)
@@ -500,8 +483,7 @@ public class MainActivity extends Activity
         {
             startPending = true;
             startForegroundService(new Intent(this, ServerService.class));
-            handler.postDelayed(() ->
-            {
+            handler.postDelayed(() -> {
                 startPending = false;
                 RenderStatus();
             }, 3000);
@@ -525,8 +507,7 @@ public class MainActivity extends Activity
             OpenSetup();
             return;
         }
-        RunSettingsTask("Reading settings…", () -> ServerSettings.Read(getFilesDir()),
-            json -> ShowSettingsForm(firstStart, json), error -> ShowMessage("Settings could not be read", "Your saved file was kept. Details: " + error.getMessage()));
+        RunSettingsTask("Reading settings…", () -> ServerSettings.Read(getFilesDir()), json -> ShowSettingsForm(firstStart, json), error -> ShowMessage("Settings could not be read", "Your saved file was kept. Details: " + error.getMessage()));
     }
 
     /**
@@ -547,10 +528,7 @@ public class MainActivity extends Activity
         form.setPadding(Dp(24), Dp(8), Dp(24), Dp(12));
         scroll.addView(form);
         AddLabel(form, "Admin password — only for you", 16, true);
-        AddLabel(form,
-                 first ? "Use this to become the admin in the client app. Keep it private."
-                       : "Leave blank to keep your existing admin password.",
-                 14, false);
+        AddLabel(form, first ? "Use this to become the admin in the client app. Keep it private." : "Leave blank to keep your existing admin password.", 14, false);
         EditText admin = AddField(form, "Admin password", "", true, false);
         EditText confirm = AddField(form, "Repeat admin password", "", true, false);
         AddLabel(form, "Join password — for friends (optional)", 16, true);
@@ -560,23 +538,18 @@ public class MainActivity extends Activity
         CheckBox showPasswords = new CheckBox(this);
         showPasswords.setText("Show passwords");
         form.addView(showPasswords);
-        showPasswords.setOnCheckedChangeListener((button, checked) ->
-        {
+        showPasswords.setOnCheckedChangeListener((button, checked) -> {
             for (EditText field : new EditText[] {admin, confirm, join})
             {
-                field.setTransformationMethod(checked ? null
-                                                      : android.text.method.PasswordTransformationMethod.getInstance());
+                field.setTransformationMethod(checked ? null : android.text.method.PasswordTransformationMethod.getInstance());
                 field.setSelection(field.length());
             }
         });
         LinearLayout advanced = CreateColumn();
-        Button expand = AddButton(form, "Advanced ▾", () ->
-        {
-        });
+        Button expand = AddButton(form, "Advanced ▾", () -> {});
         form.addView(advanced);
         advanced.setVisibility(View.GONE);
-        expand.setOnClickListener(view ->
-        {
+        expand.setOnClickListener(view -> {
             boolean open = advanced.getVisibility() == View.GONE;
             advanced.setVisibility(open ? View.VISIBLE : View.GONE);
             expand.setText(open ? "Advanced ▴" : "Advanced ▾");
@@ -607,39 +580,40 @@ public class MainActivity extends Activity
         pageConfig.setChecked(HostingSettings.IsPageConfigEmbedded(this));
         localPage.addView(pageConfig);
         AddLabel(localPage, "The page then contains the chat port and the join password, so anyone who can open the page can connect.", 14, false);
-        TextView funnelNote = AddLabel(advanced, "Sign in to your Tailscale account after starting. Enable HTTPS and Funnel in that account. " +
-            "The public address can be reached by anyone. Your join password still applies.", 14, false);
+        TextView funnelNote = AddLabel(advanced,
+                                       "Sign in to your Tailscale account after starting. Enable HTTPS and Funnel in that account. "
+                                           + "The public address can be reached by anyone. Your join password still applies.",
+                                       14, false);
         AddLabel(advanced, "Web browsers allow the microphone only on HTTPS pages. On the HTTP page, visitors can read and write but not talk.", 14, false);
-        AddButton(advanced, "Open the public-access guide", () ->
-        {
-            new AlertDialog.Builder(this).setTitle("Open the guide?")
+        AddButton(advanced, "Open the public-access guide", () -> {
+            new AlertDialog.Builder(this)
+                .setTitle("Open the guide?")
                 .setMessage("Unsaved changes in this settings window will be discarded. The guide uses your current saved server settings.")
-                .setNegativeButton("Keep editing", null).setPositiveButton("Open guide", (dialog, which) ->
-                {
-                    if (settingsDialog != null)
-                    {
-                        settingsDialog.dismiss();
-                    }
-                    startActivity(new Intent(this, FunnelActivity.class));
-                }).show();
+                .setNegativeButton("Keep editing", null)
+                .setPositiveButton("Open guide",
+                                   (dialog, which) -> {
+                                       if (settingsDialog != null)
+                                       {
+                                           settingsDialog.dismiss();
+                                       }
+                                       startActivity(new Intent(this, FunnelActivity.class));
+                                   })
+                .show();
         });
         AddLabel(advanced, "Port", 16, true);
-        EditText portField =
-            AddField(advanced, "1111", String.valueOf(json.optInt("websocket_port", 1111)), false, true);
-        AddLabel(advanced, "Usually leave this at 1111. If it is already in use, choose another port (1024–65535).", 14,
-                 false);
+        EditText portField = AddField(advanced, "1111", String.valueOf(json.optInt("websocket_port", 1111)), false, true);
+        AddLabel(advanced, "Usually leave this at 1111. If it is already in use, choose another port (1024–65535).", 14, false);
         AddLabel(advanced, "Server slots", 16, true);
         EditText slotField = AddField(advanced, "16", String.valueOf(json.optInt("server_slots", 16)), false, true);
         AddLabel(advanced,
-                 "Maximum simultaneous clients (1–100,000). Start with 16 for a few friends. Memory is reserved at " +
-                 "startup; this cannot change while hosting.",
+                 "Maximum simultaneous clients (1–100,000). Start with 16 for a few friends. Memory is reserved at "
+                     + "startup; this cannot change while hosting.",
                  14, false);
         channels = json.optInt("max_channel_count", MemoryInfo.defaultChannels);
         memory = AddLabel(advanced, MemoryInfo.Describe(json.optInt("server_slots", 16), channels), 14, false);
         memory.setTag(json.optInt("server_slots", 16));
         final TextView estimateLabel = memory;
-        slotField.addTextChangedListener(new TextWatcher()
-        {
+        slotField.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence value, int start, int count, int after)
             {
             }
@@ -649,8 +623,7 @@ public class MainActivity extends Activity
                 {
                     int valueInt = Integer.parseInt(value.toString());
                     estimateLabel.setTag(valueInt >= 1 && valueInt <= 100000 ? valueInt : null);
-                    estimateLabel.setText(valueInt >= 1 && valueInt <= 100000 ? MemoryInfo.Describe(valueInt, channels)
-                                                                              : "Enter 1–100,000 slots.");
+                    estimateLabel.setText(valueInt >= 1 && valueInt <= 100000 ? MemoryInfo.Describe(valueInt, channels) : "Enter 1–100,000 slots.");
                 }
                 catch (NumberFormatException ignored)
                 {
@@ -664,14 +637,8 @@ public class MainActivity extends Activity
         });
         AddLabel(advanced, "Audio connection", 16, true);
         RadioGroup audioTransport = new RadioGroup(this);
-        String[] transportValues =
-        {
-            "webrtc", "auto", "websocket", "disabled"
-        };
-        String[] transportLabels =
-        {
-            "WebRTC (default)", "WebRTC with WebSocket fallback", "WebSocket only", "Audio connections disabled"
-        };
+        String[] transportValues = {"webrtc", "auto", "websocket", "disabled"};
+        String[] transportLabels = {"WebRTC (default)", "WebRTC with WebSocket fallback", "WebSocket only", "Audio connections disabled"};
         for (int index = 0; index < transportValues.length; index++)
         {
             RadioButton option = new RadioButton(this);
@@ -703,8 +670,10 @@ public class MainActivity extends Activity
         };
         webPage.setOnCheckedChangeListener((group, checked) -> updateTransport.run());
         updateTransport.run();
-        AddLabel(advanced, "Funnel uses WebSocket for audio and video because it does not forward UDP. " +
-                 "Audio stays encrypted. Poor connections may add delay.", 14, false);
+        AddLabel(advanced,
+                 "Funnel uses WebSocket for audio and video because it does not forward UDP. "
+                     + "Audio stays encrypted. Poor connections may add delay.",
+                 14, false);
         AddLabel(advanced, "What people can do", 16, true);
         ServerFeatures features = first ? ServerFeatures.Proposed() : ServerFeatures.FromSettings(json);
         for (int index = 0; index < ServerFeatures.KEYS.length; index++)
@@ -718,14 +687,8 @@ public class MainActivity extends Activity
             AddLabel(advanced, ServerFeatures.NOTES[index], 13, false);
         }
         AddLabel(advanced, "Other live server options are in the client’s admin settings.", 14, false);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                                 .setTitle(first ? "Set up your server" : "Server settings")
-                                 .setView(scroll)
-                                 .setNegativeButton("Cancel", null)
-                                 .setPositiveButton(firstStart ? "Save and start" : "Save", null)
-                                 .create();
-        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view ->
-        {
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(first ? "Set up your server" : "Server settings").setView(scroll).setNegativeButton("Cancel", null).setPositiveButton(firstStart ? "Save and start" : "Save", null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             if (settingsBusy)
             {
                 return;
@@ -759,27 +722,29 @@ public class MainActivity extends Activity
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
                 dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
                 dialog.setCancelable(false);
-                RunSettingsTask("Saving settings…", () ->
-                {
-                    ServerSettings.Save(getFilesDir(), savedPort, savedSlots, savedAdmin, savedJoin, savedFeatures, savedTransport);
-                    HostingSettings.SetWebPage(getApplicationContext(), savedPage, savedPagePort, isSavedPageConfigEmbedded);
-                    return ServerSettings.Read(getFilesDir());
-                }, updated ->
-                {
-                    dialog.dismiss();
-                    ApplySummary(updated);
-                    RenderStatus();
-                    if (firstStart)
-                    {
-                        ConfirmStart(updated);
-                    }
-                }, error ->
-                {
-                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
-                    dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
-                    dialog.setCancelable(true);
-                    ShowMessage("Could not save", error.getMessage());
-                });
+                RunSettingsTask("Saving settings…",
+                                ()
+                                    -> {
+                                    ServerSettings.Save(getFilesDir(), savedPort, savedSlots, savedAdmin, savedJoin, savedFeatures, savedTransport);
+                                    HostingSettings.SetWebPage(getApplicationContext(), savedPage, savedPagePort, isSavedPageConfigEmbedded);
+                                    return ServerSettings.Read(getFilesDir());
+                                },
+                                updated
+                                -> {
+                                    dialog.dismiss();
+                                    ApplySummary(updated);
+                                    RenderStatus();
+                                    if (firstStart)
+                                    {
+                                        ConfirmStart(updated);
+                                    }
+                                },
+                                error -> {
+                                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                                    dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
+                                    dialog.setCancelable(true);
+                                    ShowMessage("Could not save", error.getMessage());
+                                });
             }
             catch (NumberFormatException error)
             {
@@ -790,8 +755,7 @@ public class MainActivity extends Activity
                 ShowMessage("Could not save", error.getMessage());
             }
         }));
-        dialog.setOnDismissListener(ignored ->
-        {
+        dialog.setOnDismissListener(ignored -> {
             memory = null;
             settingsDialog = null;
         });
@@ -826,14 +790,8 @@ public class MainActivity extends Activity
             }
         };
         read.run();
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                                 .setTitle("Server log")
-                                 .setView(scroll)
-                                 .setPositiveButton("Close", null)
-                                 .setNeutralButton("Refresh", null)
-                                 .create();
-        dialog.setOnShowListener(
-            ignored -> dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> read.run()));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Server log").setView(scroll).setPositiveButton("Close", null).setNeutralButton("Refresh", null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> read.run()));
         dialog.show();
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
     }
@@ -877,8 +835,7 @@ public class MainActivity extends Activity
         EditText view = new EditText(this);
         view.setSingleLine(true);
         view.setHint(hint);
-        view.setInputType(number ? InputType.TYPE_CLASS_NUMBER
-                                 : InputType.TYPE_CLASS_TEXT | (password ? InputType.TYPE_TEXT_VARIATION_PASSWORD : 0));
+        view.setInputType(number ? InputType.TYPE_CLASS_NUMBER : InputType.TYPE_CLASS_TEXT | (password ? InputType.TYPE_TEXT_VARIATION_PASSWORD : 0));
         view.setText(value);
         view.setMinHeight(Dp(52));
         parent.addView(view, new LinearLayout.LayoutParams(-1, -2));

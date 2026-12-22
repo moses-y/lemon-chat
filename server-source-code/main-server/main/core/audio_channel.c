@@ -1,24 +1,14 @@
-// the shared part of the audio relay. a client's voice arrives over one of two connections, its
-// audio websocket (audio_websocket.c) or its webrtc data channel (audio_webrtc.c), and leaves over
-// whichever connection each receiver has: the websocket when one is attached, else the data channel
-// the music bot uses the same route. every frame is encrypted a second time on its way between a client
-// and the server, with that client's own keys (crypto_media.c explains why and how): here the sender's
-// encryption comes off, and every receiver gets the frame encrypted with the receiver's keys. the policy
-// helpers read the two "audio connections" settings, which govern the video websocket as well
+// this file routes voice and music to listeners in a channel
+
 #include "../definitions.h"
 #include <string.h>
 #include "../crypto/crypto_metadata.h"
-
 #include "../../third-party/dave-g-json/cJSON.h"
 #include "../base.h"
-
 #include "../../third-party/rxi-log/log.h"
-
 #include "../clib/clib.h"
-
 #include "../memory_manager.h"
 #include "../msg/server/server_msg.h"
-
 #include "audio_channel.h"
 #include "permissions.h"
 #include "channel_groups.h"
@@ -27,13 +17,13 @@
 #include "../video_websocket.h"
 #include "../crypto/crypto_media.h"
 
-// declarations
-static void _audio_channel_internal__relay(uint64 sender_id, uint64 channel_id, const ubyte *body, uint64 body_size, boole is_music);
+// static function declarations
+static void _audio_channel_internal__relay(uint64 sender_id, uint64 channel_id, const uint8 *body, uint64 body_size, boole is_music);
 
 /**
  * @brief returns the connection choice shown in the server settings
  *
- * @return const char* -> static text: "both", "websocket", "webrtc", or "none"; do not free it
+ * @return const char* -> static text: "both", "websocket", "webrtc", or "none", do not free it
  */
 const char *audio_channel__policy_value(void)
 {
@@ -62,9 +52,9 @@ const char *audio_channel__policy_value(void)
 /**
  * @brief applies the allowed audio connections setting to connected clients
  *
- * @details Closes disabled websocket connections. Clients with no allowed connection are marked as having audio disabled; the following policy broadcast lets them reconnect
- *
  * @attention takes the clients write lock and the peers read lock
+ *
+ * @note the next policy broadcast lets clients reconnect after a disabled connection closes
  *
  * @return void
  */
@@ -73,7 +63,9 @@ void audio_channel__apply_policy_change(void)
     uint64 i = 0;
     client_t *client = NULL_POINTER;
     boole is_served = FALSE;
-    boole is_audio_on = (g_server_settings.is_voice_chat_active == TRUE || g_server_settings.is_music_bot_audio_active == TRUE);
+    boole is_audio_on = FALSE;
+
+    is_audio_on = (g_server_settings.is_voice_chat_active == TRUE || g_server_settings.is_music_bot_audio_active == TRUE);
 
     // lock clients and peers
     clib__write_lock(&g_clients_global_rwlock_guard);
@@ -119,73 +111,21 @@ void audio_channel__apply_policy_change(void)
 }
 
 /**
- * @brief encrypts an audio body separately for each listener and sends it through their audio
- *        connection
- *
- * @param uint64 sender_id -> original sender, excluded from the receivers
- * @param uint64 channel_id -> channel whose clients may receive the audio
- * @param const ubyte* body -> sender header and audio contents still protected by the channel keys
- * @param uint64 body_size -> number of bytes in body
- * @param boole is_music -> TRUE for music-bot audio, FALSE for voice
- *
- * @attention the caller holds the clients, WebRTC peers, and channels read locks
- *
- * @return void
- */
-static void _audio_channel_internal__relay(uint64 sender_id, uint64 channel_id, const ubyte *body, uint64 body_size, boole is_music)
-{
-    ubyte frame[WS_AUDIO_FRAME_MAX] = { 0 };
-    uint64 frame_size = 0;
-    uint64 i = 0;
-    client_t *receiver = NULL_POINTER;
-
-    // send to each receiver
-    for (i = 0; i < g_server_settings.max_client_count; i++)
-    {
-        receiver = &g_clients_array[i];
-
-        // a receiver reported as audio disabled gets nothing: it has no audio connection
-        if (i == sender_id || receiver->is_existing == FALSE || receiver->is_authenticated == FALSE || receiver->is_idle == TRUE || receiver->is_music_bot == TRUE || receiver->channel_id != channel_id || receiver->audio_state == AUDIO_STATE__AUDIO_COMPLETELY_DISABLED)
-        {
-            continue;
-        }
-
-        // encrypt for the receiver
-        frame_size = crypto_media__encrypt_for_client(receiver, MEDIA_STREAM_AUDIO, body, body_size, frame, sizeof(frame));
-        if (frame_size == 0)
-        {
-            continue;
-        }
-
-        // send over its connection
-        if (receiver->is_audio_websocket_authenticated == TRUE)
-        {
-            audio_websocket__send(receiver, frame, frame_size, is_music);
-        }
-        else if (g_server_settings.is_audio_over_webrtc_allowed == TRUE)
-        {
-            audio_webrtc__send(i, frame, frame_size);
-        }
-    }
-}
-
-/**
- * @brief checks a voice frame's authentication, removes the sender's encryption, and relays it to
- *        the channel
- *
- * @details Accepts either current audio connection. Frames from replaced sockets or data channels are dropped, including when the client slot has been reused
+ * @brief authenticates a voice frame and relays it to the channel
  *
  * @param uint64 sender_id -> slot of the sending client
  * @param ws_cli_conn_t* socket -> the audio websocket the frame arrived on, or NULL_POINTER
- * @param int data_channel -> the data channel handle the frame arrived on, 0 with a socket
- * @param const ubyte* data -> the frame
+ * @param int32 data_channel -> the data channel handle the frame arrived on, 0 with a socket
+ * @param const uint8* data -> the frame
  * @param uint64 size -> its length in bytes
+ *
+ * @note only the current audio connection may send frames, even after slot reuse
  *
  * @return void
  */
-void audio_channel__relay_voice(uint64 sender_id, ws_cli_conn_t *socket, int data_channel, const ubyte *data, uint64 size)
+void audio_channel__relay_voice(uint64 sender_id, ws_cli_conn_t *socket, int32 data_channel, const uint8 *data, uint64 size)
 {
-    ubyte body[AUDIO_PACKET_MAX] = { 0 };
+    uint8 body[AUDIO_PACKET_MAX] = { 0 };
     uint64 body_size = 0;
     client_t *sender = NULL_POINTER;
     uint64 channel_id = 0;
@@ -198,15 +138,14 @@ void audio_channel__relay_voice(uint64 sender_id, ws_cli_conn_t *socket, int dat
 
     // take the read locks
     clib__read_lock(&g_clients_global_rwlock_guard);
-    clib__read_lock(&g_webrtc_peers_rwlock_guard);
     clib__read_lock(&g_channels_global_rwlock_guard);
+    clib__read_lock(&g_webrtc_peers_rwlock_guard);
 
     // check sender and channel
     sender = &g_clients_array[sender_id];
     channel_id = sender->channel_id;
     if (sender->is_existing == FALSE || sender->is_authenticated == FALSE || sender->is_idle == TRUE || sender->audio_state != AUDIO_STATE__PUSH_TO_TALK_ACTIVE || channel_id >= g_server_settings.max_channel_count || g_server_settings.is_voice_chat_active == FALSE || g_channel_array[channel_id].is_existing == FALSE || g_channel_array[channel_id].is_audio_enabled == FALSE)
     {
-        DBG_AUDIO_CHANNEL log_info("%s %llu %s", "relay: frame of client", sender_id, "dropped: the client is not talking or is idle, voice chat is off, or its channel has no audio");
         goto done;
     }
 
@@ -215,13 +154,11 @@ void audio_channel__relay_voice(uint64 sender_id, ws_cli_conn_t *socket, int dat
     {
         if (g_server_settings.is_audio_over_websocket_allowed == FALSE || audio_websocket__owns_socket(sender, socket) == FALSE)
         {
-            DBG_AUDIO_CHANNEL log_info("%s %llu %s", "relay: websocket frame of client", sender_id, "dropped: websocket audio is not allowed, or the socket is not the client's current one");
             goto done;
         }
     }
     else if (g_server_settings.is_audio_over_webrtc_allowed == FALSE || audio_webrtc__is_data_channel_current(sender_id, data_channel) == FALSE)
     {
-        DBG_AUDIO_CHANNEL log_info("%s %llu %s", "relay: data channel frame of client", sender_id, "dropped: webrtc audio is not allowed, or the channel is not the client's current one");
         goto done;
     }
 
@@ -235,7 +172,6 @@ void audio_channel__relay_voice(uint64 sender_id, ws_cli_conn_t *socket, int dat
     body_size = crypto_media__decrypt_from_client(sender, MEDIA_STREAM_AUDIO, data, size, body, sizeof(body));
     if (body_size == 0)
     {
-        DBG_AUDIO_CHANNEL log_info("%s %llu %s", "relay: frame of client", sender_id, "dropped: the authentication code or the sender id inside did not match");
         goto done;
     }
 
@@ -243,14 +179,17 @@ void audio_channel__relay_voice(uint64 sender_id, ws_cli_conn_t *socket, int dat
     _audio_channel_internal__relay(sender_id, channel_id, body, body_size, FALSE);
 done:
     // unlock the read locks
-    clib__unlock(&g_channels_global_rwlock_guard);
     clib__unlock(&g_webrtc_peers_rwlock_guard);
+    clib__unlock(&g_channels_global_rwlock_guard);
     clib__unlock(&g_clients_global_rwlock_guard);
 }
 
 /**
  * @brief stops clients whose talk power no longer meets their channel's requirement
+ *
  * @attention the caller holds only the clients write lock
+ *
+ * @return void
  */
 void audio_channel__apply_permission_changes(void)
 {
@@ -292,6 +231,8 @@ void audio_channel__apply_permission_changes(void)
             server_msg__audio__send_state_of_client_to_all_clients(client, client->audio_state);
         }
 
+        DBG_AUDIO_CHANNEL log_info("%s", "voice permission revoked");
+
         // send permission denied
         server_msg__administration__send_permission_denied_to_single_client(client, permissions__power_name(PERMISSION_TALK_POWER));
 
@@ -314,7 +255,7 @@ void audio_channel__apply_permission_changes(void)
             client = &g_clients_array[i];
             if (client->is_existing == TRUE && client->channel_id < g_server_settings.max_channel_count && muted_channels[client->channel_id] == TRUE)
             {
-                // remove queued audio from these channels so a muted speaker does not keep playing
+                // discard queued audio from muted speakers
                 audio_websocket__clear_queue(client);
             }
         }
@@ -326,8 +267,7 @@ void audio_channel__apply_permission_changes(void)
 }
 
 /**
- * @brief a client joined or switched a channel: queued audio of the old channel is dropped and the
- *        peer learns the channel
+ * @brief drops queued audio from the old channel and updates the peer
  *
  * @param client_t* client -> the client that changed channel
  *
@@ -355,8 +295,42 @@ void audio_channel__process_client_channel_join(client_t *client)
  */
 void audio_channel__process_client_disconnect(client_t *client)
 {
+    audio_channel__clear_local_mutes(client);
     audio_websocket__disconnect(client);
     audio_webrtc__process_client_disconnect(client);
+}
+
+/**
+ * @brief clears mute storage and removes references to a departing client slot
+ *
+ * @param client_t* client -> departing client
+ *
+ * @attention requires the clients write lock
+ *
+ * @return void
+ */
+void audio_channel__clear_local_mutes(client_t *client)
+{
+    uint64 i = 0;
+    client_t *receiver = NULL_POINTER;
+
+    if (client->local_audio_mutes != NULL_POINTER)
+    {
+        clib__null_memory(client->local_audio_mutes, client->local_audio_mutes_capacity);
+        memorymanager__free((nuint)client->local_audio_mutes);
+        client->local_audio_mutes = NULL_POINTER;
+        client->local_audio_mutes_capacity = 0;
+    }
+
+    // the next client to use this slot must not inherit mutes from other listeners
+    for (i = 0; i < g_server_settings.max_client_count; i++)
+    {
+        receiver = &g_clients_array[i];
+        if (client->client_id < receiver->local_audio_mutes_capacity)
+        {
+            receiver->local_audio_mutes[client->client_id] = FALSE;
+        }
+    }
 }
 
 /**
@@ -365,18 +339,18 @@ void audio_channel__process_client_disconnect(client_t *client)
  * @param uint64 sender_music_bot_client_id -> bot whose keys encrypt the frame
  * @param uint64 channel_id -> channel receiving the frame
  * @param uint64 sequence_number -> frame sequence whose low 16 bits are sent
- * @param ubyte* data -> Opus payload to relay
+ * @param uint8* data -> Opus payload to relay
  * @param uint64 data_length -> payload length in bytes
  * @param uint64 song_index -> playlist slot that produced the frame
  * @param uint64 song_generation -> slot generation used to reject removed or replaced songs
- * @note holds the clients, peers and channels read locks during relay
+ *
+ * @attention holds the clients, channels and WebRTC peers read locks during relay
  *
  * @return void
  */
-void audio_channel__send_music_bot_data(uint64 sender_music_bot_client_id, uint64 channel_id, uint64 sequence_number, ubyte *data, uint64 data_length, uint64 song_index, uint64 song_generation)
+void audio_channel__send_music_bot_data(uint64 sender_music_bot_client_id, uint64 channel_id, uint64 sequence_number, uint8 *data, uint64 data_length, uint64 song_index, uint64 song_generation)
 {
-    boole status = FALSE;
-    ubyte body[AUDIO_PACKET_MAX] = { 0 };
+    uint8 body[AUDIO_PACKET_MAX] = { 0 };
     music_bot_audio_keys_t *audio_keys = NULL_POINTER;
     crypto_key_t bot_key = { 0 };
     uint64 counter = 0;
@@ -390,11 +364,10 @@ void audio_channel__send_music_bot_data(uint64 sender_music_bot_client_id, uint6
 
     // take the read locks
     clib__read_lock(&g_clients_global_rwlock_guard);
-    clib__read_lock(&g_webrtc_peers_rwlock_guard);
     clib__read_lock(&g_channels_global_rwlock_guard);
+    clib__read_lock(&g_webrtc_peers_rwlock_guard);
 
-    // a queued music frame can retain an old channel id across a live shrink
-    // check the current array bound while the resize locks keep it stable
+    // recheck the channel index after a possible resize
     if (channel_id < g_server_settings.max_channel_count && g_server_settings.is_music_bot_audio_active == TRUE && g_channel_array[channel_id].is_existing == TRUE && g_channel_array[channel_id].is_audio_enabled == TRUE && g_clients_array[sender_music_bot_client_id].is_existing == TRUE && g_clients_array[sender_music_bot_client_id].is_music_bot == TRUE && song_index < MUSIC_BOT_MAX_FILE_COUNT && g_clients_array[sender_music_bot_client_id].music_bot_client_extension.songs[song_index].is_existing && g_clients_array[sender_music_bot_client_id].music_bot_client_extension.songs[song_index].generation == song_generation && g_clients_array[sender_music_bot_client_id].channel_id == channel_id)
     {
         // check the bot keys
@@ -404,36 +377,87 @@ void audio_channel__send_music_bot_data(uint64 sender_music_bot_client_id, uint6
             goto done;
         }
 
-        // the counter never resets between songs and starts at a random value: no counter block is reused
+        // keep the random counter advancing across songs to avoid reuse
         counter = ++audio_keys->packet_counter;
         crypto_media__write_body_header(body, sender_music_bot_client_id, counter);
 
         // write sequence and audio
-        body[12] = (ubyte)sequence_number;
-        body[13] = (ubyte)(sequence_number >> 8);
+        body[12] = (uint8)sequence_number;
+        body[13] = (uint8)(sequence_number >> 8);
         clib__memcpy(body + 14, data, data_length);
 
         // encrypt with each key
         for (i = 0; i < 4; i++)
         {
-            // music bots currently give clients four AES-256 keys. mark each
-            // key as that type before asking the encryption code to use it
+            // mark the four bot keys as AES with 256 bits each
             if (!crypto_metadata__key_init(&bot_key, CRYPTO_KEY_AES_256_CTR, audio_keys->keys[i], sizeof(audio_keys->keys[i])) || !crypto_media__apply_inner_layer(&bot_key, NULL_POINTER, sender_music_bot_client_id, counter, body + 12, data_length + 2))
             {
                 goto done;
             }
         }
 
-        // each receiver's connection-password layers are applied by crypto_media__encrypt_for_client
+        // apply each listener's connection encryption in crypto_media__encrypt_for_client
         _audio_channel_internal__relay(sender_music_bot_client_id, channel_id, body, data_length + 14, TRUE);
-    }
-    else
-    {
-        DBG_AUDIO_CHANNEL log_info("%s %llu %s", "music bot frame of client", sender_music_bot_client_id, "dropped: bot audio is off, the channel is missing or has no audio, or the bot is not in it");
     }
 done:
     // unlock the read locks
-    clib__unlock(&g_channels_global_rwlock_guard);
     clib__unlock(&g_webrtc_peers_rwlock_guard);
+    clib__unlock(&g_channels_global_rwlock_guard);
     clib__unlock(&g_clients_global_rwlock_guard);
+}
+
+/**
+ * @brief encrypts and sends audio separately for each listener
+ *
+ * @param uint64 sender_id -> original sender, excluded from the receivers
+ * @param uint64 channel_id -> channel whose clients may receive the audio
+ * @param const uint8* body -> sender header and audio contents still protected by the channel keys
+ * @param uint64 body_size -> number of bytes in body
+ * @param boole is_music -> TRUE for music bot audio, FALSE for voice
+ *
+ * @attention the caller holds the clients, channels and WebRTC peers read locks
+ *
+ * @return void
+ */
+static void _audio_channel_internal__relay(uint64 sender_id, uint64 channel_id, const uint8 *body, uint64 body_size, boole is_music)
+{
+    uint8 frame[WS_AUDIO_FRAME_MAX] = { 0 };
+    uint64 frame_size = 0;
+    uint64 i = 0;
+    client_t *receiver = NULL_POINTER;
+
+    // send to each receiver
+    for (i = 0; i < g_server_settings.max_client_count; i++)
+    {
+        receiver = &g_clients_array[i];
+
+        // skip clients without an audio connection
+        if (i == sender_id || receiver->is_existing == FALSE || receiver->is_authenticated == FALSE || receiver->is_idle == TRUE || receiver->is_music_bot == TRUE || receiver->channel_id != channel_id || receiver->audio_state == AUDIO_STATE__AUDIO_COMPLETELY_DISABLED)
+        {
+            continue;
+        }
+
+        // skip listeners who muted this sender
+        if (sender_id < receiver->local_audio_mutes_capacity && receiver->local_audio_mutes[sender_id] != FALSE)
+        {
+            continue;
+        }
+
+        // encrypt for the receiver
+        frame_size = crypto_media__encrypt_for_client(receiver, MEDIA_STREAM_AUDIO, body, body_size, frame, sizeof(frame));
+        if (frame_size == 0)
+        {
+            continue;
+        }
+
+        // send over its connection
+        if (receiver->is_audio_websocket_authenticated == TRUE)
+        {
+            audio_websocket__send(receiver, frame, frame_size, is_music);
+        }
+        else if (g_server_settings.is_audio_over_webrtc_allowed == TRUE)
+        {
+            audio_webrtc__send(i, frame, frame_size);
+        }
+    }
 }

@@ -1,23 +1,48 @@
+// this file edits saved server addresses and loads them into the connection form
+
 #include "ui/ui_layout.h"
 #include "ui/ui_connection.h"
 #include "ui/ui_bookmarks.h"
 #include "ui/ui_headers.h"
 #include "network/endpoint.h"
 
-static desktop_settings_t *g_bookmarks_settings;
-static int64 g_bookmarks_selected = -1;
-
-// declarations
+// static function declarations
 static void _ui_bookmarks_internal__text(const char *id, const char *text);
 static void _ui_bookmarks_internal__panel(const char *id, boole visible);
 static void _ui_bookmarks_internal__list(void);
 static void _ui_bookmarks_internal__choose(gui_event_t *event);
+static void _ui_bookmarks_internal__add(gui_event_t *event);
 static void _ui_bookmarks_internal__show(gui_event_t *event);
 static void _ui_bookmarks_internal__close(gui_event_t *event);
-static void _ui_bookmarks_internal__add(gui_event_t *event);
 static void _ui_bookmarks_internal__save(gui_event_t *event);
 static void _ui_bookmarks_internal__remove(gui_event_t *event);
 static void _ui_bookmarks_internal__use(gui_event_t *event);
+
+// file globals
+static desktop_settings_t *g_bookmarks_settings;
+static int64 g_bookmarks_selected = -1;
+
+/**
+ * @brief registers bookmark handlers before the native layout is parsed
+ *
+ * @param desktop_settings_t* settings -> GUI owned saved preferences
+ *
+ * @return void
+ */
+void desktop_ui_bookmarks__initialize(desktop_settings_t *settings)
+{
+    // store the settings
+    g_bookmarks_settings = settings;
+
+    // register the handlers
+    scene__register_handler("on_show_bookmarks", _ui_bookmarks_internal__show);
+    scene__register_handler("on_close_bookmarks", _ui_bookmarks_internal__close);
+    scene__register_handler("on_bookmark_choose", _ui_bookmarks_internal__choose);
+    scene__register_handler("on_bookmark_add", _ui_bookmarks_internal__add);
+    scene__register_handler("on_bookmark_save", _ui_bookmarks_internal__save);
+    scene__register_handler("on_bookmark_remove", _ui_bookmarks_internal__remove);
+    scene__register_handler("on_bookmark_use", _ui_bookmarks_internal__use);
+}
 
 /**
  * @brief copies plain text into a scene control
@@ -29,7 +54,9 @@ static void _ui_bookmarks_internal__use(gui_event_t *event);
  */
 static void _ui_bookmarks_internal__text(const char *id, const char *text)
 {
-    gui_node_t *node = scene__find_by_id((char *)id);
+    gui_node_t *node = NULL_POINTER;
+
+    node = scene__find_by_id((char *)id);
 
     // set the new text
     if (node)
@@ -48,7 +75,9 @@ static void _ui_bookmarks_internal__text(const char *id, const char *text)
  */
 static void _ui_bookmarks_internal__panel(const char *id, boole visible)
 {
-    gui_node_t *node = scene__find_by_id((char *)id);
+    gui_node_t *node = NULL_POINTER;
+
+    node = scene__find_by_id((char *)id);
 
     // change the visibility
     if (node)
@@ -59,10 +88,7 @@ static void _ui_bookmarks_internal__panel(const char *id, boole visible)
             desktop_ui_layout__raise(node);
         }
     }
-#ifdef _WIN32
-    // request a redraw
-    platform_win32__request_render();
-#endif
+    DESKTOP_UI_REQUEST_RENDER();
 }
 
 /**
@@ -72,10 +98,12 @@ static void _ui_bookmarks_internal__panel(const char *id, boole visible)
  */
 static void _ui_bookmarks_internal__list(void)
 {
-    gui_node_t *parent = scene__find_by_id("bookmark-list");
+    gui_node_t *parent = NULL_POINTER;
     gui_node_t *node = NULL_POINTER;
     gui_node_t *next = NULL_POINTER;
     int64 index = 0;
+
+    parent = scene__find_by_id("bookmark-list");
 
     // check the bookmark list
     if (!parent)
@@ -85,16 +113,16 @@ static void _ui_bookmarks_internal__list(void)
 
     // remove the old rows
     node = parent->first_child;
-    parent->first_child = NULL;
-    parent->last_child = NULL;
+    parent->first_child = NULL_POINTER;
+    parent->last_child = NULL_POINTER;
     parent->child_count = 0;
 
     // free the old rows
     while (node)
     {
         next = node->next_sibling;
-        node->parent = NULL;
-        node->next_sibling = NULL;
+        node->parent = NULL_POINTER;
+        node->next_sibling = NULL_POINTER;
         scene__node_free(node);
         node = next;
     }
@@ -119,10 +147,7 @@ static void _ui_bookmarks_internal__list(void)
     {
         node->state = g_bookmarks_selected < 0 ? GUI_NODE_STATE__DISABLED : GUI_NODE_STATE__DEFAULT;
     }
-#ifdef _WIN32
-    // request a redraw
-    platform_win32__request_render();
-#endif
+    DESKTOP_UI_REQUEST_RENDER();
 }
 
 /**
@@ -134,7 +159,9 @@ static void _ui_bookmarks_internal__list(void)
  */
 static void _ui_bookmarks_internal__choose(gui_event_t *event)
 {
-    int64 index = event && event->sender ? (nint)event->sender->user_data - 1 : -1;
+    int64 index = 0;
+
+    index = event && event->sender ? (nint)event->sender->user_data - 1 : -1;
 
     // check the row index
     if (index < 0 || index >= g_bookmarks_settings->bookmark_count)
@@ -162,6 +189,7 @@ static void _ui_bookmarks_internal__choose(gui_event_t *event)
 static void _ui_bookmarks_internal__add(gui_event_t *event)
 {
     char address[1024] = { 0 };
+
     (void)event;
 
     // read the current address
@@ -203,6 +231,7 @@ static void _ui_bookmarks_internal__show(gui_event_t *event)
 static void _ui_bookmarks_internal__close(gui_event_t *event)
 {
     (void)event;
+
     _ui_bookmarks_internal__panel("bookmarks-panel", FALSE);
 }
 
@@ -215,12 +244,18 @@ static void _ui_bookmarks_internal__close(gui_event_t *event)
  */
 static void _ui_bookmarks_internal__save(gui_event_t *event)
 {
-    desktop_settings_t settings = *g_bookmarks_settings;
+    desktop_settings_t settings = { 0 };
     desktop_bookmark_t bookmark = { 0 };
-    gui_node_t *name = scene__find_by_id("bookmark-name");
-    gui_node_t *address = scene__find_by_id("bookmark-address");
-    int64 index = g_bookmarks_selected;
+    gui_node_t *name = NULL_POINTER;
+    gui_node_t *address = NULL_POINTER;
+    int64 index = 0;
+
     (void)event;
+
+    settings = *g_bookmarks_settings;
+    name = scene__find_by_id("bookmark-name");
+    address = scene__find_by_id("bookmark-address");
+    index = g_bookmarks_selected;
 
     // check name and address
     if (!name || !address || !clib__string_copy(bookmark.name, sizeof(bookmark.name), name->text) || !clib__string_copy(bookmark.address, sizeof(bookmark.address), address->text) || !desktop_settings__valid_bookmark(&bookmark))
@@ -255,6 +290,7 @@ static void _ui_bookmarks_internal__save(gui_event_t *event)
     g_bookmarks_selected = index;
     _ui_bookmarks_internal__list();
     _ui_bookmarks_internal__text("bookmark-result", "Bookmark saved.");
+    DBG_DESKTOP_LOG("Bookmark saved.");
 label_finished:
     // clear the settings copy
     clib__null_memory(&settings, sizeof(settings));
@@ -269,9 +305,13 @@ label_finished:
  */
 static void _ui_bookmarks_internal__remove(gui_event_t *event)
 {
-    desktop_settings_t settings = *g_bookmarks_settings;
-    int64 index = g_bookmarks_selected;
+    desktop_settings_t settings = { 0 };
+    int64 index = 0;
+
     (void)event;
+
+    settings = *g_bookmarks_settings;
+    index = g_bookmarks_selected;
 
     // check the selection
     if (index < 0 || index >= settings.bookmark_count)
@@ -296,8 +336,9 @@ static void _ui_bookmarks_internal__remove(gui_event_t *event)
 
     // use the saved settings
     *g_bookmarks_settings = settings;
-    _ui_bookmarks_internal__add(NULL);
+    _ui_bookmarks_internal__add(NULL_POINTER);
     _ui_bookmarks_internal__text("bookmark-result", "Bookmark removed.");
+    DBG_DESKTOP_LOG("Bookmark removed.");
 label_finished:
     // clear the settings copy
     clib__null_memory(&settings, sizeof(settings));
@@ -313,12 +354,15 @@ label_finished:
 static void _ui_bookmarks_internal__use(gui_event_t *event)
 {
     desktop_bookmark_t bookmark = { 0 };
-    gui_node_t *address = scene__find_by_id("bookmark-address");
+    gui_node_t *address = NULL_POINTER;
     char current[1024] = { 0 };
     desktop_endpoint_t previous = { 0 };
     desktop_endpoint_t selected = { 0 };
     boole different = FALSE;
+
     (void)event;
+
+    address = scene__find_by_id("bookmark-address");
 
     // check the address
     clib__string_copy(bookmark.name, sizeof(bookmark.name), "Connection");
@@ -348,26 +392,4 @@ static void _ui_bookmarks_internal__use(gui_event_t *event)
     _ui_bookmarks_internal__text("login-result", "Address selected. Enter server encryption keys if needed, then choose Connect.");
     _ui_bookmarks_internal__panel("bookmarks-panel", FALSE);
     _ui_bookmarks_internal__panel("connection-panel", TRUE);
-}
-
-/**
- * @brief registers bookmark handlers before the native layout is parsed
- *
- * @param desktop_settings_t* settings -> GUI owned saved preferences
- *
- * @return void
- */
-void desktop_ui_bookmarks__initialize(desktop_settings_t *settings)
-{
-    // store the settings
-    g_bookmarks_settings = settings;
-
-    // register the handlers
-    scene__register_handler("on_show_bookmarks", _ui_bookmarks_internal__show);
-    scene__register_handler("on_close_bookmarks", _ui_bookmarks_internal__close);
-    scene__register_handler("on_bookmark_choose", _ui_bookmarks_internal__choose);
-    scene__register_handler("on_bookmark_add", _ui_bookmarks_internal__add);
-    scene__register_handler("on_bookmark_save", _ui_bookmarks_internal__save);
-    scene__register_handler("on_bookmark_remove", _ui_bookmarks_internal__remove);
-    scene__register_handler("on_bookmark_use", _ui_bookmarks_internal__use);
 }

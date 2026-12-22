@@ -2,9 +2,9 @@
 
 This is the body reference for every current client request and server response in the chat JSON protocol. Each type has its own complete JSON example and field table. Server announcements use the same response bodies documented here. Types with the same spelling in both directions have separate entries.
 
-The reference covers 82 client request types, 93 server response types (including the dormant `channel_chat_picture` serializer), the encrypted transport wrapper, and the JSON carried inside encrypted content. Binary media frames, local worker messages and saved configuration files are separate formats.
+The reference covers 84 client request types, 97 server response types (including the dormant `channel_chat_picture` serializer), the encrypted transport wrapper, and the JSON carried inside encrypted content. Binary media frames, local worker messages and saved configuration files are separate formats.
 
-**Direct-message content, including edits sent by the updated client, is end-to-end encrypted and is not visible to the server.** The server can read the outer routing fields and the encrypted `value` string, but not the plaintext inside it. Decrypted content examples in this document describe client-side data. The insecure legacy edit command is identified separately under [Server visibility of direct-message bodies](#server-visibility-of-direct-message-bodies).
+**Direct-message content, including edits sent by the updated client, is end-to-end encrypted and is not visible to the server.** The server sees the outer routing fields, the declared `purpose` and the encrypted `value` string. The recipient decrypts the message content. Decrypted content examples in this document describe client-side data. The insecure legacy edit command is identified separately under [Server visibility of direct-message bodies](#server-visibility-of-direct-message-bodies).
 
 ## Reading the examples
 
@@ -382,12 +382,14 @@ This response uses the plaintext `message` wrapper rather than the encrypted tra
         "is_link_preview_allowed": true,
         "is_file_upload_allowed": true,
         "is_chat_picture_allowed": true,
+        "is_private_messaging_allowed": true,
+        "chat_picture_scope": "all",
         "is_blocking_direct_chat_pictures_active": true,
         "is_blocking_direct_chat_files_active": true,
         "is_blocking_channel_chat_pictures_active": true,
         "is_blocking_channel_chat_files_active": true,
-        "channel_key_reuse_join_min_clients": 30,
-        "channel_key_reuse_leave_min_clients": 30,
+        "channel_key_reuse_join_min_clients": 50,
+        "channel_key_reuse_leave_min_clients": 100,
         "avatar_max_size": 92160,
         "icon_max_size": 30000,
         "file_upload_max_size": 10485760,
@@ -423,6 +425,8 @@ This response uses the plaintext `message` wrapper rather than the encrypted tra
 | `message.is_link_preview_allowed` | boolean | Required | Whether URL previews are enabled. |
 | `message.is_file_upload_allowed` | boolean | Required | Whether chat file uploads are enabled. |
 | `message.is_chat_picture_allowed` | boolean | Required | Whether chat picture uploads are enabled. |
+| `message.is_private_messaging_allowed` | boolean | Required | Whether private messaging is enabled on this server. |
+| `message.chat_picture_scope` | string | Required | Where pictures may be sent when `is_chat_picture_allowed` is true. Use `"all"` for both destinations, `"channel"` for channels only or `"private"` for direct messages only. The scope cannot override the main switch. |
 | `message.is_blocking_direct_chat_pictures_active` | boolean | Required | Whether recipient blocking preferences are active for direct-chat pictures. |
 | `message.is_blocking_direct_chat_files_active` | boolean | Required | Whether recipient blocking preferences are active for direct-chat files. |
 | `message.is_blocking_channel_chat_pictures_active` | boolean | Required | Whether recipient blocking preferences are active for channel-chat pictures. |
@@ -637,6 +641,7 @@ This body has no `is_idle`, `is_streaming_song`, `is_streaming_video` or `song_n
 | Server response | [`channel_list`](#server-response-channel_list) |
 | Server response | [`channel_create`](#server-response-channel_create) |
 | Server response | [`channel_edit`](#server-response-channel_edit) |
+| Server response | [`channel_description`](#server-response-channel_description) |
 | Server response | [`channel_join`](#server-response-channel_join) |
 | Server response | [`channel_maintainer_id`](#server-response-channel_maintainer_id) |
 | Server response | [`channel_delete`](#server-response-channel_delete) |
@@ -668,7 +673,10 @@ This body has no `is_idle`, `is_streaming_song`, `is_streaming_video` or `song_n
         "required_talk_power": 25,
         "required_message_power": 25,
         "required_picture_power": 25,
-        "required_stream_power": 25
+        "required_stream_power": 25,
+        "required_file_power": 25,
+        "required_view_power": 25,
+        "required_create_power": 25
     }
 }
 ```
@@ -715,7 +723,10 @@ This body has no `is_idle`, `is_streaming_song`, `is_streaming_video` or `song_n
         "required_talk_power": 25,
         "required_message_power": 25,
         "required_picture_power": 25,
-        "required_stream_power": 25
+        "required_stream_power": 25,
+        "required_file_power": 25,
+        "required_view_power": 25,
+        "required_create_power": 25
     }
 }
 ```
@@ -926,6 +937,7 @@ Each entry omits `maintainer_id`, `channel_creator_id`, passwords and encryption
                 "parent_channel_id": 0,
                 "name": "General",
                 "description": "General discussion",
+                "is_description_hidden": false,
                 "is_using_password": false,
                 "is_audio_enabled": true,
                 "is_video_stream_enabled": true,
@@ -939,7 +951,10 @@ Each entry omits `maintainer_id`, `channel_creator_id`, passwords and encryption
                 "required_talk_power": 25,
                 "required_message_power": 25,
                 "required_picture_power": 25,
-                "required_stream_power": 25
+                "required_stream_power": 25,
+                "required_file_power": 25,
+                "required_view_power": 25,
+                "required_create_power": 25
             }
         ]
     }
@@ -988,6 +1003,7 @@ Each entry omits `maintainer_id`, `channel_creator_id`, passwords and encryption
         "parent_channel_id": 0,
         "name": "General",
         "description": "General discussion",
+        "is_description_hidden": false,
         "is_using_password": false,
         "is_audio_enabled": true,
         "is_video_stream_enabled": true,
@@ -1002,6 +1018,9 @@ Each entry omits `maintainer_id`, `channel_creator_id`, passwords and encryption
         "required_message_power": 25,
         "required_picture_power": 25,
         "required_stream_power": 25,
+        "required_file_power": 25,
+        "required_view_power": 25,
+        "required_create_power": 25,
         "maintainer_id": 7,
         "channel_creator_id": 7
     }
@@ -1053,6 +1072,7 @@ This body uses `channel_name` and `channel_description`. It has no parent, root,
         "channel_editor_id": 7,
         "channel_name": "General",
         "channel_description": "General discussion",
+        "is_description_hidden": false,
         "is_using_password": false,
         "is_audio_enabled": true,
         "is_video_stream_enabled": true,
@@ -1064,7 +1084,10 @@ This body uses `channel_name` and `channel_description`. It has no parent, root,
         "required_talk_power": 25,
         "required_message_power": 25,
         "required_picture_power": 25,
-        "required_stream_power": 25
+        "required_stream_power": 25,
+        "required_file_power": 25,
+        "required_view_power": 25,
+        "required_create_power": 25
     }
 }
 ```
@@ -1343,6 +1366,7 @@ Sent to one client when what it may read of a channel changed without an edit of
 | Client request | [`typing_indicator_request`](#client-request-typing_indicator_request) |
 | Client request | [`resolve_url`](#client-request-resolve_url) |
 | Server response | [`server_chat_message_id_for_local_message_id`](#server-response-server_chat_message_id_for_local_message_id) |
+| Server response | [`offline_chat_message_result`](#server-response-offline_chat_message_result) |
 | Server response | [`direct_chat_message`](#server-response-direct_chat_message) |
 | Server response | [`channel_chat_message`](#server-response-channel_chat_message) |
 | Server response | [`offline_chat_message`](#server-response-offline_chat_message) |
@@ -1363,6 +1387,7 @@ Sent to one client when what it may read of a channel changed without an edit of
     "message":
     {
         "type": "direct_chat_message",
+        "purpose": "conversation",
         "value": "{\"message_keys\":\"<RSA-encrypted keys>\",\"message_value\":\"{\\\"iv\\\":\\\"<base64 IV>\\\",\\\"data\\\":\\\"<base64 ciphertext>\\\"}\"}",
         "receiver_id": 8,
         "local_message_id": 41
@@ -1414,6 +1439,7 @@ Sent to one client when what it may read of a channel changed without an edit of
     "message":
     {
         "type": "offline_chat_message",
+        "local_message_id": 81,
         "recipient_identity_hash": "<base64 identity hash>",
         "value": "{\"message_keys\":\"<RSA-encrypted keys>\",\"message_value\":\"{\\\"iv\\\":\\\"<base64 IV>\\\",\\\"data\\\":\\\"<base64 ciphertext>\\\"}\"}"
     }
@@ -1425,6 +1451,7 @@ Sent to one client when what it may read of a channel changed without an edit of
 | Field | JSON type | Presence | Body value |
 | --- | --- | --- | --- |
 | `message.type` | string | Required | Literal `"offline_chat_message"`. |
+| `message.local_message_id` | number | Optional | Whole number from `0` to `9007199254740991`. Choose an ID to match the result to your pending message. The reply uses `0` if omitted. |
 | `message.recipient_identity_hash` | string | Required | Nonempty stored recipient identity hash; fewer than 64 UTF-8 characters. |
 | `message.value` | string | Required | Serialized end-to-end encrypted direct-content object for the stored recipient. The server stores ciphertext, not readable message content. Nonempty and fewer than 8192 UTF-8 characters. |
 
@@ -1603,6 +1630,31 @@ For `receiver_type: "user"`, this legacy request requires private messaging to b
 | `message.server_chat_message_id` | number | Required | Server-assigned chat message ID, serialized as a JSON number. |
 | `message.local_message_id` | number | Required | Sender-assigned local message ID. This is a JSON number, separate from the server message ID. |
 
+### Server response: `offline_chat_message_result`
+
+When you send a message to a saved identity, `queued` confirms storage for later delivery. It does not confirm that the recipient has read the message. If the recipient signed in while you were writing, `online` means the server did not queue the message.
+
+**Body**
+
+```json
+{
+    "message":
+    {
+        "type": "offline_chat_message_result",
+        "local_message_id": 81,
+        "result": "queued"
+    }
+}
+```
+
+**Fields**
+
+| Field | JSON type | Presence | Body value |
+| --- | --- | --- | --- |
+| `message.type` | string | Required | Literal `"offline_chat_message_result"`. |
+| `message.local_message_id` | number | Required | The submitted local ID, or `0` if omitted. |
+| `message.result` | string | Required | `queued`, `online`, `not_allowed` (policy or permission), `invalid` (invalid body), or `storage_unavailable` (the server could not queue the message). |
+
 ### Server response: `direct_chat_message`
 
 **Server visibility:** the server supplies `sender_username`, `sender_id` and `server_chat_message_id` and forwards the sender's encrypted `value` unchanged. This response contains no decrypted direct-message text.
@@ -1614,6 +1666,7 @@ For `receiver_type: "user"`, this legacy request requires private messaging to b
     "message":
     {
         "type": "direct_chat_message",
+        "purpose": "conversation",
         "value": "{\"message_keys\":\"<RSA-encrypted keys>\",\"message_value\":\"{\\\"iv\\\":\\\"<base64 IV>\\\",\\\"data\\\":\\\"<base64 ciphertext>\\\"}\"}",
         "sender_username": "Alice",
         "sender_id": 7,
@@ -1871,6 +1924,7 @@ For `receiver_type: "user"`, this legacy request requires private messaging to b
 | Server response | [`direct_chat_file_metadata`](#server-response-direct_chat_file_metadata) |
 | Server response | [`channel_chat_file_metadata`](#server-response-channel_chat_file_metadata) |
 | Server response | [`file_receive_chunk`](#server-response-file_receive_chunk) |
+| Server response | [`file_receive_cancelled`](#server-response-file_receive_cancelled) |
 | Server response | [`file_receive_completed`](#server-response-file_receive_completed) |
 | Server response | [`channel_chat_picture`](#server-response-channel_chat_picture) |
 
@@ -2088,7 +2142,7 @@ No additional body fields.
 | Field | JSON type | Presence | Body value |
 | --- | --- | --- | --- |
 | `message.type` | string | Required | Literal `"file_send_error"`. |
-| `message.reason` | string | Required | Current codes: `file_too_large`, `file_uploads_disabled`, `insufficient_permissions`, `server_ram_budget_reached`, `server_busy`, `receiver_unavailable`, `receiver_blocked_attachment`, `private_messages_disabled`. |
+| `message.reason` | string | Required | Current codes: `file_too_large`, `file_uploads_disabled`, `insufficient_permissions`, `server_ram_budget_reached`, `server_busy`, `receiver_unavailable`, `receiver_blocked_attachment`, `private_messages_disabled`, `chat_pictures_disabled`, `invalid_upload_intent`, `channel_changed`. |
 | `message.local_message_id` | number | Required | Associated local message ID; can be `0` when unavailable. |
 | `message.file_upload_max_size` | number | Required | Current chat-file size limit in bytes. |
 
@@ -2253,6 +2307,29 @@ No additional body fields.
 | `message.value` | string | Required | One string segment of the encrypted/encoded attachment. |
 | `message.sender_id` | number | Required | Client ID of the author. |
 | `message.server_chat_message_id` | number | Required | Server-assigned chat message ID, serialized as a JSON number. |
+
+### Server response: `file_receive_cancelled`
+
+If you have already received part of a picture or file, discard the partial transfer with this server message ID. Leave other transfers in progress. This is a cancellation, so do not treat the buffered chunks as a complete attachment.
+
+**Body**
+
+```json
+{
+    "message":
+    {
+        "type": "file_receive_cancelled",
+        "server_chat_message_id": 42
+    }
+}
+```
+
+**Fields**
+
+| Field | JSON type | Presence | Body value |
+| --- | --- | --- | --- |
+| `message.type` | string | Required | Literal `"file_receive_cancelled"`. |
+| `message.server_chat_message_id` | number | Required | Matches the affected `file_receive_chunk` messages. |
 
 ### Server response: `file_receive_completed`
 
@@ -2635,10 +2712,13 @@ No additional body fields.
 | Server response | [`group_add_to_client`](#server-response-group_add_to_client) |
 | Server response | [`remove_group_from_client`](#server-response-remove_group_from_client) |
 | Server response | [`group_icon_changed`](#server-response-group_icon_changed) |
+| Server response | [`groups_saved`](#server-response-groups_saved) |
 | Server response | [`group_permissions_changed`](#server-response-group_permissions_changed) |
 | Server response | [`identity_list`](#server-response-identity_list) |
 
 ### Client request: `admin_password`
+
+If the server disables password login, the lock remains visible and the server rejects this request even when the password matches. An identity with saved Admin access can still open the settings.
 
 **Body**
 
@@ -2661,6 +2741,8 @@ No additional body fields.
 
 ### Client request: `change_admin_password`
 
+Password login must be enabled and the caller must have `change_admin_password`. This request changes the password directly. The settings editor can also submit `new_admin_password` in [save_server_settings](#client-request-save_server_settings).
+
 **Body**
 
 ```json
@@ -2678,7 +2760,7 @@ No additional body fields.
 | Field | JSON type | Presence | Body value |
 | --- | --- | --- | --- |
 | `message.type` | string | Required | Literal `"change_admin_password"`. |
-| `message.value` | string | Required | Replacement administrator password; nonempty, at most 50 UTF-8 bytes. |
+| `message.value` | string | Required | Replacement administrator password. Use at least 10 Unicode characters and at most 50 UTF-8 bytes. |
 
 ### Client request: `add_group_to_client`
 
@@ -2797,9 +2879,11 @@ No additional body fields.
 
 ### Client request: `set_group_permissions`
 
+Only full administrators can change the decisions or Grant values for `change_admin_password` and `manage_admin_password_login`. Preserve these rows when editing an unrelated permission.
+
 Each action is a stored string decision; numeric powers and `grants` are whole numbers from 0 through 1000. Input is a complete replacement definition: omitted actions, powers and grant thresholds take their defaults. Unknown names are invalid. The full list of supported members is expanded below.
 
-This body supports all [53 server action permissions](permission-reference.md#complete-server-action-list) and [15 server power/protection fields](permission-reference.md#powers-and-protection). Their meanings and the [complete Grant/flag scope](permission-reference.md#complete-grant-and-flag-scope) are listed in the permission reference. Channel-group names are a separate subset and are documented with `edit_channel_group`.
+This body supports all [60 server action permissions](permission-reference.md#complete-server-action-list) and [26 server power/protection fields](permission-reference.md#powers-and-protection). Their meanings and the [complete Grant/flag scope](permission-reference.md#complete-grant-and-flag-scope) are listed in the permission reference. Channel-group names are a separate subset and are documented with `edit_channel_group`.
 
 **Body**
 
@@ -2864,6 +2948,13 @@ This body supports all [53 server action permissions](permission-reference.md#co
             "delete_channel_groups": "default",
             "view_client_connection_time": "default",
             "bypass_channel_password": "default",
+            "send_direct_messages": "default",
+            "send_channel_messages": "default",
+            "send_pokes": "default",
+            "view_channel_members": "default",
+            "view_channel_descriptions": "default",
+            "change_admin_password": "default",
+            "manage_admin_password_login": "default",
             "kick_power": 0,
             "kick_protection": 0,
             "ban_power": 0,
@@ -2879,6 +2970,17 @@ This body supports all [53 server action permissions](permission-reference.md#co
             "moderation_power": 0,
             "moderation_protection": 0,
             "permission_edit_power": 0,
+            "direct_message_power": 25,
+            "direct_message_protection": 0,
+            "direct_picture_power": 25,
+            "direct_picture_protection": 0,
+            "direct_file_power": 25,
+            "direct_file_protection": 0,
+            "poke_power": 25,
+            "poke_protection": 0,
+            "channel_file_power": 25,
+            "channel_view_power": 25,
+            "channel_create_power": 25,
             "grants":
             {
                 "create_channel": 1000,
@@ -2934,6 +3036,13 @@ This body supports all [53 server action permissions](permission-reference.md#co
                 "delete_channel_groups": 1000,
                 "view_client_connection_time": 1000,
                 "bypass_channel_password": 1000,
+                "send_direct_messages": 1000,
+                "send_channel_messages": 1000,
+                "send_pokes": 1000,
+                "view_channel_members": 1000,
+                "view_channel_descriptions": 1000,
+                "change_admin_password": 1000,
+                "manage_admin_password_login": 1000,
                 "kick_power": 1000,
                 "kick_protection": 1000,
                 "ban_power": 1000,
@@ -2948,7 +3057,18 @@ This body supports all [53 server action permissions](permission-reference.md#co
                 "move_protection": 1000,
                 "moderation_power": 1000,
                 "moderation_protection": 1000,
-                "permission_edit_power": 1000
+                "permission_edit_power": 1000,
+                "direct_message_power": 1000,
+                "direct_message_protection": 1000,
+                "direct_picture_power": 1000,
+                "direct_picture_protection": 1000,
+                "direct_file_power": 1000,
+                "direct_file_protection": 1000,
+                "poke_power": 1000,
+                "poke_protection": 1000,
+                "channel_file_power": 1000,
+                "channel_view_power": 1000,
+                "channel_create_power": 1000
             },
             "flags":
             {
@@ -3023,6 +3143,13 @@ This body supports all [53 server action permissions](permission-reference.md#co
 | `message.permissions.delete_channel_groups` | string | Optional; defaults to default | Stored permission for `delete_channel_groups`. Exactly `"grant"`, `"deny"` or `"default"`. |
 | `message.permissions.view_client_connection_time` | string | Optional; defaults to default | Stored permission for `view_client_connection_time`. Exactly `"grant"`, `"deny"` or `"default"`. |
 | `message.permissions.bypass_channel_password` | string | Optional; defaults to default | Stored permission for `bypass_channel_password`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.permissions.send_direct_messages` | string | Optional; defaults to default | Stored permission for `send_direct_messages`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.permissions.send_channel_messages` | string | Optional; defaults to default | Stored permission for `send_channel_messages`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.permissions.send_pokes` | string | Optional; defaults to default | Stored permission for `send_pokes`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.permissions.view_channel_members` | string | Optional; defaults to default | Stored permission for `view_channel_members`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.permissions.view_channel_descriptions` | string | Optional; defaults to default | Stored permission for `view_channel_descriptions`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.permissions.change_admin_password` | string | Optional; defaults to default | Stored permission for `change_admin_password`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.permissions.manage_admin_password_login` | string | Optional; defaults to default | Stored permission for `manage_admin_password_login`. Exactly `"grant"`, `"deny"` or `"default"`. |
 | `message.permissions.kick_power` | number | Optional; defaults to 0 | Power to kick a client from the server. Whole number `0`–`1000`. |
 | `message.permissions.kick_protection` | number | Optional; defaults to 0 | Protection against being kicked from the server. Whole number `0`–`1000`. |
 | `message.permissions.ban_power` | number | Optional; defaults to 0 | Power to ban a client from the server. Whole number `0`–`1000`. |
@@ -3038,6 +3165,17 @@ This body supports all [53 server action permissions](permission-reference.md#co
 | `message.permissions.moderation_power` | number | Optional; defaults to 0 | Power to moderate another client. Whole number `0`–`1000`. |
 | `message.permissions.moderation_protection` | number | Optional; defaults to 0 | Protection against client moderation. Whole number `0`–`1000`. |
 | `message.permissions.permission_edit_power` | number | Optional; defaults to 0 | Power to edit permission definitions. Whole number `0`–`1000`. |
+| `message.permissions.direct_message_power` | number | Optional; defaults to 25 | Power to send direct text to another user. Whole number from `0` through `1000`. |
+| `message.permissions.direct_message_protection` | number | Optional; defaults to 0 | Minimum direct message power another user needs to send direct text to this user. Whole number from `0` through `1000`. |
+| `message.permissions.direct_picture_power` | number | Optional; defaults to 25 | Power to send a picture to another user. Whole number from `0` through `1000`. |
+| `message.permissions.direct_picture_protection` | number | Optional; defaults to 0 | Minimum direct picture power another user needs to send this user a picture. Whole number from `0` through `1000`. |
+| `message.permissions.direct_file_power` | number | Optional; defaults to 25 | Power to send a file to another user. Whole number from `0` through `1000`. |
+| `message.permissions.direct_file_protection` | number | Optional; defaults to 0 | Minimum direct file power another user needs to send this user a file. Whole number from `0` through `1000`. |
+| `message.permissions.poke_power` | number | Optional; defaults to 25 | Power to poke another user. Whole number from `0` through `1000`. |
+| `message.permissions.poke_protection` | number | Optional; defaults to 0 | Minimum poke power another user needs to poke this user. Whole number from `0` through `1000`. |
+| `message.permissions.channel_file_power` | number | Optional; defaults to 25 | Must meet the channel requirement to send a file into the channel. Whole number from `0` through `1000`. |
+| `message.permissions.channel_view_power` | number | Optional; defaults to 25 | Must meet the channel requirement to see a channel's members and description from outside. Whole number from `0` through `1000`. |
+| `message.permissions.channel_create_power` | number | Optional; defaults to 25 | Must meet the requirement of the parent channel to create a channel directly inside it. Whole number from `0` through `1000`. |
 | `message.permissions.grants` | object | Optional; omitted thresholds default to 1000 | Editing thresholds keyed by each supported action or power name; values are whole numbers `0`–`1000`. |
 | `message.permissions.grants.create_channel` | number | Optional; defaults to 1000 | Editing threshold for `create_channel`. |
 | `message.permissions.grants.create_temp_channel` | number | Optional; defaults to 1000 | Editing threshold for `create_temp_channel`. |
@@ -3092,6 +3230,13 @@ This body supports all [53 server action permissions](permission-reference.md#co
 | `message.permissions.grants.delete_channel_groups` | number | Optional; defaults to 1000 | Editing threshold for `delete_channel_groups`. |
 | `message.permissions.grants.view_client_connection_time` | number | Optional; defaults to 1000 | Editing threshold for `view_client_connection_time`. |
 | `message.permissions.grants.bypass_channel_password` | number | Optional; defaults to 1000 | Editing threshold for `bypass_channel_password`. |
+| `message.permissions.grants.send_direct_messages` | number | Optional; defaults to 1000 | Editing threshold for `send_direct_messages`. |
+| `message.permissions.grants.send_channel_messages` | number | Optional; defaults to 1000 | Editing threshold for `send_channel_messages`. |
+| `message.permissions.grants.send_pokes` | number | Optional; defaults to 1000 | Editing threshold for `send_pokes`. |
+| `message.permissions.grants.view_channel_members` | number | Optional; defaults to 1000 | Editing threshold for `view_channel_members`. |
+| `message.permissions.grants.view_channel_descriptions` | number | Optional; defaults to 1000 | Editing threshold for `view_channel_descriptions`. |
+| `message.permissions.grants.change_admin_password` | number | Optional; defaults to 1000 | Editing threshold for `change_admin_password`. |
+| `message.permissions.grants.manage_admin_password_login` | number | Optional; defaults to 1000 | Editing threshold for `manage_admin_password_login`. |
 | `message.permissions.grants.kick_power` | number | Optional; defaults to 1000 | Editing threshold for `kick_power`. |
 | `message.permissions.grants.kick_protection` | number | Optional; defaults to 1000 | Editing threshold for `kick_protection`. |
 | `message.permissions.grants.ban_power` | number | Optional; defaults to 1000 | Editing threshold for `ban_power`. |
@@ -3107,6 +3252,17 @@ This body supports all [53 server action permissions](permission-reference.md#co
 | `message.permissions.grants.moderation_power` | number | Optional; defaults to 1000 | Editing threshold for `moderation_power`. |
 | `message.permissions.grants.moderation_protection` | number | Optional; defaults to 1000 | Editing threshold for `moderation_protection`. |
 | `message.permissions.grants.permission_edit_power` | number | Optional; defaults to 1000 | Editing threshold for `permission_edit_power`. |
+| `message.permissions.grants.direct_message_power` | number | Optional; defaults to 1000 | Editing threshold for `direct_message_power`. |
+| `message.permissions.grants.direct_message_protection` | number | Optional; defaults to 1000 | Editing threshold for `direct_message_protection`. |
+| `message.permissions.grants.direct_picture_power` | number | Optional; defaults to 1000 | Editing threshold for `direct_picture_power`. |
+| `message.permissions.grants.direct_picture_protection` | number | Optional; defaults to 1000 | Editing threshold for `direct_picture_protection`. |
+| `message.permissions.grants.direct_file_power` | number | Optional; defaults to 1000 | Editing threshold for `direct_file_power`. |
+| `message.permissions.grants.direct_file_protection` | number | Optional; defaults to 1000 | Editing threshold for `direct_file_protection`. |
+| `message.permissions.grants.poke_power` | number | Optional; defaults to 1000 | Editing threshold for `poke_power`. |
+| `message.permissions.grants.poke_protection` | number | Optional; defaults to 1000 | Editing threshold for `poke_protection`. |
+| `message.permissions.grants.channel_file_power` | number | Optional; defaults to 1000 | Editing threshold for `channel_file_power`. |
+| `message.permissions.grants.channel_view_power` | number | Optional; defaults to 1000 | Editing threshold for `channel_view_power`. |
+| `message.permissions.grants.channel_create_power` | number | Optional; defaults to 1000 | Editing threshold for `channel_create_power`. |
 | `message.permissions.flags` | object | Optional | Optional flags keyed by supported action/power names. Only nonzero flag sets are emitted. Unsupported flag names, including `skip` where unavailable, are invalid even when false. |
 | `message.permissions.flags.create_channel` | object | Optional; only nonzero flag sets are emitted | Flag object for `create_channel`. An action needs an explicit non-default decision. |
 | `message.permissions.flags.create_channel.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
@@ -3223,7 +3379,21 @@ This body supports all [53 server action permissions](permission-reference.md#co
 | `message.permissions.flags.view_client_connection_time` | object | Optional; only nonzero flag sets are emitted | Flag object for `view_client_connection_time`. An action needs an explicit non-default decision. |
 | `message.permissions.flags.view_client_connection_time.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
 | `message.permissions.flags.bypass_channel_password` | object | Optional; only nonzero flag sets are emitted | Flag object for `bypass_channel_password`. An action needs an explicit non-default decision. |
+| `message.permissions.flags.send_direct_messages` | object | Optional; only nonzero flag sets are emitted | Flag object for `send_direct_messages`. An action needs an explicit non-default decision. |
+| `message.permissions.flags.send_channel_messages` | object | Optional; only nonzero flag sets are emitted | Flag object for `send_channel_messages`. An action needs an explicit non-default decision. |
+| `message.permissions.flags.send_pokes` | object | Optional; only nonzero flag sets are emitted | Flag object for `send_pokes`. An action needs an explicit non-default decision. |
+| `message.permissions.flags.view_channel_members` | object | Optional; only nonzero flag sets are emitted | Flag object for `view_channel_members`. An action needs an explicit non-default decision. |
+| `message.permissions.flags.view_channel_descriptions` | object | Optional; only nonzero flag sets are emitted | Flag object for `view_channel_descriptions`. An action needs an explicit non-default decision. |
+| `message.permissions.flags.change_admin_password` | object | Optional; only nonzero flag sets are emitted | Flag object for `change_admin_password`. An action needs an explicit non-default decision. |
+| `message.permissions.flags.manage_admin_password_login` | object | Optional; only nonzero flag sets are emitted | Flag object for `manage_admin_password_login`. An action needs an explicit non-default decision. |
 | `message.permissions.flags.bypass_channel_password.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.send_direct_messages.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.send_channel_messages.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.send_pokes.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.view_channel_members.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.view_channel_descriptions.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.change_admin_password.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.manage_admin_password_login.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
 | `message.permissions.flags.bypass_channel_password.skip` | boolean | Optional; absent means false | Whether this server-group value skips the channel-group counterpart. |
 | `message.permissions.flags.kick_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `kick_power`. Numeric power flags. |
 | `message.permissions.flags.kick_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
@@ -3264,7 +3434,31 @@ This body supports all [53 server action permissions](permission-reference.md#co
 | `message.permissions.flags.moderation_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
 | `message.permissions.flags.moderation_protection.skip` | boolean | Optional; absent means false | Whether this server-group value skips the channel-group counterpart. |
 | `message.permissions.flags.permission_edit_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `permission_edit_power`. Numeric power flags. |
+| `message.permissions.flags.direct_message_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_message_power`. Numeric power flags. |
+| `message.permissions.flags.direct_message_protection` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_message_protection`. Numeric power flags. |
+| `message.permissions.flags.direct_picture_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_picture_power`. Numeric power flags. |
+| `message.permissions.flags.direct_picture_protection` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_picture_protection`. Numeric power flags. |
+| `message.permissions.flags.direct_file_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_file_power`. Numeric power flags. |
+| `message.permissions.flags.direct_file_protection` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_file_protection`. Numeric power flags. |
+| `message.permissions.flags.poke_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `poke_power`. Numeric power flags. |
+| `message.permissions.flags.poke_protection` | object | Optional; only nonzero flag sets are emitted | Flag object for `poke_protection`. Numeric power flags. |
+| `message.permissions.flags.channel_file_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_file_power`. Numeric power flags. |
+| `message.permissions.flags.channel_view_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_view_power`. Numeric power flags. |
+| `message.permissions.flags.channel_create_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_create_power`. Numeric power flags. |
 | `message.permissions.flags.permission_edit_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.direct_message_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.direct_message_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.direct_picture_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.direct_picture_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.direct_file_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.direct_file_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.poke_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.poke_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.channel_file_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.channel_file_power.skip` | boolean | Optional, false if omitted | If true, ignore the matching channel group value. |
+| `message.permissions.flags.channel_view_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.channel_create_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.channel_create_power.skip` | boolean | Optional, false if omitted | If true, ignore the matching channel group value. |
 | `message.permissions.manage_icons` | string | Optional legacy input | Legacy input alias for `upload_icons` and `delete_icons` when those members are omitted. Accepts `"grant"`, `"deny"` or `"default"`; never emitted in current output. |
 
 ### Client request: `save_groups`
@@ -3275,7 +3469,8 @@ This body supports all [53 server action permissions](permission-reference.md#co
 {
     "message":
     {
-        "type": "save_groups"
+        "type": "save_groups",
+        "request_id": 41
     }
 }
 ```
@@ -3285,8 +3480,7 @@ This body supports all [53 server action permissions](permission-reference.md#co
 | Field | JSON type | Presence | Body value |
 | --- | --- | --- | --- |
 | `message.type` | string | Required | Literal `"save_groups"`. |
-
-No additional body fields.
+| `message.request_id` | number | Optional | Whole number from `0` to `9007199254740991`. The reply uses `0` if you omit it. |
 
 ### Client request: `server_settings_icon_upload`
 
@@ -3848,6 +4042,13 @@ The example includes permission definitions. When hidden, each affected entry om
                     "delete_channel_groups": "default",
                     "view_client_connection_time": "default",
                     "bypass_channel_password": "default",
+                    "send_direct_messages": "default",
+                    "send_channel_messages": "default",
+                    "send_pokes": "default",
+                    "view_channel_members": "default",
+                    "view_channel_descriptions": "default",
+                    "change_admin_password": "default",
+                    "manage_admin_password_login": "default",
                     "kick_power": 0,
                     "kick_protection": 0,
                     "ban_power": 0,
@@ -3863,6 +4064,17 @@ The example includes permission definitions. When hidden, each affected entry om
                     "moderation_power": 0,
                     "moderation_protection": 0,
                     "permission_edit_power": 0,
+                    "direct_message_power": 25,
+                    "direct_message_protection": 0,
+                    "direct_picture_power": 25,
+                    "direct_picture_protection": 0,
+                    "direct_file_power": 25,
+                    "direct_file_protection": 0,
+                    "poke_power": 25,
+                    "poke_protection": 0,
+                    "channel_file_power": 25,
+                    "channel_view_power": 25,
+                    "channel_create_power": 25,
                     "grants":
                     {
                         "create_channel": 1000,
@@ -3918,6 +4130,13 @@ The example includes permission definitions. When hidden, each affected entry om
                         "delete_channel_groups": 1000,
                         "view_client_connection_time": 1000,
                         "bypass_channel_password": 1000,
+                        "send_direct_messages": 1000,
+                        "send_channel_messages": 1000,
+                        "send_pokes": 1000,
+                        "view_channel_members": 1000,
+                        "view_channel_descriptions": 1000,
+                        "change_admin_password": 1000,
+                        "manage_admin_password_login": 1000,
                         "kick_power": 1000,
                         "kick_protection": 1000,
                         "ban_power": 1000,
@@ -3932,7 +4151,18 @@ The example includes permission definitions. When hidden, each affected entry om
                         "move_protection": 1000,
                         "moderation_power": 1000,
                         "moderation_protection": 1000,
-                        "permission_edit_power": 1000
+                        "permission_edit_power": 1000,
+                        "direct_message_power": 1000,
+                        "direct_message_protection": 1000,
+                        "direct_picture_power": 1000,
+                        "direct_picture_protection": 1000,
+                        "direct_file_power": 1000,
+                        "direct_file_protection": 1000,
+                        "poke_power": 1000,
+                        "poke_protection": 1000,
+                        "channel_file_power": 1000,
+                        "channel_view_power": 1000,
+                        "channel_create_power": 1000
                     },
                     "flags":
                     {
@@ -3999,6 +4229,13 @@ The example includes permission definitions. When hidden, each affected entry om
             "delete_channel_groups": false,
             "view_client_connection_time": false,
             "bypass_channel_password": false,
+            "send_direct_messages": false,
+            "send_channel_messages": false,
+            "send_pokes": false,
+            "view_channel_members": false,
+            "view_channel_descriptions": false,
+            "change_admin_password": false,
+            "manage_admin_password_login": false,
             "powers":
             {
                 "kick_power": 0,
@@ -4015,7 +4252,18 @@ The example includes permission definitions. When hidden, each affected entry om
                 "move_protection": 0,
                 "moderation_power": 0,
                 "moderation_protection": 0,
-                "permission_edit_power": 0
+                "permission_edit_power": 0,
+                "direct_message_power": 25,
+                "direct_message_protection": 0,
+                "direct_picture_power": 25,
+                "direct_picture_protection": 0,
+                "direct_file_power": 25,
+                "direct_file_protection": 0,
+                "poke_power": 25,
+                "poke_protection": 0,
+                "channel_file_power": 25,
+                "channel_view_power": 25,
+                "channel_create_power": 25
             },
             "channel_id": 3,
             "channel_group_role": 0,
@@ -4050,6 +4298,8 @@ The example includes permission definitions. When hidden, each affected entry om
                     "channel_kick_protection": 0,
                     "channel_moderation_power": 0,
                     "channel_moderation_protection": 0,
+                    "channel_file_power": 0,
+                    "channel_create_power": 0,
                     "grants":
                     {
                         "kick_from_channel": 1000,
@@ -4072,7 +4322,9 @@ The example includes permission definitions. When hidden, each affected entry om
                         "channel_kick_power": 1000,
                         "channel_kick_protection": 1000,
                         "channel_moderation_power": 1000,
-                        "channel_moderation_protection": 1000
+                        "channel_moderation_protection": 1000,
+                        "channel_file_power": 1000,
+                        "channel_create_power": 1000
                     },
                     "flags":
                     {
@@ -4160,6 +4412,13 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.groups[].permissions.delete_channel_groups` | string | Required | Stored permission for `delete_channel_groups`. Exactly `"grant"`, `"deny"` or `"default"`. |
 | `message.groups[].permissions.view_client_connection_time` | string | Required | Stored permission for `view_client_connection_time`. Exactly `"grant"`, `"deny"` or `"default"`. |
 | `message.groups[].permissions.bypass_channel_password` | string | Required | Stored permission for `bypass_channel_password`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.groups[].permissions.send_direct_messages` | string | Required | Stored permission for `send_direct_messages`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.groups[].permissions.send_channel_messages` | string | Required | Stored permission for `send_channel_messages`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.groups[].permissions.send_pokes` | string | Required | Stored permission for `send_pokes`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.groups[].permissions.view_channel_members` | string | Required | Stored permission for `view_channel_members`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.groups[].permissions.view_channel_descriptions` | string | Required | Stored permission for `view_channel_descriptions`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.groups[].permissions.change_admin_password` | string | Required | Stored permission for `change_admin_password`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.groups[].permissions.manage_admin_password_login` | string | Required | Stored permission for `manage_admin_password_login`. Exactly `"grant"`, `"deny"` or `"default"`. |
 | `message.groups[].permissions.kick_power` | number | Required | Power to kick a client from the server. Whole number `0`–`1000`. |
 | `message.groups[].permissions.kick_protection` | number | Required | Protection against being kicked from the server. Whole number `0`–`1000`. |
 | `message.groups[].permissions.ban_power` | number | Required | Power to ban a client from the server. Whole number `0`–`1000`. |
@@ -4175,6 +4434,17 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.groups[].permissions.moderation_power` | number | Required | Power to moderate another client. Whole number `0`–`1000`. |
 | `message.groups[].permissions.moderation_protection` | number | Required | Protection against client moderation. Whole number `0`–`1000`. |
 | `message.groups[].permissions.permission_edit_power` | number | Required | Power to edit permission definitions. Whole number `0`–`1000`. |
+| `message.groups[].permissions.direct_message_power` | number | Required | Power to send direct text to another user. Whole number from `0` through `1000`. |
+| `message.groups[].permissions.direct_message_protection` | number | Required | Minimum direct message power another user needs to send direct text to this user. Whole number from `0` through `1000`. |
+| `message.groups[].permissions.direct_picture_power` | number | Required | Power to send a picture to another user. Whole number from `0` through `1000`. |
+| `message.groups[].permissions.direct_picture_protection` | number | Required | Minimum direct picture power another user needs to send this user a picture. Whole number from `0` through `1000`. |
+| `message.groups[].permissions.direct_file_power` | number | Required | Power to send a file to another user. Whole number from `0` through `1000`. |
+| `message.groups[].permissions.direct_file_protection` | number | Required | Minimum direct file power another user needs to send this user a file. Whole number from `0` through `1000`. |
+| `message.groups[].permissions.poke_power` | number | Required | Power to poke another user. Whole number from `0` through `1000`. |
+| `message.groups[].permissions.poke_protection` | number | Required | Minimum poke power another user needs to poke this user. Whole number from `0` through `1000`. |
+| `message.groups[].permissions.channel_file_power` | number | Required | Must meet the channel requirement to send a file into the channel. Whole number from `0` through `1000`. |
+| `message.groups[].permissions.channel_view_power` | number | Required | Must meet the channel requirement to see a channel's members and description from outside. Whole number from `0` through `1000`. |
+| `message.groups[].permissions.channel_create_power` | number | Required | Must meet the requirement of the parent channel to create a channel directly inside it. Whole number from `0` through `1000`. |
 | `message.groups[].permissions.grants` | object | Required | Editing thresholds keyed by each supported action or power name; values are whole numbers `0`–`1000`. |
 | `message.groups[].permissions.grants.create_channel` | number | Required | Editing threshold for `create_channel`. |
 | `message.groups[].permissions.grants.create_temp_channel` | number | Required | Editing threshold for `create_temp_channel`. |
@@ -4229,6 +4499,13 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.groups[].permissions.grants.delete_channel_groups` | number | Required | Editing threshold for `delete_channel_groups`. |
 | `message.groups[].permissions.grants.view_client_connection_time` | number | Required | Editing threshold for `view_client_connection_time`. |
 | `message.groups[].permissions.grants.bypass_channel_password` | number | Required | Editing threshold for `bypass_channel_password`. |
+| `message.groups[].permissions.grants.send_direct_messages` | number | Required | Editing threshold for `send_direct_messages`. |
+| `message.groups[].permissions.grants.send_channel_messages` | number | Required | Editing threshold for `send_channel_messages`. |
+| `message.groups[].permissions.grants.send_pokes` | number | Required | Editing threshold for `send_pokes`. |
+| `message.groups[].permissions.grants.view_channel_members` | number | Required | Editing threshold for `view_channel_members`. |
+| `message.groups[].permissions.grants.view_channel_descriptions` | number | Required | Editing threshold for `view_channel_descriptions`. |
+| `message.groups[].permissions.grants.change_admin_password` | number | Required | Editing threshold for `change_admin_password`. |
+| `message.groups[].permissions.grants.manage_admin_password_login` | number | Required | Editing threshold for `manage_admin_password_login`. |
 | `message.groups[].permissions.grants.kick_power` | number | Required | Editing threshold for `kick_power`. |
 | `message.groups[].permissions.grants.kick_protection` | number | Required | Editing threshold for `kick_protection`. |
 | `message.groups[].permissions.grants.ban_power` | number | Required | Editing threshold for `ban_power`. |
@@ -4244,6 +4521,17 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.groups[].permissions.grants.moderation_power` | number | Required | Editing threshold for `moderation_power`. |
 | `message.groups[].permissions.grants.moderation_protection` | number | Required | Editing threshold for `moderation_protection`. |
 | `message.groups[].permissions.grants.permission_edit_power` | number | Required | Editing threshold for `permission_edit_power`. |
+| `message.groups[].permissions.grants.direct_message_power` | number | Required | Editing threshold for `direct_message_power`. |
+| `message.groups[].permissions.grants.direct_message_protection` | number | Required | Editing threshold for `direct_message_protection`. |
+| `message.groups[].permissions.grants.direct_picture_power` | number | Required | Editing threshold for `direct_picture_power`. |
+| `message.groups[].permissions.grants.direct_picture_protection` | number | Required | Editing threshold for `direct_picture_protection`. |
+| `message.groups[].permissions.grants.direct_file_power` | number | Required | Editing threshold for `direct_file_power`. |
+| `message.groups[].permissions.grants.direct_file_protection` | number | Required | Editing threshold for `direct_file_protection`. |
+| `message.groups[].permissions.grants.poke_power` | number | Required | Editing threshold for `poke_power`. |
+| `message.groups[].permissions.grants.poke_protection` | number | Required | Editing threshold for `poke_protection`. |
+| `message.groups[].permissions.grants.channel_file_power` | number | Required | Editing threshold for `channel_file_power`. |
+| `message.groups[].permissions.grants.channel_view_power` | number | Required | Editing threshold for `channel_view_power`. |
+| `message.groups[].permissions.grants.channel_create_power` | number | Required | Editing threshold for `channel_create_power`. |
 | `message.groups[].permissions.flags` | object | Optional | Optional flags keyed by supported action/power names. Only nonzero flag sets are emitted. Unsupported flag names, including `skip` where unavailable, are invalid even when false. |
 | `message.groups[].permissions.flags.create_channel` | object | Optional; only nonzero flag sets are emitted | Flag object for `create_channel`. An action needs an explicit non-default decision. |
 | `message.groups[].permissions.flags.create_channel.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
@@ -4360,7 +4648,21 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.groups[].permissions.flags.view_client_connection_time` | object | Optional; only nonzero flag sets are emitted | Flag object for `view_client_connection_time`. An action needs an explicit non-default decision. |
 | `message.groups[].permissions.flags.view_client_connection_time.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
 | `message.groups[].permissions.flags.bypass_channel_password` | object | Optional; only nonzero flag sets are emitted | Flag object for `bypass_channel_password`. An action needs an explicit non-default decision. |
+| `message.groups[].permissions.flags.send_direct_messages` | object | Optional; only nonzero flag sets are emitted | Flag object for `send_direct_messages`. An action needs an explicit non-default decision. |
+| `message.groups[].permissions.flags.send_channel_messages` | object | Optional; only nonzero flag sets are emitted | Flag object for `send_channel_messages`. An action needs an explicit non-default decision. |
+| `message.groups[].permissions.flags.send_pokes` | object | Optional; only nonzero flag sets are emitted | Flag object for `send_pokes`. An action needs an explicit non-default decision. |
+| `message.groups[].permissions.flags.view_channel_members` | object | Optional; only nonzero flag sets are emitted | Flag object for `view_channel_members`. An action needs an explicit non-default decision. |
+| `message.groups[].permissions.flags.view_channel_descriptions` | object | Optional; only nonzero flag sets are emitted | Flag object for `view_channel_descriptions`. An action needs an explicit non-default decision. |
+| `message.groups[].permissions.flags.change_admin_password` | object | Optional; only nonzero flag sets are emitted | Flag object for `change_admin_password`. An action needs an explicit non-default decision. |
+| `message.groups[].permissions.flags.manage_admin_password_login` | object | Optional; only nonzero flag sets are emitted | Flag object for `manage_admin_password_login`. An action needs an explicit non-default decision. |
 | `message.groups[].permissions.flags.bypass_channel_password.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.send_direct_messages.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.send_channel_messages.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.send_pokes.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.view_channel_members.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.view_channel_descriptions.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.change_admin_password.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.manage_admin_password_login.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
 | `message.groups[].permissions.flags.bypass_channel_password.skip` | boolean | Optional; absent means false | Whether this server-group value skips the channel-group counterpart. |
 | `message.groups[].permissions.flags.kick_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `kick_power`. Numeric power flags. |
 | `message.groups[].permissions.flags.kick_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
@@ -4401,7 +4703,31 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.groups[].permissions.flags.moderation_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
 | `message.groups[].permissions.flags.moderation_protection.skip` | boolean | Optional; absent means false | Whether this server-group value skips the channel-group counterpart. |
 | `message.groups[].permissions.flags.permission_edit_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `permission_edit_power`. Numeric power flags. |
+| `message.groups[].permissions.flags.direct_message_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_message_power`. Numeric power flags. |
+| `message.groups[].permissions.flags.direct_message_protection` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_message_protection`. Numeric power flags. |
+| `message.groups[].permissions.flags.direct_picture_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_picture_power`. Numeric power flags. |
+| `message.groups[].permissions.flags.direct_picture_protection` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_picture_protection`. Numeric power flags. |
+| `message.groups[].permissions.flags.direct_file_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_file_power`. Numeric power flags. |
+| `message.groups[].permissions.flags.direct_file_protection` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_file_protection`. Numeric power flags. |
+| `message.groups[].permissions.flags.poke_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `poke_power`. Numeric power flags. |
+| `message.groups[].permissions.flags.poke_protection` | object | Optional; only nonzero flag sets are emitted | Flag object for `poke_protection`. Numeric power flags. |
+| `message.groups[].permissions.flags.channel_file_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_file_power`. Numeric power flags. |
+| `message.groups[].permissions.flags.channel_view_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_view_power`. Numeric power flags. |
+| `message.groups[].permissions.flags.channel_create_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_create_power`. Numeric power flags. |
 | `message.groups[].permissions.flags.permission_edit_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.direct_message_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.direct_message_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.direct_picture_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.direct_picture_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.direct_file_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.direct_file_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.poke_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.poke_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.channel_file_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.channel_file_power.skip` | boolean | Optional, false if omitted | If true, ignore the matching channel group value. |
+| `message.groups[].permissions.flags.channel_view_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.channel_create_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.groups[].permissions.flags.channel_create_power.skip` | boolean | Optional, false if omitted | If true, ignore the matching channel group value. |
 | `message.access` | object | Required | Receiver's effective access and current channel context. |
 | `message.access.create_channel` | boolean | Required | Receiver's effective `create_channel` permission; a boolean, not a stored decision string. |
 | `message.access.create_temp_channel` | boolean | Required | Receiver's effective `create_temp_channel` permission; a boolean, not a stored decision string. |
@@ -4456,7 +4782,14 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.access.delete_channel_groups` | boolean | Required | Receiver's effective `delete_channel_groups` permission; a boolean, not a stored decision string. |
 | `message.access.view_client_connection_time` | boolean | Required | Receiver's effective `view_client_connection_time` permission; a boolean, not a stored decision string. |
 | `message.access.bypass_channel_password` | boolean | Required | Receiver's effective `bypass_channel_password` permission; a boolean, not a stored decision string. |
-| `message.access.powers` | object | Required | Receiver's effective numeric server powers. The four content powers reflect the current channel. |
+| `message.access.send_direct_messages` | boolean | Required | Receiver's effective `send_direct_messages` permission; a boolean, not a stored decision string. |
+| `message.access.send_channel_messages` | boolean | Required | Receiver's effective `send_channel_messages` permission; a boolean, not a stored decision string. |
+| `message.access.send_pokes` | boolean | Required | Receiver's effective `send_pokes` permission; a boolean, not a stored decision string. |
+| `message.access.view_channel_members` | boolean | Required | Receiver's effective `view_channel_members` permission; a boolean, not a stored decision string. |
+| `message.access.view_channel_descriptions` | boolean | Required | Receiver's effective `view_channel_descriptions` permission; a boolean, not a stored decision string. |
+| `message.access.change_admin_password` | boolean | Required | Receiver's effective `change_admin_password` permission; a boolean, not a stored decision string. |
+| `message.access.manage_admin_password_login` | boolean | Required | Receiver's effective `manage_admin_password_login` permission; a boolean, not a stored decision string. |
+| `message.access.powers` | object | Required | Receiver's effective numeric server powers. The server supplies the current channel values for `talk_power`, `channel_message_power`, `channel_picture_power` and `stream_power`. |
 | `message.access.powers.kick_power` | number | Required | Power to kick a client from the server. Effective value from `0` through `1000`. |
 | `message.access.powers.kick_protection` | number | Required | Protection against being kicked from the server. Effective value from `0` through `1000`. |
 | `message.access.powers.ban_power` | number | Required | Power to ban a client from the server. Effective value from `0` through `1000`. |
@@ -4472,6 +4805,17 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.access.powers.moderation_power` | number | Required | Power to moderate another client. Effective value from `0` through `1000`. |
 | `message.access.powers.moderation_protection` | number | Required | Protection against client moderation. Effective value from `0` through `1000`. |
 | `message.access.powers.permission_edit_power` | number | Required | Power to edit permission definitions. Effective value from `0` through `1000`. |
+| `message.access.powers.direct_message_power` | number | Required | Power to send direct text to another user. Effective value from `0` through `1000`. |
+| `message.access.powers.direct_message_protection` | number | Required | Minimum direct message power another user needs to send direct text to this user. Effective value from `0` through `1000`. |
+| `message.access.powers.direct_picture_power` | number | Required | Power to send a picture to another user. Effective value from `0` through `1000`. |
+| `message.access.powers.direct_picture_protection` | number | Required | Minimum direct picture power another user needs to send this user a picture. Effective value from `0` through `1000`. |
+| `message.access.powers.direct_file_power` | number | Required | Power to send a file to another user. Effective value from `0` through `1000`. |
+| `message.access.powers.direct_file_protection` | number | Required | Minimum direct file power another user needs to send this user a file. Effective value from `0` through `1000`. |
+| `message.access.powers.poke_power` | number | Required | Power to poke another user. Effective value from `0` through `1000`. |
+| `message.access.powers.poke_protection` | number | Required | Minimum poke power another user needs to poke this user. Effective value from `0` through `1000`. |
+| `message.access.powers.channel_file_power` | number | Required | Must meet the channel requirement to send a file into the channel. Effective value from `0` through `1000`. |
+| `message.access.powers.channel_view_power` | number | Required | Must meet the channel requirement to see a channel's members and description from outside. Effective value from `0` through `1000`. |
+| `message.access.powers.channel_create_power` | number | Required | Must meet the requirement of the parent channel to create a channel directly inside it. Effective value from `0` through `1000`. |
 | `message.access.channel_id` | number | Required | Numeric channel ID. |
 | `message.access.channel_group_role` | number | Required | Receiver's current channel role ID, `0`–`127`. |
 | `message.access.temp_channel_id` | number or null | Required | ID of the receiver's temporary channel, or `null` when none exists. |
@@ -4501,6 +4845,8 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.channel_groups[].permissions.channel_kick_protection` | number | Required | Protection against a channel kick. Whole number `0`–`1000`. |
 | `message.channel_groups[].permissions.channel_moderation_power` | number | Required | Power to mute a client or stop a stream in a channel. Whole number `0`–`1000`. |
 | `message.channel_groups[].permissions.channel_moderation_protection` | number | Required | Protection against channel moderation. Whole number `0`–`1000`. |
+| `message.channel_groups[].permissions.channel_file_power` | number | Required | Must meet the channel requirement to send a file into the channel. Whole number from `0` through `1000`. |
+| `message.channel_groups[].permissions.channel_create_power` | number | Required | Must meet the requirement of the parent channel to create a channel directly inside it. Whole number from `0` through `1000`. |
 | `message.channel_groups[].permissions.grants` | object | Required | Editing thresholds keyed by each supported action or power name; values are whole numbers `0`–`1000`. |
 | `message.channel_groups[].permissions.grants.kick_from_channel` | number | Required | Editing threshold for `kick_from_channel`. |
 | `message.channel_groups[].permissions.grants.mute_clients` | number | Required | Editing threshold for `mute_clients`. |
@@ -4523,6 +4869,8 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.channel_groups[].permissions.grants.channel_kick_protection` | number | Required | Editing threshold for `channel_kick_protection`. |
 | `message.channel_groups[].permissions.grants.channel_moderation_power` | number | Required | Editing threshold for `channel_moderation_power`. |
 | `message.channel_groups[].permissions.grants.channel_moderation_protection` | number | Required | Editing threshold for `channel_moderation_protection`. |
+| `message.channel_groups[].permissions.grants.channel_file_power` | number | Required | Editing threshold for `channel_file_power`. |
+| `message.channel_groups[].permissions.grants.channel_create_power` | number | Required | Editing threshold for `channel_create_power`. |
 | `message.channel_groups[].permissions.flags` | object | Optional | Optional flags keyed by supported action/power names. Only nonzero flag sets are emitted. Unsupported flag names, including `skip` where unavailable, are invalid even when false. |
 | `message.channel_groups[].permissions.flags.kick_from_channel` | object | Optional; only nonzero flag sets are emitted | Flag object for `kick_from_channel`. An action needs an explicit non-default decision. |
 | `message.channel_groups[].permissions.flags.kick_from_channel.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
@@ -4565,7 +4913,11 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.channel_groups[].permissions.flags.channel_moderation_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_moderation_power`. Numeric power flags. |
 | `message.channel_groups[].permissions.flags.channel_moderation_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
 | `message.channel_groups[].permissions.flags.channel_moderation_protection` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_moderation_protection`. Numeric power flags. |
+| `message.channel_groups[].permissions.flags.channel_file_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_file_power`. Numeric power flags. |
+| `message.channel_groups[].permissions.flags.channel_create_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_create_power`. Numeric power flags. |
 | `message.channel_groups[].permissions.flags.channel_moderation_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.channel_groups[].permissions.flags.channel_file_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.channel_groups[].permissions.flags.channel_create_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
 
 ### Server response: `group_add`
 
@@ -4690,6 +5042,33 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.has_icon` | boolean | Required | Whether an icon is assigned. |
 | `message.group_linked_icon_id` | number | Required | Icon ID; meaningful only when `has_icon` is true. |
 
+### Server response: `groups_saved`
+
+After sending `save_groups`, wait for the matching result before marking the changes as saved. A denied save can also produce `access_denied`.
+
+**Body**
+
+```json
+{
+    "message":
+    {
+        "type": "groups_saved",
+        "request_id": 41,
+        "saved": true,
+        "sync_failed": false
+    }
+}
+```
+
+**Fields**
+
+| Field | JSON type | Presence | Body value |
+| --- | --- | --- | --- |
+| `message.type` | string | Required | Literal `"groups_saved"`. |
+| `message.request_id` | number | Required | The submitted request ID, or `0` when omitted. |
+| `message.saved` | boolean | Required | Whether the server saved the changes. |
+| `message.sync_failed` | boolean | Required | If true, the file was replaced but the server could not confirm that the containing directory was synced to disk. |
+
 ### Server response: `group_permissions_changed`
 
 **Body**
@@ -4755,6 +5134,13 @@ The example includes permission definitions. When hidden, each affected entry om
             "delete_channel_groups": "default",
             "view_client_connection_time": "default",
             "bypass_channel_password": "default",
+            "send_direct_messages": "default",
+            "send_channel_messages": "default",
+            "send_pokes": "default",
+            "view_channel_members": "default",
+            "view_channel_descriptions": "default",
+            "change_admin_password": "default",
+            "manage_admin_password_login": "default",
             "kick_power": 0,
             "kick_protection": 0,
             "ban_power": 0,
@@ -4770,6 +5156,17 @@ The example includes permission definitions. When hidden, each affected entry om
             "moderation_power": 0,
             "moderation_protection": 0,
             "permission_edit_power": 0,
+            "direct_message_power": 25,
+            "direct_message_protection": 0,
+            "direct_picture_power": 25,
+            "direct_picture_protection": 0,
+            "direct_file_power": 25,
+            "direct_file_protection": 0,
+            "poke_power": 25,
+            "poke_protection": 0,
+            "channel_file_power": 25,
+            "channel_view_power": 25,
+            "channel_create_power": 25,
             "grants":
             {
                 "create_channel": 1000,
@@ -4825,6 +5222,13 @@ The example includes permission definitions. When hidden, each affected entry om
                 "delete_channel_groups": 1000,
                 "view_client_connection_time": 1000,
                 "bypass_channel_password": 1000,
+                "send_direct_messages": 1000,
+                "send_channel_messages": 1000,
+                "send_pokes": 1000,
+                "view_channel_members": 1000,
+                "view_channel_descriptions": 1000,
+                "change_admin_password": 1000,
+                "manage_admin_password_login": 1000,
                 "kick_power": 1000,
                 "kick_protection": 1000,
                 "ban_power": 1000,
@@ -4839,7 +5243,18 @@ The example includes permission definitions. When hidden, each affected entry om
                 "move_protection": 1000,
                 "moderation_power": 1000,
                 "moderation_protection": 1000,
-                "permission_edit_power": 1000
+                "permission_edit_power": 1000,
+                "direct_message_power": 1000,
+                "direct_message_protection": 1000,
+                "direct_picture_power": 1000,
+                "direct_picture_protection": 1000,
+                "direct_file_power": 1000,
+                "direct_file_protection": 1000,
+                "poke_power": 1000,
+                "poke_protection": 1000,
+                "channel_file_power": 1000,
+                "channel_view_power": 1000,
+                "channel_create_power": 1000
             },
             "flags":
             {
@@ -4913,6 +5328,13 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.permissions.delete_channel_groups` | string | Required | Stored permission for `delete_channel_groups`. Exactly `"grant"`, `"deny"` or `"default"`. |
 | `message.permissions.view_client_connection_time` | string | Required | Stored permission for `view_client_connection_time`. Exactly `"grant"`, `"deny"` or `"default"`. |
 | `message.permissions.bypass_channel_password` | string | Required | Stored permission for `bypass_channel_password`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.permissions.send_direct_messages` | string | Required | Stored permission for `send_direct_messages`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.permissions.send_channel_messages` | string | Required | Stored permission for `send_channel_messages`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.permissions.send_pokes` | string | Required | Stored permission for `send_pokes`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.permissions.view_channel_members` | string | Required | Stored permission for `view_channel_members`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.permissions.view_channel_descriptions` | string | Required | Stored permission for `view_channel_descriptions`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.permissions.change_admin_password` | string | Required | Stored permission for `change_admin_password`. Exactly `"grant"`, `"deny"` or `"default"`. |
+| `message.permissions.manage_admin_password_login` | string | Required | Stored permission for `manage_admin_password_login`. Exactly `"grant"`, `"deny"` or `"default"`. |
 | `message.permissions.kick_power` | number | Required | Power to kick a client from the server. Whole number `0`–`1000`. |
 | `message.permissions.kick_protection` | number | Required | Protection against being kicked from the server. Whole number `0`–`1000`. |
 | `message.permissions.ban_power` | number | Required | Power to ban a client from the server. Whole number `0`–`1000`. |
@@ -4928,6 +5350,17 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.permissions.moderation_power` | number | Required | Power to moderate another client. Whole number `0`–`1000`. |
 | `message.permissions.moderation_protection` | number | Required | Protection against client moderation. Whole number `0`–`1000`. |
 | `message.permissions.permission_edit_power` | number | Required | Power to edit permission definitions. Whole number `0`–`1000`. |
+| `message.permissions.direct_message_power` | number | Required | Power to send direct text to another user. Whole number from `0` through `1000`. |
+| `message.permissions.direct_message_protection` | number | Required | Minimum direct message power another user needs to send direct text to this user. Whole number from `0` through `1000`. |
+| `message.permissions.direct_picture_power` | number | Required | Power to send a picture to another user. Whole number from `0` through `1000`. |
+| `message.permissions.direct_picture_protection` | number | Required | Minimum direct picture power another user needs to send this user a picture. Whole number from `0` through `1000`. |
+| `message.permissions.direct_file_power` | number | Required | Power to send a file to another user. Whole number from `0` through `1000`. |
+| `message.permissions.direct_file_protection` | number | Required | Minimum direct file power another user needs to send this user a file. Whole number from `0` through `1000`. |
+| `message.permissions.poke_power` | number | Required | Power to poke another user. Whole number from `0` through `1000`. |
+| `message.permissions.poke_protection` | number | Required | Minimum poke power another user needs to poke this user. Whole number from `0` through `1000`. |
+| `message.permissions.channel_file_power` | number | Required | Must meet the channel requirement to send a file into the channel. Whole number from `0` through `1000`. |
+| `message.permissions.channel_view_power` | number | Required | Must meet the channel requirement to see a channel's members and description from outside. Whole number from `0` through `1000`. |
+| `message.permissions.channel_create_power` | number | Required | Must meet the requirement of the parent channel to create a channel directly inside it. Whole number from `0` through `1000`. |
 | `message.permissions.grants` | object | Required | Editing thresholds keyed by each supported action or power name; values are whole numbers `0`–`1000`. |
 | `message.permissions.grants.create_channel` | number | Required | Editing threshold for `create_channel`. |
 | `message.permissions.grants.create_temp_channel` | number | Required | Editing threshold for `create_temp_channel`. |
@@ -4982,6 +5415,13 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.permissions.grants.delete_channel_groups` | number | Required | Editing threshold for `delete_channel_groups`. |
 | `message.permissions.grants.view_client_connection_time` | number | Required | Editing threshold for `view_client_connection_time`. |
 | `message.permissions.grants.bypass_channel_password` | number | Required | Editing threshold for `bypass_channel_password`. |
+| `message.permissions.grants.send_direct_messages` | number | Required | Editing threshold for `send_direct_messages`. |
+| `message.permissions.grants.send_channel_messages` | number | Required | Editing threshold for `send_channel_messages`. |
+| `message.permissions.grants.send_pokes` | number | Required | Editing threshold for `send_pokes`. |
+| `message.permissions.grants.view_channel_members` | number | Required | Editing threshold for `view_channel_members`. |
+| `message.permissions.grants.view_channel_descriptions` | number | Required | Editing threshold for `view_channel_descriptions`. |
+| `message.permissions.grants.change_admin_password` | number | Required | Editing threshold for `change_admin_password`. |
+| `message.permissions.grants.manage_admin_password_login` | number | Required | Editing threshold for `manage_admin_password_login`. |
 | `message.permissions.grants.kick_power` | number | Required | Editing threshold for `kick_power`. |
 | `message.permissions.grants.kick_protection` | number | Required | Editing threshold for `kick_protection`. |
 | `message.permissions.grants.ban_power` | number | Required | Editing threshold for `ban_power`. |
@@ -4997,6 +5437,17 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.permissions.grants.moderation_power` | number | Required | Editing threshold for `moderation_power`. |
 | `message.permissions.grants.moderation_protection` | number | Required | Editing threshold for `moderation_protection`. |
 | `message.permissions.grants.permission_edit_power` | number | Required | Editing threshold for `permission_edit_power`. |
+| `message.permissions.grants.direct_message_power` | number | Required | Editing threshold for `direct_message_power`. |
+| `message.permissions.grants.direct_message_protection` | number | Required | Editing threshold for `direct_message_protection`. |
+| `message.permissions.grants.direct_picture_power` | number | Required | Editing threshold for `direct_picture_power`. |
+| `message.permissions.grants.direct_picture_protection` | number | Required | Editing threshold for `direct_picture_protection`. |
+| `message.permissions.grants.direct_file_power` | number | Required | Editing threshold for `direct_file_power`. |
+| `message.permissions.grants.direct_file_protection` | number | Required | Editing threshold for `direct_file_protection`. |
+| `message.permissions.grants.poke_power` | number | Required | Editing threshold for `poke_power`. |
+| `message.permissions.grants.poke_protection` | number | Required | Editing threshold for `poke_protection`. |
+| `message.permissions.grants.channel_file_power` | number | Required | Editing threshold for `channel_file_power`. |
+| `message.permissions.grants.channel_view_power` | number | Required | Editing threshold for `channel_view_power`. |
+| `message.permissions.grants.channel_create_power` | number | Required | Editing threshold for `channel_create_power`. |
 | `message.permissions.flags` | object | Optional | Optional flags keyed by supported action/power names. Only nonzero flag sets are emitted. Unsupported flag names, including `skip` where unavailable, are invalid even when false. |
 | `message.permissions.flags.create_channel` | object | Optional; only nonzero flag sets are emitted | Flag object for `create_channel`. An action needs an explicit non-default decision. |
 | `message.permissions.flags.create_channel.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
@@ -5113,7 +5564,21 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.permissions.flags.view_client_connection_time` | object | Optional; only nonzero flag sets are emitted | Flag object for `view_client_connection_time`. An action needs an explicit non-default decision. |
 | `message.permissions.flags.view_client_connection_time.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
 | `message.permissions.flags.bypass_channel_password` | object | Optional; only nonzero flag sets are emitted | Flag object for `bypass_channel_password`. An action needs an explicit non-default decision. |
+| `message.permissions.flags.send_direct_messages` | object | Optional; only nonzero flag sets are emitted | Flag object for `send_direct_messages`. An action needs an explicit non-default decision. |
+| `message.permissions.flags.send_channel_messages` | object | Optional; only nonzero flag sets are emitted | Flag object for `send_channel_messages`. An action needs an explicit non-default decision. |
+| `message.permissions.flags.send_pokes` | object | Optional; only nonzero flag sets are emitted | Flag object for `send_pokes`. An action needs an explicit non-default decision. |
+| `message.permissions.flags.view_channel_members` | object | Optional; only nonzero flag sets are emitted | Flag object for `view_channel_members`. An action needs an explicit non-default decision. |
+| `message.permissions.flags.view_channel_descriptions` | object | Optional; only nonzero flag sets are emitted | Flag object for `view_channel_descriptions`. An action needs an explicit non-default decision. |
+| `message.permissions.flags.change_admin_password` | object | Optional; only nonzero flag sets are emitted | Flag object for `change_admin_password`. An action needs an explicit non-default decision. |
+| `message.permissions.flags.manage_admin_password_login` | object | Optional; only nonzero flag sets are emitted | Flag object for `manage_admin_password_login`. An action needs an explicit non-default decision. |
 | `message.permissions.flags.bypass_channel_password.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.send_direct_messages.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.send_channel_messages.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.send_pokes.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.view_channel_members.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.view_channel_descriptions.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.change_admin_password.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.manage_admin_password_login.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
 | `message.permissions.flags.bypass_channel_password.skip` | boolean | Optional; absent means false | Whether this server-group value skips the channel-group counterpart. |
 | `message.permissions.flags.kick_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `kick_power`. Numeric power flags. |
 | `message.permissions.flags.kick_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
@@ -5154,7 +5619,31 @@ The example includes permission definitions. When hidden, each affected entry om
 | `message.permissions.flags.moderation_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
 | `message.permissions.flags.moderation_protection.skip` | boolean | Optional; absent means false | Whether this server-group value skips the channel-group counterpart. |
 | `message.permissions.flags.permission_edit_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `permission_edit_power`. Numeric power flags. |
+| `message.permissions.flags.direct_message_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_message_power`. Numeric power flags. |
+| `message.permissions.flags.direct_message_protection` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_message_protection`. Numeric power flags. |
+| `message.permissions.flags.direct_picture_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_picture_power`. Numeric power flags. |
+| `message.permissions.flags.direct_picture_protection` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_picture_protection`. Numeric power flags. |
+| `message.permissions.flags.direct_file_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_file_power`. Numeric power flags. |
+| `message.permissions.flags.direct_file_protection` | object | Optional; only nonzero flag sets are emitted | Flag object for `direct_file_protection`. Numeric power flags. |
+| `message.permissions.flags.poke_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `poke_power`. Numeric power flags. |
+| `message.permissions.flags.poke_protection` | object | Optional; only nonzero flag sets are emitted | Flag object for `poke_protection`. Numeric power flags. |
+| `message.permissions.flags.channel_file_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_file_power`. Numeric power flags. |
+| `message.permissions.flags.channel_view_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_view_power`. Numeric power flags. |
+| `message.permissions.flags.channel_create_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_create_power`. Numeric power flags. |
 | `message.permissions.flags.permission_edit_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.direct_message_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.direct_message_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.direct_picture_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.direct_picture_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.direct_file_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.direct_file_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.poke_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.poke_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.channel_file_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.channel_file_power.skip` | boolean | Optional, false if omitted | If true, ignore the matching channel group value. |
+| `message.permissions.flags.channel_view_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.channel_create_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.channel_create_power.skip` | boolean | Optional, false if omitted | If true, ignore the matching channel group value. |
 
 ### Server response: `identity_list`
 
@@ -5356,7 +5845,7 @@ The action selects the body variant. Additional fields are listed separately for
 
 Each action is a stored string decision; numeric powers and `grants` are whole numbers from 0 through 1000. Input is a complete replacement definition: omitted actions, powers and grant thresholds take their defaults. Unknown names are invalid. The full list of supported members is expanded below.
 
-The nested `permissions` object accepts exactly the [11 channel action permissions](permission-reference.md#complete-channel-action-list) and [10 channel power/protection fields](permission-reference.md#channel-power-fields), plus their `grants` and `flags` objects. Channel flags support `negate` only; `skip` is not accepted.
+The nested `permissions` object accepts exactly the [11 channel action permissions](permission-reference.md#complete-channel-action-list) and [12 channel power/protection fields](permission-reference.md#channel-power-fields), plus their `grants` and `flags` objects. Channel flags support `negate` only; `skip` is not accepted.
 
 **Fields**
 
@@ -5389,6 +5878,8 @@ The nested `permissions` object accepts exactly the [11 channel action permissio
 | `message.permissions.channel_kick_protection` | number | Optional; defaults to 0 | Protection against a channel kick. Whole number `0`–`1000`. |
 | `message.permissions.channel_moderation_power` | number | Optional; defaults to 0 | Power to mute a client or stop a stream in a channel. Whole number `0`–`1000`. |
 | `message.permissions.channel_moderation_protection` | number | Optional; defaults to 0 | Protection against channel moderation. Whole number `0`–`1000`. |
+| `message.permissions.channel_file_power` | number | Optional; defaults to 0 | Must meet the channel requirement to send a file into the channel. Whole number from `0` through `1000`. |
+| `message.permissions.channel_create_power` | number | Optional; defaults to 0 | Must meet the requirement of the parent channel to create a channel directly inside it. Whole number from `0` through `1000`. |
 | `message.permissions.grants` | object | Optional; omitted thresholds default to 1000 | Editing thresholds keyed by each supported action or power name; values are whole numbers `0`–`1000`. |
 | `message.permissions.grants.kick_from_channel` | number | Optional; defaults to 1000 | Editing threshold for `kick_from_channel`. |
 | `message.permissions.grants.mute_clients` | number | Optional; defaults to 1000 | Editing threshold for `mute_clients`. |
@@ -5411,6 +5902,8 @@ The nested `permissions` object accepts exactly the [11 channel action permissio
 | `message.permissions.grants.channel_kick_protection` | number | Optional; defaults to 1000 | Editing threshold for `channel_kick_protection`. |
 | `message.permissions.grants.channel_moderation_power` | number | Optional; defaults to 1000 | Editing threshold for `channel_moderation_power`. |
 | `message.permissions.grants.channel_moderation_protection` | number | Optional; defaults to 1000 | Editing threshold for `channel_moderation_protection`. |
+| `message.permissions.grants.channel_file_power` | number | Optional; defaults to 1000 | Editing threshold for `channel_file_power`. |
+| `message.permissions.grants.channel_create_power` | number | Optional; defaults to 1000 | Editing threshold for `channel_create_power`. |
 | `message.permissions.flags` | object | Optional | Optional flags keyed by supported action/power names. Only nonzero flag sets are emitted. Unsupported flag names, including `skip` where unavailable, are invalid even when false. |
 | `message.permissions.flags.kick_from_channel` | object | Optional; only nonzero flag sets are emitted | Flag object for `kick_from_channel`. An action needs an explicit non-default decision. |
 | `message.permissions.flags.kick_from_channel.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
@@ -5453,7 +5946,11 @@ The nested `permissions` object accepts exactly the [11 channel action permissio
 | `message.permissions.flags.channel_moderation_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_moderation_power`. Numeric power flags. |
 | `message.permissions.flags.channel_moderation_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
 | `message.permissions.flags.channel_moderation_protection` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_moderation_protection`. Numeric power flags. |
+| `message.permissions.flags.channel_file_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_file_power`. Numeric power flags. |
+| `message.permissions.flags.channel_create_power` | object | Optional; only nonzero flag sets are emitted | Flag object for `channel_create_power`. Numeric power flags. |
 | `message.permissions.flags.channel_moderation_protection.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.channel_file_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
+| `message.permissions.flags.channel_create_power.negate` | boolean | Optional; absent means false | Whether this stored action or power has the negate flag. |
 
 **Create**
 
@@ -5488,6 +5985,8 @@ The nested `permissions` object accepts exactly the [11 channel action permissio
             "channel_kick_protection": 0,
             "channel_moderation_power": 0,
             "channel_moderation_protection": 0,
+            "channel_file_power": 0,
+            "channel_create_power": 0,
             "grants":
             {
                 "kick_from_channel": 1000,
@@ -5510,7 +6009,9 @@ The nested `permissions` object accepts exactly the [11 channel action permissio
                 "channel_kick_power": 1000,
                 "channel_kick_protection": 1000,
                 "channel_moderation_power": 1000,
-                "channel_moderation_protection": 1000
+                "channel_moderation_protection": 1000,
+                "channel_file_power": 1000,
+                "channel_create_power": 1000
             },
             "flags":
             {
@@ -5558,6 +6059,8 @@ The nested `permissions` object accepts exactly the [11 channel action permissio
             "channel_kick_protection": 0,
             "channel_moderation_power": 0,
             "channel_moderation_protection": 0,
+            "channel_file_power": 0,
+            "channel_create_power": 0,
             "grants":
             {
                 "kick_from_channel": 1000,
@@ -5580,7 +6083,9 @@ The nested `permissions` object accepts exactly the [11 channel action permissio
                 "channel_kick_power": 1000,
                 "channel_kick_protection": 1000,
                 "channel_moderation_power": 1000,
-                "channel_moderation_protection": 1000
+                "channel_moderation_protection": 1000,
+                "channel_file_power": 1000,
+                "channel_create_power": 1000
             },
             "flags":
             {
@@ -5890,6 +6395,8 @@ A rejected channel-array reduction also sends this body with `succeeded: false` 
 
 ### Client request: `load_server_settings`
 
+A full administrator can request the complete settings or usage data. If a delegated user has either password permission, requesting settings returns just the administrator access controls. See [the restricted response](#server-response-server_settings_values).
+
 **Body**
 
 ```json
@@ -5907,7 +6414,7 @@ A rejected channel-array reduction also sends this body with `succeeded: false` 
 | Field | JSON type | Presence | Body value |
 | --- | --- | --- | --- |
 | `message.type` | string | Required | Literal `"load_server_settings"`. |
-| `message.memory_only` | boolean | Optional; defaults to false | True selects the usage-only response shape; false or omission selects the full settings shape. |
+| `message.memory_only` | boolean | Optional; defaults to false | For a full administrator, true requests usage data only. False or omission requests full settings. |
 
 **Usage-only request**
 
@@ -5923,6 +6430,8 @@ A rejected channel-array reduction also sends this body with `succeeded: false` 
 
 ### Client request: `save_server_settings`
 
+If a value falls outside the accepted range, the server rejects the save. For example, sending `max_concurrent_logins` as `65` fails. The previous setting stays in effect. Send a whole number from `1` through `64`.
+
 All listed settings are optional members of `message`. No nested `settings` object is used. `is_permission_system_enabled`, `is_stored_client_list_allowed`, `is_idle_mode_allowed`, `is_avatar_upload_allowed` and `server_banner` are not writable members of this request.
 
 **Body**
@@ -5932,6 +6441,15 @@ All listed settings are optional members of `message`. No nested `settings` obje
     "message":
     {
         "type": "save_server_settings",
+        "is_client_http_enabled": true,
+        "is_client_http_blank_when_disabled": false,
+        "is_client_config_embedded": true,
+        "is_start_page_connect_button_enabled": true,
+        "is_start_page_import_identity_button_enabled": true,
+        "default_theme": "fumble",
+        "default_mobile_theme": "mono",
+        "chat_picture_scope": "all",
+        "include_music_bots": false,
         "is_server_uptime_published": true,
         "is_server_slots_published": true,
         "is_server_banner_published": true,
@@ -5986,8 +6504,8 @@ All listed settings are optional members of `message`. No nested `settings` obje
             }
         ],
         "audio_connections": "both",
-        "channel_key_reuse_join_min_clients": 30,
-        "channel_key_reuse_leave_min_clients": 30,
+        "channel_key_reuse_join_min_clients": 50,
+        "channel_key_reuse_leave_min_clients": 100,
         "max_concurrent_logins": 8,
         "webrtc_datachannel_cooldown_seconds": 10,
         "icon_max_size_bytes": 30000,
@@ -6008,6 +6526,23 @@ All listed settings are optional members of `message`. No nested `settings` obje
 | Field | JSON type | Presence | Body value |
 | --- | --- | --- | --- |
 | `message.type` | string | Required | Literal `"save_server_settings"`. |
+| `message.is_client_http_enabled` | boolean | Optional | Serve the browser client over HTTP. |
+| `message.is_client_http_blank_when_disabled` | boolean | Optional | Serve a blank page when the client page is disabled. |
+| `message.is_client_config_embedded` | boolean | Optional | Include the server connection configuration in the served page. |
+| `message.is_start_page_connect_button_enabled` | boolean | Optional | Show the Connect button on the start page. |
+| `message.is_start_page_import_identity_button_enabled` | boolean | Optional | Show the identity import button on the start page. |
+| `message.default_theme` | string | Optional | Desktop theme ID. Use up to 31 lowercase ASCII letters, digits or hyphens. An empty string uses the client default. |
+| `message.default_mobile_theme` | string | Optional | Phone theme ID. The same format applies. A touch device checks whether the theme is marked for mobile use. |
+| `message.chat_picture_scope` | string | Optional | Where pictures may be sent when `is_chat_picture_allowed` is true. Use `"all"` for both destinations, `"channel"` for channels only or `"private"` for direct messages only. The scope cannot override the main switch. |
+| `message.include_music_bots` | boolean | Optional | Include playlists and songs in this settings save. A regular save treats omission as true. Use false for a settings change that should leave the snapshot alone. |
+| `message.admin_access_only` | boolean | Optional | Use true for a request limited to password controls. Supply a new password or the login switch. Do not mix in other settings. |
+| `message.is_admin_password_login_enabled` | boolean | Optional | Requires `manage_admin_password_login`. Disabling requires the confirmation field, permission groups and a saved identity with Admin access. |
+| `message.confirm_disable_admin_password_login` | boolean | Conditional | Must be true when setting `is_admin_password_login_enabled` to false. |
+| `message.new_admin_password` | string | Optional | Requires `change_admin_password`. Password login must already be enabled and must stay enabled. Use at least 10 Unicode characters and at most 50 UTF-8 bytes. |
+| `message.music_bot_snapshot_action` | string | Optional | A separate operation for a full administrator. Use `"restore"`, `"import_legacy"` or `"delete"`. This path does not apply ordinary setting changes. |
+| `message.music_bot_snapshot_keys` | object[] | Optional for restore | Ordered connection keys used for this restore only. Omit or send an empty list to try the configured keys. |
+| `message.music_bot_snapshot_keys[].type` | string | Required per key | Cipher name, as in `connection_passwords[].type`. |
+| `message.music_bot_snapshot_keys[].password` | string | Required per key | The corresponding connection password. |
 | `message.dh_exchange_count` | number | Optional; absent retains current value | Integer from 1 through 4. Number of DH exchanges offered to new connections. |
 | `message.session_encryption_layer_count` | number | Optional; absent retains current value | Integer from 1 through 8. Number of negotiated layers using `session_cipher`, excluding the optional random layer. |
 | `message.session_cipher` | string | Optional; absent retains current value | One of `"aes256"`, `"chacha20"`, `"camellia256"`, `"twofish256"`, `"serpent256"`, `"trivium80"`. |
@@ -6061,16 +6596,16 @@ All listed settings are optional members of `message`. No nested `settings` obje
 | `message.audio_connections` | string | Optional; absent retains current value | Exactly `"both"`, `"websocket"` or `"webrtc"`. |
 | `message.channel_key_reuse_join_min_clients` | number | Optional; absent retains current value | Client-count threshold; accepted range `30`–`1000000`, stored as a whole number. |
 | `message.channel_key_reuse_leave_min_clients` | number | Optional; absent retains current value | Client-count threshold; accepted range `30`–`1000000`, stored as a whole number. |
-| `message.max_concurrent_logins` | number | Optional; absent retains current value | Concurrent login limit; clamped to `1`–`64`. |
-| `message.webrtc_datachannel_cooldown_seconds` | number | Optional; absent retains current value | Cooldown in seconds; clamped to `0`–`86400`. |
-| `message.icon_max_size_bytes` | number | Optional; absent retains current value | Icon size limit in bytes; clamped to `1000`–`30000`. |
+| `message.max_concurrent_logins` | number | Optional; absent retains current value | Concurrent login limit. Accepted integer range `1`–`64`. |
+| `message.webrtc_datachannel_cooldown_seconds` | number | Optional; absent retains current value | Cooldown in seconds. Accepted integer range `0`–`86400`. |
+| `message.icon_max_size_bytes` | number | Optional; absent retains current value | Icon size limit in bytes. Accepted integer range `1000`–`30000`. |
 | `message.avatar_max_size_kb` | number | Optional; absent retains current value | Avatar size limit in units of 1024 bytes; accepted whole-value range `1`–`90`. |
-| `message.minimum_rsa_key_bits` | number | Optional; absent retains current value | Minimum RSA key size in bits; clamped to `2048`–`8192`. |
-| `message.file_upload_max_size_mb` | number | Optional; absent retains current value | File limit in MiB (1024 × 1024 bytes); positive input clamped to `1`–`100`. |
-| `message.chat_picture_max_size_mb` | number | Optional; absent retains current value | Picture limit in MiB; positive input clamped to `1`–`15`. |
+| `message.minimum_rsa_key_bits` | number | Optional; absent retains current value | Minimum RSA key size in bits. Accepted integer range `2048`–`8192`. |
+| `message.file_upload_max_size_mb` | number | Optional; absent retains current value | File limit in MiB (1024 × 1024 bytes). Accepted integer range `1`–`100`. |
+| `message.chat_picture_max_size_mb` | number | Optional; absent retains current value | Picture limit in MiB. Accepted integer range `1`–`15`. |
 | `message.blocked_countries` | string[] | Optional; absent retains current value | Complete replacement list of two-letter country codes. Valid codes are normalized; `[]` clears the list. |
-| `message.admin_log_max_size_mb` | number | Optional; absent retains current value | Log size limit in MiB; positive input clamped to `1`–`100`. |
-| `message.admin_log_retention_days` | number | Optional; absent retains current value | Log retention in days; positive input capped at `30`. |
+| `message.admin_log_max_size_mb` | number | Optional; absent retains current value | Log size limit in MiB. Accepted integer range `1`–`100`. |
+| `message.admin_log_retention_days` | number | Optional; absent retains current value | Log retention in days. Accepted integer range `1`–`30`. |
 
 **Single-field body**
 
@@ -6094,6 +6629,60 @@ All listed settings are optional members of `message`. No nested `settings` obje
     }
 }
 ```
+
+**Change just the administrator password**
+
+A delegated editor sends only the access fields. Omit the password when you want to keep it. An empty string would be rejected.
+
+```json
+{
+    "message":
+    {
+        "type": "save_server_settings",
+        "admin_access_only": true,
+        "new_admin_password": "<new password>"
+    }
+}
+```
+
+**Disable password login**
+
+After confirming the choice, send both booleans. To enable login again, sign in with a saved Admin identity and set `is_admin_password_login_enabled` to true. Omit the confirmation and the new password.
+
+```json
+{
+    "message":
+    {
+        "type": "save_server_settings",
+        "admin_access_only": true,
+        "is_admin_password_login_enabled": false,
+        "confirm_disable_admin_password_login": true
+    }
+}
+```
+
+**Restore a music bot snapshot**
+
+If the server connection passwords changed after the snapshot was saved, supply the original keys in their original order. This does not change the passwords used for new connections.
+
+```json
+{
+    "message":
+    {
+        "type": "save_server_settings",
+        "music_bot_snapshot_action": "restore",
+        "music_bot_snapshot_keys":
+        [
+            {
+                "type": "aes256",
+                "password": "<original connection password>"
+            }
+        ]
+    }
+}
+```
+
+Use `import_legacy` only when `music_bot_snapshot_can_import` is true. The `delete` action removes both the current and previous snapshots from disk.
 
 ### Client request: `load_server_info`
 
@@ -6151,7 +6740,7 @@ All listed settings are optional members of `message`. No nested `settings` obje
 
 ### Server response: `server_settings_values`
 
-The full example and usage-only example are separate body shapes. `ram_bytes` is explicitly nullable in either shape.
+A full administrator can request the complete settings or just usage data. Both replies allow `ram_bytes` to be null. A delegated password editor receives only the password controls below. A usage request from that editor does not return server statistics.
 
 **Body**
 
@@ -6160,6 +6749,23 @@ The full example and usage-only example are separate body shapes. `ram_bytes` is
     "message":
     {
         "type": "server_settings_values",
+        "is_admin_password_login_enabled": true,
+        "can_restore_admin_identity": true,
+        "can_change_admin_password": true,
+        "can_manage_admin_password_login": true,
+        "http_port": 8080,
+        "is_client_http_enabled": true,
+        "is_client_http_blank_when_disabled": false,
+        "is_client_config_embedded": true,
+        "is_start_page_connect_button_enabled": true,
+        "is_start_page_import_identity_button_enabled": true,
+        "default_theme": "fumble",
+        "default_mobile_theme": "mono",
+        "chat_picture_scope": "all",
+        "music_bot_snapshot_present": true,
+        "music_bot_snapshot_can_restore": false,
+        "music_bot_snapshot_can_import": false,
+        "music_bot_snapshot_error": "",
         "websocket_received_bytes": 123456,
         "websocket_sent_bytes": 234567,
         "webrtc_received_bytes": 345678,
@@ -6217,8 +6823,8 @@ The full example and usage-only example are separate body shapes. `ram_bytes` is
         "is_logging_socket_opens_and_closes_enabled": true,
         "is_logging_failed_attempts_enabled": true,
         "audio_connections": "both",
-        "channel_key_reuse_join_min_clients": 30,
-        "channel_key_reuse_leave_min_clients": 30,
+        "channel_key_reuse_join_min_clients": 50,
+        "channel_key_reuse_leave_min_clients": 100,
         "max_concurrent_logins": 8,
         "webrtc_datachannel_cooldown_seconds": 10,
         "icon_max_size_bytes": 30000,
@@ -6252,20 +6858,38 @@ The full example and usage-only example are separate body shapes. `ram_bytes` is
 | Field | JSON type | Presence | Body value |
 | --- | --- | --- | --- |
 | `message.type` | string | Required | Literal `"server_settings_values"`. |
+| `message.admin_access_only` | boolean | Only in a restricted reply | True for a delegated password editor. This response omits the rest of the settings and the usage data. |
+| `message.is_admin_password_login_enabled` | boolean | Full or restricted reply | Whether password login is enabled. |
+| `message.can_restore_admin_identity` | boolean | Full or restricted reply | Both permission groups and saved identities are enabled. The server also checks for a recoverable Admin identity when saving. |
+| `message.can_change_admin_password` | boolean | Full or restricted reply | Whether this caller can change the password. |
+| `message.can_manage_admin_password_login` | boolean | Full or restricted reply | Whether this caller can enable or disable password login. |
+| `message.http_port` | number | Full reply | Port of the HTTP listener. Read this value here. It cannot be changed through this request. |
+| `message.is_client_http_enabled` | boolean | Full reply | Serve the browser client over HTTP. |
+| `message.is_client_http_blank_when_disabled` | boolean | Full reply | Serve a blank page when the client page is disabled. |
+| `message.is_client_config_embedded` | boolean | Full reply | Include the server connection configuration in the served page. |
+| `message.is_start_page_connect_button_enabled` | boolean | Full reply | Show the Connect button on the start page. |
+| `message.is_start_page_import_identity_button_enabled` | boolean | Full reply | Show the identity import button on the start page. |
+| `message.default_theme` | string | Full reply | Desktop theme ID. Use up to 31 lowercase ASCII letters, digits or hyphens. An empty string uses the client default. |
+| `message.default_mobile_theme` | string | Full reply | Phone theme ID. The same format applies. A touch device checks whether the theme is marked for mobile use. |
+| `message.chat_picture_scope` | string | Full reply | Where pictures may be sent when `is_chat_picture_allowed` is true. Use `"all"` for both destinations, `"channel"` for channels only or `"private"` for direct messages only. The scope cannot override the main switch. |
+| `message.music_bot_snapshot_present` | boolean | Full reply | A current or previous snapshot is recorded. |
+| `message.music_bot_snapshot_can_restore` | boolean | Full reply | The current snapshot is awaiting recovery and a restore can be attempted. |
+| `message.music_bot_snapshot_can_import` | boolean | Full reply | An older playlist is awaiting an explicit import. |
+| `message.music_bot_snapshot_error` | string | Full reply | Latest snapshot error, or an empty string when there is no error. |
 | `message.dh_exchange_count` | number | Present in full response | Configured DH exchange count, integer from 1 through 4. |
 | `message.session_encryption_layer_count` | number | Present in full response | Configured session layer count, integer from 1 through 8, excluding the optional random layer. |
 | `message.session_cipher` | string | Present in full response | One of `"aes256"`, `"chacha20"`, `"camellia256"`, `"twofish256"`, `"serpent256"`, `"trivium80"`. |
 | `message.is_random_cipher_layer_enabled` | boolean | Present in full response | Whether new negotiated sessions add a random cipher layer. |
 | `message.connection_password_count` | number | Present in full response | Number of configured connection-password layers, from 0 through 100. The passwords and their values are not included in this response. |
-| `message.websocket_received_bytes` | number | Required | Total WebSocket bytes received since startup. |
-| `message.websocket_sent_bytes` | number | Required | Total WebSocket bytes sent since startup. |
-| `message.webrtc_received_bytes` | number | Required | Total WebRTC bytes received since startup. |
-| `message.webrtc_sent_bytes` | number | Required | Total WebRTC bytes sent since startup. |
-| `message.ram_bytes` | number or null | Required | Process RAM usage in bytes; `null` when unavailable. |
-| `message.uptime_seconds` | number | Required | Server uptime in seconds. |
-| `message.used_slots` | number | Required | Occupied or retained connection slots; not only visible authenticated clients. |
-| `message.max_slots` | number | Required | Maximum server connection-slot capacity. |
-| `message.reserved_slots` | number | Required | Number of reserved connection slots. |
+| `message.websocket_received_bytes` | number | Full or usage-only reply | Total WebSocket bytes received since startup. |
+| `message.websocket_sent_bytes` | number | Full or usage-only reply | Total WebSocket bytes sent since startup. |
+| `message.webrtc_received_bytes` | number | Full or usage-only reply | Total WebRTC bytes received since startup. |
+| `message.webrtc_sent_bytes` | number | Full or usage-only reply | Total WebRTC bytes sent since startup. |
+| `message.ram_bytes` | number or null | Full or usage-only reply | Process RAM usage in bytes; `null` when unavailable. |
+| `message.uptime_seconds` | number | Full or usage-only reply | Server uptime in seconds. |
+| `message.used_slots` | number | Full or usage-only reply | Occupied or retained connection slots; not only visible authenticated clients. |
+| `message.max_slots` | number | Full or usage-only reply | Maximum server connection-slot capacity. |
+| `message.reserved_slots` | number | Full or usage-only reply | Number of reserved connection slots. |
 | `message.memory_only` | boolean | Present only in usage-only response | Literal `true` in the usage-only body. Omitted entirely from the full response. |
 | `message.is_server_uptime_published` | boolean | Present in full response | Whether public info includes uptime. |
 | `message.is_server_slots_published` | boolean | Present in full response | Whether public info includes occupied and maximum slots. |
@@ -6312,16 +6936,16 @@ The full example and usage-only example are separate body shapes. `ram_bytes` is
 | `message.audio_connections` | string | Present in full response | Exactly `"both"`, `"websocket"` or `"webrtc"`. |
 | `message.channel_key_reuse_join_min_clients` | number | Present in full response | Client-count threshold; accepted range `30`–`1000000`, stored as a whole number. |
 | `message.channel_key_reuse_leave_min_clients` | number | Present in full response | Client-count threshold; accepted range `30`–`1000000`, stored as a whole number. |
-| `message.max_concurrent_logins` | number | Present in full response | Concurrent login limit; clamped to `1`–`64`. |
-| `message.webrtc_datachannel_cooldown_seconds` | number | Present in full response | Cooldown in seconds; clamped to `0`–`86400`. |
-| `message.icon_max_size_bytes` | number | Present in full response | Icon size limit in bytes; clamped to `1000`–`30000`. |
+| `message.max_concurrent_logins` | number | Present in full response | Concurrent login limit. Accepted integer range `1`–`64`. |
+| `message.webrtc_datachannel_cooldown_seconds` | number | Present in full response | Cooldown in seconds. Accepted integer range `0`–`86400`. |
+| `message.icon_max_size_bytes` | number | Present in full response | Icon size limit in bytes. Accepted integer range `1000`–`30000`. |
 | `message.avatar_max_size_kb` | number | Present in full response | Avatar size limit in units of 1024 bytes; accepted whole-value range `1`–`90`. |
-| `message.minimum_rsa_key_bits` | number | Present in full response | Minimum RSA key size in bits; clamped to `2048`–`8192`. |
-| `message.file_upload_max_size_mb` | number | Present in full response | File limit in MiB (1024 × 1024 bytes); positive input clamped to `1`–`100`. |
-| `message.chat_picture_max_size_mb` | number | Present in full response | Picture limit in MiB; positive input clamped to `1`–`15`. |
+| `message.minimum_rsa_key_bits` | number | Present in full response | Minimum RSA key size in bits. Accepted integer range `2048`–`8192`. |
+| `message.file_upload_max_size_mb` | number | Present in full response | File limit in MiB (1024 × 1024 bytes). Accepted integer range `1`–`100`. |
+| `message.chat_picture_max_size_mb` | number | Present in full response | Picture limit in MiB. Accepted integer range `1`–`15`. |
 | `message.blocked_countries` | string[] | Present in full response | Complete replacement list of two-letter country codes. Valid codes are normalized; `[]` clears the list. |
-| `message.admin_log_max_size_mb` | number | Present in full response | Log size limit in MiB; positive input clamped to `1`–`100`. |
-| `message.admin_log_retention_days` | number | Present in full response | Log retention in days; positive input capped at `30`. |
+| `message.admin_log_max_size_mb` | number | Present in full response | Log size limit in MiB. Accepted integer range `1`–`100`. |
+| `message.admin_log_retention_days` | number | Present in full response | Log retention in days. Accepted integer range `1`–`30`. |
 | `message.server_banner` | string | Present in full response | Current stored banner string; `""` if none. |
 | `message.is_permission_system_enabled` | boolean | Present in full response | Whether the permission system is enabled. |
 | `message.is_stored_client_list_allowed` | boolean | Present in full response | Whether stored-user visibility is enabled together with identity storage. |
@@ -6354,6 +6978,22 @@ The full example and usage-only example are separate body shapes. `ram_bytes` is
 }
 ```
 
+**Restricted password editor**
+
+```json
+{
+    "message":
+    {
+        "type": "server_settings_values",
+        "admin_access_only": true,
+        "is_admin_password_login_enabled": true,
+        "can_restore_admin_identity": true,
+        "can_change_admin_password": true,
+        "can_manage_admin_password_login": false
+    }
+}
+```
+
 ### Server response: `server_settings_saved`
 
 **Body**
@@ -6363,6 +7003,10 @@ The full example and usage-only example are separate body shapes. `ram_bytes` is
     "message":
     {
         "type": "server_settings_saved",
+        "music_bot_snapshot_present": true,
+        "music_bot_snapshot_can_restore": false,
+        "music_bot_snapshot_can_import": false,
+        "music_bot_snapshot_error": "",
         "success": true
     }
 }
@@ -6373,6 +7017,11 @@ The full example and usage-only example are separate body shapes. `ram_bytes` is
 | Field | JSON type | Presence | Body value |
 | --- | --- | --- | --- |
 | `message.type` | string | Required | Literal `"server_settings_saved"`. |
+| `message.music_bot_snapshot_present` | boolean | Full administrators only | A current or previous snapshot is recorded. |
+| `message.music_bot_snapshot_can_restore` | boolean | Full administrators only | The current snapshot is awaiting recovery and a restore can be attempted. |
+| `message.music_bot_snapshot_can_import` | boolean | Full administrators only | An older playlist is awaiting an explicit import. |
+| `message.music_bot_snapshot_error` | string | Full administrators only | Latest snapshot error, or an empty string when there is no error. |
+| `message.directory_sync_failed` | boolean | Optional | True if the settings file was replaced but the server could not confirm the directory write. Check this flag even when `success` is true. |
 | `message.success` | boolean | Required | Boolean save result. This same body type also represents the server-emoji save result. |
 
 **Failure**
@@ -6417,12 +7066,14 @@ This body omits login-only `value`, `stun_port` and `is_idle_mode_allowed`. Size
         "is_link_preview_allowed": true,
         "is_file_upload_allowed": true,
         "is_chat_picture_allowed": true,
+        "is_private_messaging_allowed": true,
+        "chat_picture_scope": "all",
         "is_blocking_direct_chat_pictures_active": true,
         "is_blocking_direct_chat_files_active": true,
         "is_blocking_channel_chat_pictures_active": true,
         "is_blocking_channel_chat_files_active": true,
-        "channel_key_reuse_join_min_clients": 30,
-        "channel_key_reuse_leave_min_clients": 30,
+        "channel_key_reuse_join_min_clients": 50,
+        "channel_key_reuse_leave_min_clients": 100,
         "avatar_max_size": 92160,
         "icon_max_size": 30000,
         "file_upload_max_size": 10485760,
@@ -6455,6 +7106,8 @@ This body omits login-only `value`, `stun_port` and `is_idle_mode_allowed`. Size
 | `message.is_link_preview_allowed` | boolean | Required | Whether URL previews are enabled. |
 | `message.is_file_upload_allowed` | boolean | Required | Whether chat file uploads are enabled. |
 | `message.is_chat_picture_allowed` | boolean | Required | Whether chat picture uploads are enabled. |
+| `message.is_private_messaging_allowed` | boolean | Required | Whether private messaging is enabled on this server. |
+| `message.chat_picture_scope` | string | Required | Where pictures may be sent when `is_chat_picture_allowed` is true. Use `"all"` for both destinations, `"channel"` for channels only or `"private"` for direct messages only. The scope cannot override the main switch. |
 | `message.is_blocking_direct_chat_pictures_active` | boolean | Required | Whether recipient blocking preferences are active for direct-chat pictures. |
 | `message.is_blocking_direct_chat_files_active` | boolean | Required | Whether recipient blocking preferences are active for direct-chat files. |
 | `message.is_blocking_channel_chat_pictures_active` | boolean | Required | Whether recipient blocking preferences are active for channel-chat pictures. |
@@ -6503,6 +7156,7 @@ This body omits login-only `value`, `stun_port` and `is_idle_mode_allowed`. Size
             "is_private_messaging_allowed": true,
             "is_file_upload_allowed": true,
             "is_chat_picture_allowed": true,
+            "chat_picture_scope": "all",
             "is_temp_channel_creation_allowed": true,
             "is_identity_storage_enabled": true,
             "is_stored_client_list_allowed": true,
@@ -6548,6 +7202,7 @@ This body omits login-only `value`, `stun_port` and `is_idle_mode_allowed`. Size
 | `message.features.is_private_messaging_allowed` | boolean | Required | Whether private conversations are enabled. |
 | `message.features.is_file_upload_allowed` | boolean | Required | Whether chat file uploads are enabled. |
 | `message.features.is_chat_picture_allowed` | boolean | Required | Whether chat picture uploads are enabled. |
+| `message.features.chat_picture_scope` | string | When features are published | Where pictures may be sent when `is_chat_picture_allowed` is true. Use `"all"` for both destinations, `"channel"` for channels only or `"private"` for direct messages only. The scope cannot override the main switch. |
 | `message.features.is_temp_channel_creation_allowed` | boolean | Required | Whether temporary creation is enabled through the permission system or the general setting. |
 | `message.features.is_identity_storage_enabled` | boolean | Required | Whether identity storage is enabled. |
 | `message.features.is_stored_client_list_allowed` | boolean | Required | Whether stored-user visibility is enabled together with identity storage. |
@@ -6925,6 +7580,7 @@ No additional body fields.
 | Client request | [`create_new_webrtc_datachannel_connection`](#client-request-create_new_webrtc_datachannel_connection) |
 | Client request | [`sdp_answer`](#client-request-sdp_answer) |
 | Client request | [`ice_candidate`](#client-request-ice_candidate) |
+| Client request | [`set_local_audio_mutes`](#client-request-set_local_audio_mutes) |
 | Client request | [`microphone_usage`](#client-request-microphone_usage) |
 | Server response | [`audio_websocket_session`](#server-response-audio_websocket_session) |
 | Server response | [`video_websocket_session`](#server-response-video_websocket_session) |
@@ -7052,6 +7708,35 @@ No additional body fields.
 | `message.value.candidate` | string | Required | ICE candidate string. The request validator accepts an empty string. |
 | `message.value.sdpMid` | string | Required | SDP media-section identifier. The request validator accepts an empty string. |
 | `message.value.sdpMLineIndex` | number | Required | SDP media-line index as a JSON number. |
+
+### Client request: `set_local_audio_mutes`
+
+Suppose you mute the music bot in slot 9, then mute the speaker in slot 7 too. Send both IDs in the second request. Sending only `[7]` would unmute the bot. Send `[]` to clear the list.
+
+The server replaces the authenticated listener’s list and skips those sources when forwarding audio to that listener. A nonempty update also clears the listener’s pending WebSocket audio. Other listeners keep hearing the same sources. There is no separate reply.
+
+**Body**
+
+```json
+{
+    "message":
+    {
+        "type": "set_local_audio_mutes",
+        "ids":
+        [
+            9,
+            7
+        ]
+    }
+}
+```
+
+**Fields**
+
+| Field | JSON type | Presence | Body value |
+| --- | --- | --- | --- |
+| `message.type` | string | Required | Literal `"set_local_audio_mutes"`. |
+| `message.ids` | array of numbers | Required | At most `max_client_count` entries. Each ID must be an integer from `0` through `max_client_count - 1`. An invalid entry rejects the whole update. Only occupied slots are muted. |
 
 ### Client request: `microphone_usage`
 
@@ -7263,11 +7948,13 @@ Entries have no `username`, `public_key`, `group_ids`, `music_bot_encryption` or
 | Client request | [`video_stream_stop`](#client-request-video_stream_stop) |
 | Client request | [`video_stream_watch`](#client-request-video_stream_watch) |
 | Client request | [`video_stream_allow_viewer`](#client-request-video_stream_allow_viewer) |
+| Client request | [`video_stream_viewer_feedback`](#client-request-video_stream_viewer_feedback) |
 | Client request | [`video_stream_keyframe_request`](#client-request-video_stream_keyframe_request) |
 | Server response | [`video_stream_state`](#server-response-video_stream_state) |
 | Server response | [`video_stream_offer`](#server-response-video_stream_offer) |
 | Server response | [`video_stream_viewer_request`](#server-response-video_stream_viewer_request) |
 | Server response | [`video_stream_viewer_state`](#server-response-video_stream_viewer_state) |
+| Server response | [`video_stream_viewer_feedback`](#server-response-video_stream_viewer_feedback) |
 | Server response | [`video_stream_keyframe_request`](#server-response-video_stream_keyframe_request) |
 | Server response | [`video_stream_refused`](#server-response-video_stream_refused) |
 
@@ -7332,6 +8019,7 @@ No additional body fields.
     "message":
     {
         "type": "video_stream_watch",
+        "viewer_id": 42,
         "is_watching": true
     }
 }
@@ -7342,6 +8030,7 @@ No additional body fields.
 | Field | JSON type | Presence | Body value |
 | --- | --- | --- | --- |
 | `message.type` | string | Required | Literal `"video_stream_watch"`. |
+| `message.viewer_id` | number | Optional | A whole number from `1` to `9007199254740991`. Use the ID for this viewing session, even when the same client reconnects. Use the ID from the offer. If present it must match. Older clients may omit it. |
 | `message.is_watching` | boolean | Required | True requests watching; false withdraws watching. |
 
 ### Client request: `video_stream_allow_viewer`
@@ -7353,7 +8042,8 @@ No additional body fields.
     "message":
     {
         "type": "video_stream_allow_viewer",
-        "client_id": 7,
+        "client_id": 8,
+        "viewer_id": 42,
         "is_allowed": true
     }
 }
@@ -7365,7 +8055,41 @@ No additional body fields.
 | --- | --- | --- | --- |
 | `message.type` | string | Required | Literal `"video_stream_allow_viewer"`. |
 | `message.client_id` | number | Required | Client ID of the viewer. |
+| `message.viewer_id` | number | Required | A whole number from `1` to `9007199254740991`. Use the ID for this viewing session, even when the same client reconnects. Copy both IDs from the viewer request. Set `is_allowed` to `false` to refuse or revoke access. |
 | `message.is_allowed` | boolean | Required | True grants viewing; false revokes it. |
+
+### Client request: `video_stream_viewer_feedback`
+
+Suppose client 7 is streaming and client 8 receives an offer with `viewer_id` set to `42`. Client 8 sends the following measurements for that offer. The server checks the viewing session and accepts at most one report every two seconds per viewer. All measurements are integers. The server supplies your client ID.
+
+**Body**
+
+```json
+{
+    "message":
+    {
+        "type": "video_stream_viewer_feedback",
+        "viewer_id": 42,
+        "fps": 24,
+        "rendered_frames": 48,
+        "dropped_frames": 2,
+        "stall_ms": 35,
+        "bytes_per_second": 61440
+    }
+}
+```
+
+**Fields**
+
+| Field | JSON type | Presence | Body value |
+| --- | --- | --- | --- |
+| `message.type` | string | Required | Literal `"video_stream_viewer_feedback"`. |
+| `message.viewer_id` | number | Required | A whole number from `1` to `9007199254740991`. Use the ID for this viewing session, even when the same client reconnects. |
+| `message.fps` | number | Required | Frames displayed per second, from `0` to `240`. |
+| `message.rendered_frames` | number | Optional | Frames displayed during this sample, from `0` to `1000000`. Omission means the count was unavailable. |
+| `message.dropped_frames` | number | Required | Frames dropped during this sample, from `0` to `1000000`. |
+| `message.stall_ms` | number | Required | Milliseconds since the last frame was displayed, from `0` to `60000`. |
+| `message.bytes_per_second` | number | Required | Received video bytes per second, from `0` to `1000000000`. |
 
 ### Client request: `video_stream_keyframe_request`
 
@@ -7454,6 +8178,7 @@ Inactive bodies omit all six stream-description fields; they do not replace them
     {
         "type": "video_stream_offer",
         "streamer_client_id": 7,
+        "viewer_id": 42,
         "source": "screen",
         "codec": "avc1.42E01E",
         "width": 1280,
@@ -7472,6 +8197,7 @@ Inactive bodies omit all six stream-description fields; they do not replace them
 | --- | --- | --- | --- |
 | `message.type` | string | Required | Literal `"video_stream_offer"`. |
 | `message.streamer_client_id` | number | Required | Client ID of the streamer. |
+| `message.viewer_id` | number | Required | A whole number from `1` to `9007199254740991`. Use the ID for this viewing session, even when the same client reconnects. |
 | `message.source` | string | Required | Exactly `"screen"` or `"file"`. |
 | `message.codec` | string | Required | Nonempty codec identifier shorter than 32 characters; letters, digits and dots only. |
 | `message.width` | number | Required | Video width in pixels, from `16` through `4096`. |
@@ -7489,7 +8215,8 @@ Inactive bodies omit all six stream-description fields; they do not replace them
     "message":
     {
         "type": "video_stream_viewer_request",
-        "client_id": 7,
+        "client_id": 8,
+        "viewer_id": 42,
         "username": "Alice"
     }
 }
@@ -7501,6 +8228,7 @@ Inactive bodies omit all six stream-description fields; they do not replace them
 | --- | --- | --- | --- |
 | `message.type` | string | Required | Literal `"video_stream_viewer_request"`. |
 | `message.client_id` | number | Required | Client ID of the requesting viewer. |
+| `message.viewer_id` | number | Required | A whole number from `1` to `9007199254740991`. Use the ID for this viewing session, even when the same client reconnects. |
 | `message.username` | string | Required | Client display name. |
 
 ### Server response: `video_stream_viewer_state`
@@ -7512,7 +8240,8 @@ Inactive bodies omit all six stream-description fields; they do not replace them
     "message":
     {
         "type": "video_stream_viewer_state",
-        "client_id": 7,
+        "client_id": 8,
+        "viewer_id": 42,
         "is_watching": true
     }
 }
@@ -7524,7 +8253,43 @@ Inactive bodies omit all six stream-description fields; they do not replace them
 | --- | --- | --- | --- |
 | `message.type` | string | Required | Literal `"video_stream_viewer_state"`. |
 | `message.client_id` | number | Required | Client ID of the viewer. |
+| `message.viewer_id` | number | Required | A whole number from `1` to `9007199254740991`. Use the ID for this viewing session, even when the same client reconnects. |
 | `message.is_watching` | boolean | Required | Whether this viewer is watching. |
+
+### Server response: `video_stream_viewer_feedback`
+
+Client 7 receives the sample with the viewer’s client ID, `8`, added by the server. Match both IDs to the current viewer before showing a warning. A missing sample does not mean the viewer received zero bytes. The server can skip a late report when the streamer’s queue is busy.
+
+**Body**
+
+```json
+{
+    "message":
+    {
+        "type": "video_stream_viewer_feedback",
+        "client_id": 8,
+        "viewer_id": 42,
+        "fps": 24,
+        "rendered_frames": 48,
+        "dropped_frames": 2,
+        "stall_ms": 35,
+        "bytes_per_second": 61440
+    }
+}
+```
+
+**Fields**
+
+| Field | JSON type | Presence | Body value |
+| --- | --- | --- | --- |
+| `message.type` | string | Required | Literal `"video_stream_viewer_feedback"`. |
+| `message.client_id` | number | Required | Client slot of the viewer who sent the report. |
+| `message.viewer_id` | number | Required | A whole number from `1` to `9007199254740991`. Use the ID for this viewing session, even when the same client reconnects. |
+| `message.fps` | number | Required | Frames displayed per second, from `0` to `240`. |
+| `message.rendered_frames` | number | Optional | Frames displayed during this sample, from `0` to `1000000`. Omission means the count was unavailable. |
+| `message.dropped_frames` | number | Required | Frames dropped during this sample, from `0` to `1000000`. |
+| `message.stall_ms` | number | Required | Milliseconds since the last frame was displayed, from `0` to `60000`. |
+| `message.bytes_per_second` | number | Required | Received video bytes per second, from `0` to `1000000000`. |
 
 ### Server response: `video_stream_keyframe_request`
 
@@ -7704,7 +8469,8 @@ This body identifies the channel, not a `bot_id` or `musicbot_id`.
     {
         "type": "remove_song_from_music_bot",
         "musicbot_id": 9,
-        "song_id": 0
+        "song_id": 0,
+        "song_generation": "37"
     }
 }
 ```
@@ -7716,6 +8482,7 @@ This body identifies the channel, not a `bot_id` or `musicbot_id`.
 | `message.type` | string | Required | Literal `"remove_song_from_music_bot"`. |
 | `message.musicbot_id` | number | Required | Music bot client ID. This spelling has no underscore between music and bot. |
 | `message.song_id` | number | Required | Numeric song queue index from the bot's song list. |
+| `message.song_generation` | string | Required | Copy `generation` from the selected song, including the quotes. A missing generation is rejected. A stale selection leaves the song in place and returns the refreshed list with a notice. |
 
 ### Client request: `musicbot_playback`
 
@@ -7793,7 +8560,8 @@ This body identifies the channel, not a `bot_id` or `musicbot_id`.
     "message":
     {
         "type": "stop_song_stream",
-        "client_id": 7
+        "client_id": 7,
+        "discard_audio_through_counter": "320"
     }
 }
 ```
@@ -7804,8 +8572,11 @@ This body identifies the channel, not a `bot_id` or `musicbot_id`.
 | --- | --- | --- | --- |
 | `message.type` | string | Required | Literal `"stop_song_stream"`. |
 | `message.client_id` | number | Required | Numeric client slot ID. |
+| `message.discard_audio_through_counter` | string | Conditional | Decimal packet counter from the bot’s current audio keys. Discard buffered audio through this counter. The field is absent for ordinary users and bots without audio keys. |
 
 ### Server response: `music_bot_song_list`
+
+Suppose the first song has ID `0` and generation `"37"`. While you have the list open, someone deletes that song and a new song takes its slot. The ID can still be `0`, but the generation changes. Sending the original pair prevents the request from deleting the new song.
 
 **Body**
 
@@ -7821,6 +8592,7 @@ This body identifies the channel, not a `bot_id` or `musicbot_id`.
             {
                 "name": "Example track",
                 "id": 0,
+                "generation": "37",
                 "duration_seconds": 180
             }
         ]
@@ -7833,11 +8605,13 @@ This body identifies the channel, not a `bot_id` or `musicbot_id`.
 | Field | JSON type | Presence | Body value |
 | --- | --- | --- | --- |
 | `message.type` | string | Required | Literal `"music_bot_song_list"`. |
+| `message.notice` | string | Optional | Explanation sent when the selected song has changed. Display the refreshed list and ask the user to select again. |
 | `message.bot_id` | number | Required | Music bot client ID. |
 | `message.is_paused` | boolean | Required | Whether bot playback is paused. |
 | `message.songs` | object[] | Required | Songs in the current queue; may be empty. |
 | `message.songs[].name` | string | Required | Song display name. |
 | `message.songs[].id` | number | Required | Zero-based queue index; not a permanent song identifier. |
+| `message.songs[].generation` | string | Required | Decimal generation of this song. Send it back as `song_generation` when removing the song. |
 | `message.songs[].duration_seconds` | number | Required | Track duration in seconds. |
 
 ### Server response: `music_bot_key`
@@ -8272,7 +9046,7 @@ Current clients serialize this object into the encrypted file-header string and 
 | `data` | string | Required | Four-layer AES-256-CTR ciphertext of UTF-8 JSON with zero padding: at least 1024 bytes for a header and 4096 bytes for a body. |
 | `tag` | string | Required | 32-byte HMAC-SHA256 encoded as 44 Base64 characters. Verified before decryption. |
 
-The v2 object contains exactly these four members. [File encryption](encryption.md#file-encryption) specifies the derivation and authenticated bytes. Updated clients also read legacy bare Base64 file ciphertext, but never generate it. Older receivers need an update to read v2 files; the server forwards the envelope without translating it.
+The v2 object contains exactly these four members. [File encryption](encryption.md#13-direct-files) specifies the derivation and authenticated bytes. Updated clients also read legacy bare Base64 file ciphertext, but never generate it. Older receivers need an update to read v2 files; the server forwards the envelope without translating it.
 
 ### File header
 

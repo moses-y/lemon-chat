@@ -8,8 +8,23 @@ function main__apply_startup_theme()
     let server_theme = g_is_client_running_under_touch_device ? (config.mobile_theme || config.theme) : config.theme;
     let saved_theme = utils__storage_get("lemon_theme");
 
+    // keep existing theme selections
+    const server_name = UI.resolve_theme_name(server_theme);
+    let current_name = UI.resolve_theme_name(saved_theme);
+    if (saved_theme !== current_name)
+    {
+        const sheet = document.getElementById("style-theme-" + current_name);
+        if (sheet && sheet.hasAttribute("data-dark-variant"))
+        {
+            const color = saved_theme === sheet.dataset.darkVariant ? "dark" : "light";
+            utils__storage_set("lemon_theme_color_" + current_name, color);
+        }
+        saved_theme = current_name;
+        utils__storage_set("lemon_theme", saved_theme);
+    }
+
     // older pages may supply one default. mobile still requires a mobile theme
-    if (server_theme && document.getElementById("style-theme-" + server_theme) && UI.is_theme_allowed_on_this_device(server_theme))
+    if (server_name && document.getElementById("style-theme-" + server_name) && UI.is_theme_allowed_on_this_device(server_name))
     {
         theme = server_theme;
     }
@@ -224,7 +239,9 @@ function main__is_current_theme_for_phones()
  */
 function main__show_hide_member_list_button_onclick(event)
 {
-    event.currentTarget.classList.toggle("member-list-shown");
+    const shown = event.currentTarget.classList.toggle("member-list-shown");
+    event.currentTarget.setAttribute("aria-expanded", String(shown));
+    UI.refresh_member_list_state();
 }
 
 /**
@@ -243,7 +260,11 @@ function main__member_list_blurred_page_onclick(event)
     }
 
     // hide the list
-    document.getElementById("show-hide-member-list-button").classList.remove("member-list-shown");
+    const button = document.getElementById("show-hide-member-list-button");
+    if (button.classList.contains("member-list-shown"))
+    {
+        button.click();
+    }
 }
 
 /**
@@ -258,7 +279,7 @@ function main__refresh_chat_context_select()
     {
         return getComputedStyle(context).display != "none";
     });
-    let shown_value = (shown == null) ? "" : shown.id.replace("chat-context-channel-", "channel-").replace("chat-context-pm-", "user-");
+    let shown_value = (shown == null) ? "" : shown.id.replace(/^chat-context-/, "").replace(/^pm-/, "user-");
     let option = null;
 
     // rebuild the entries
@@ -369,9 +390,13 @@ function main__tree_mouse_on_touch_device(event)
     let channel = event.target.closest(".single-channel");
     let channel_name = event.target.closest("[data-channel-name-id]");
     // use the explicit row when currentTarget is absent
-    let forwarded_event = { stopPropagation: function()
-    {
-    }, currentTarget: null, which: event.which, clientX: event.clientX, clientY: event.clientY };
+    let forwarded_event = {
+        stopPropagation: function() {},
+        currentTarget: null,
+        which: event.which,
+        clientX: event.clientX,
+        clientY: event.clientY
+    };
 
     // only a real mouse
     if (g_is_client_running_under_touch_device == false || main__is_mouse_event_of_a_touch() == true)
@@ -550,7 +575,7 @@ async function main__window_onload()
             let lock_html = (channel.is_using_password == true) ? "🔒 " : "";
             let current_html_class = (parseInt(channel.channel_id) == parseInt(g_current_channel_id)) ? " context-menu-item-disabled" : "";
             // keep the menu open until the item's click handler runs
-            menu_items_html += "<p role='menuitem' tabindex='0' class='context-menu-item channel-switch-menu-item" + current_html_class + "' data-switch-channel-id='" + channel.channel_id + "'>" + lock_html + chat__sanitize_string(channel.name) + "</p>\n";
+            menu_items_html += "<p role='menuitem' tabindex='0' class='context-menu-item channel-switch-menu-item" + current_html_class + "' data-switch-channel-id='" + channel.channel_id + "'>" + lock_html + chat__sanitize_string(channel.name) + channel_tree__audio_status_markup(channel.is_audio_enabled) + "</p>\n";
         }
 
         let menu_html = "<div class=\"channel-list-context-menu channel-switch-menu\" style=\"top: " + click_y + "px; left: " + click_x + "px;\">\n\
@@ -722,9 +747,11 @@ async function main__window_onload()
         }
 
         // pass the live tree row instead of its member list clone
-        let forwarded_event = { stopPropagation: function()
-        {
-        }, currentTarget: null, which: null };
+        let forwarded_event = {
+            stopPropagation: function() {},
+            currentTarget: null,
+            which: null
+        };
         UI.connected_user_onmousedown(forwarded_event, true, click_x, click_y, tree_row, is_short_click);
         if (is_short_click && typeof member_conversations__show_selected_chat === "function" && g_current_chat_context_id === "chat-context-pm-" + strip_client_id)
         {
@@ -864,8 +891,7 @@ async function main__window_onload()
                 return;
             }
             let attribute = row.hasAttribute("data-member-list-channel-id") ? "data-member-list-channel-id" : row.hasAttribute("data-identity-hash") ? "data-identity-hash" : "data-connected-client-id";
-            member_list_press_target =
-            {
+            member_list_press_target = {
                 attribute: attribute,
                 value: row.getAttribute(attribute),
                 channel_switch: event.target.closest(".member-conversations-channel-switch") != null
@@ -900,7 +926,8 @@ async function main__window_onload()
         window.addEventListener("blur", cancel_member_list_press);
         document.addEventListener("visibilitychange", cancel_member_list_press);
 
-        member_list_body.addEventListener("mousedown", function(event) {
+        member_list_body.addEventListener("mousedown", function(event)
+        {
             // skip after a touch
             if (event.which == 1 && g_is_client_running_under_touch_device == true && main__is_mouse_event_of_a_touch() == true)
             {
@@ -951,7 +978,8 @@ async function main__window_onload()
         let tab_press_timer = null;
         let tab_long_press = false;
 
-        conversation_tab_container.addEventListener("touchstart", function(event) {
+        conversation_tab_container.addEventListener("touchstart", function(event)
+        {
             if (g_is_client_running_under_touch_device == false)
             {
                 return;
@@ -965,17 +993,20 @@ async function main__window_onload()
             const click_x = event.touches[0].clientX;
             const click_y = event.touches[0].clientY;
 
-            tab_press_timer = window.setTimeout(function() {
+            tab_press_timer = window.setTimeout(function()
+            {
                 tab_long_press = true;
                 member_list_show_channel_switch_menu(click_x, click_y);
             }, 600);
         }, { passive: true });
 
-        conversation_tab_container.addEventListener("touchmove", function() {
+        conversation_tab_container.addEventListener("touchmove", function()
+        {
             clearTimeout(tab_press_timer);
         }, { passive: true });
 
-        conversation_tab_container.addEventListener("touchend", function(event) {
+        conversation_tab_container.addEventListener("touchend", function(event)
+        {
             if (g_is_client_running_under_touch_device == false)
             {
                 return;
@@ -990,7 +1021,8 @@ async function main__window_onload()
             }
         });
 
-        conversation_tab_container.addEventListener("mousedown", function(event) {
+        conversation_tab_container.addEventListener("mousedown", function(event)
+        {
             if (g_is_client_running_under_touch_device == true)
             {
                 return;
@@ -1008,10 +1040,13 @@ async function main__window_onload()
     let chat_context_container_element = document.getElementById("chat-context-container");
     if (chat_context_container_element != null)
     {
+        chat_context_container_element.addEventListener("click", chat_files__preview_picture);
+
         let message_press_timer = null;
         let message_press_moved = false;
 
-        chat_context_container_element.addEventListener("touchstart", function(event) {
+        chat_context_container_element.addEventListener("touchstart", function(event)
+        {
             if (g_is_client_running_under_touch_device == false)
             {
                 return;
@@ -1027,13 +1062,15 @@ async function main__window_onload()
             const click_x = event.touches[0].clientX;
             const click_y = event.touches[0].clientY;
 
-            message_press_timer = window.setTimeout(function() {
+            message_press_timer = window.setTimeout(function()
+            {
                 if (message_press_moved == true)
                 {
                     return;
                 }
                 // do not bubble to page cleanup, which would close the new menu
-                message_p.dispatchEvent(new MouseEvent("mousedown", {
+                message_p.dispatchEvent(new MouseEvent("mousedown",
+                {
                     bubbles: false,
                     cancelable: true,
                     button: 2,
@@ -1043,13 +1080,15 @@ async function main__window_onload()
             }, 600);
         }, { passive: true });
 
-        chat_context_container_element.addEventListener("touchmove", function() {
+        chat_context_container_element.addEventListener("touchmove", function()
+        {
             // finger is scrolling the chat, not holding a message
             message_press_moved = true;
             clearTimeout(message_press_timer);
         }, { passive: true });
 
-        chat_context_container_element.addEventListener("touchend", function() {
+        chat_context_container_element.addEventListener("touchend", function()
+        {
             clearTimeout(message_press_timer);
         });
     }
@@ -1186,9 +1225,11 @@ async function main__window_onload()
         }
 
         // open the menu
-        let forwarded_event = { stopPropagation: function()
-        {
-        }, currentTarget: null, which: null };
+        let forwarded_event = {
+            stopPropagation: function() {},
+            currentTarget: null,
+            which: null
+        };
         UI.connected_user_onmousedown(forwarded_event, true, menu_x, menu_y, local_row, false);
     };
 
@@ -1266,7 +1307,8 @@ async function main__window_onload()
     };
 
     // close the card when clicking outside it
-    document.addEventListener("mousedown", function(event) {
+    document.addEventListener("mousedown", function(event)
+    {
         let session_card = document.getElementById("msgr-session-card");
         if (session_card == null || session_card.classList.contains("msgr-session-card-open") == false)
         {
@@ -1291,15 +1333,16 @@ async function main__window_onload()
     };
     if (g_is_client_running_under_touch_device == false)
     {
-        layout__layout_load_saved_state();
         g_layout.grid_active = true;
         layout__layout_apply();
 
         document.getElementById("layout-edit-button").onclick = layout__layout_edit_toggle;
-        document.getElementById("drag-resize-info").addEventListener("mousedown", function(e) {
+        document.getElementById("drag-resize-info").addEventListener("mousedown", function(e)
+        {
             layout__layout_column_drag_start(e, "info");
         }, false);
-        document.getElementById("drag-resize-channels").addEventListener("mousedown", function(e) {
+        document.getElementById("drag-resize-channels").addEventListener("mousedown", function(e)
+        {
             layout__layout_column_drag_start(e, "channels");
         }, false);
 
@@ -1315,9 +1358,12 @@ async function main__window_onload()
         document.getElementById("drag-resize-channels").style.display = "none";
     }
 
-    document.addEventListener("keydown", main__document_onkeydown);
+    if (!g_is_client_running_under_touch_device)
+    {
+        document.addEventListener("keydown", main__document_onkeydown);
+        document.addEventListener("keyup", main__document_onkeyup);
+    }
     document.addEventListener("mousedown", main__document_onmousedown);
-    document.addEventListener("keyup", main__document_onkeyup);
 
     document.getElementById("channel-properties-edit").addEventListener("mousedown", main__stop_propagation);
     document.getElementById("background-container").addEventListener("mousedown", main__stop_propagation);
@@ -1340,6 +1386,8 @@ async function main__window_onload()
     {
         head_menu__init();
     }
+    utils__init_range_controls();
+    document.getElementById("chat-input-container-text-input").addEventListener("input", chat__cancel_waiting_send);
     document.getElementById("chat-input-container-text-input").onkeydown = UI.chat_input_on_keydown;
     document.getElementById("chat-input-container-text-input").onbeforeinput = UI.chat_input_on_beforeinput;
     document.getElementById("chat-input-container-text-input").onkeyup = UI.chat_input_on_keyup;
@@ -1370,6 +1418,7 @@ async function main__window_onload()
     document.getElementById("connect-show-advanced").onchange = UI.show_connection_advanced;
     UI.show_connection_advanced();
     document.getElementById("show-hide-log-button").onclick = UI.show_hide_log_on_click;
+    document.getElementById("client-log-close-button").onclick = UI.show_hide_log_on_click;
     document.querySelector("[data-chat-context-remove-selector-id='channel-0']").onclick = UI.chat_context_remove_onclick;
     UI.setup_channel_properties_controls();
     document.getElementById("close-button-enter-password").onclick = UI.enter_channel_password_closebutton_onclick;
@@ -1378,16 +1427,30 @@ async function main__window_onload()
     document.getElementById("close-button-identity-string-use").onclick = UI.close_button_identity_string_use;
     document.getElementById("join-passworded-channel-button").onclick = UI.channel_join_button_onclick;
     document.getElementById("admin-password-send-button").onclick = UI.admin_password_send_button_onclick;
+    document.getElementById("input-admin-password").onkeydown = function(event)
+    {
+        if (event.key === "Enter" && !event.isComposing)
+        {
+            event.preventDefault();
+            document.getElementById("admin-password-send-button").click();
+        }
+    };
     document.getElementById("clear-chat-button").onclick = UI.clear_chat_button_onclick;
-    document.getElementById("hide-chat-button").onclick = UI.hide_chat_container;
+    document.getElementById("hide-chat-button").onclick = function()
+    {
+        if (member_conversations.inbox && !g_is_chat_hidden)
+        {
+            member_conversations__show_tab("chat");
+            return;
+        }
+        UI.hide_chat_container();
+    };
     document.getElementById("show-hide-member-list-button").onclick = main__show_hide_member_list_button_onclick;
     document.getElementById("communication-system-container").addEventListener("click", main__member_list_blurred_page_onclick);
     document.getElementById("chat-context-select").onchange = main__chat_context_select_onchange;
     document.getElementById("chat-context-select-close").onclick = main__chat_context_select_close_onclick;
-    new MutationObserver(main__refresh_chat_context_select).observe(document.getElementById("chat-context-selectors-container"),
-        { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["style"] });
-    new MutationObserver(main__refresh_chat_context_select).observe(document.getElementById("chat-context-container"),
-        { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
+    new MutationObserver(main__refresh_chat_context_select).observe(document.getElementById("chat-context-selectors-container"), { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["style"] });
+    new MutationObserver(main__refresh_chat_context_select).observe(document.getElementById("chat-context-container"), { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
     main__refresh_chat_context_select();
     document.addEventListener("touchstart", main__note_touch, { capture: true, passive: true });
     document.addEventListener("touchend", main__note_touch, { capture: true, passive: true });
@@ -1403,6 +1466,8 @@ async function main__window_onload()
     document.getElementById("drag-resize-chat").addEventListener('mousedown', UI.drag_resize_chat_onclick, false);
     document.getElementById("stop-song").onclick = UI.stop_song_onclick;
     document.getElementById("save-server-settings-button").onclick = UI.save_server_settings_button_onclick;
+    document.getElementById("server-save-music-bots").onclick = UI.save_server_settings_button_onclick;
+    layout__init_window_closing();
     server_settings_tab__setup();
     document.getElementById("server-settings-log-save-button").onclick = UI.server_settings_log_save_button_onclick;
     document.getElementById("server-settings-log-refresh-button").onclick = UI.server_settings_log_refresh_button_onclick;
@@ -1511,6 +1576,9 @@ async function main__window_onload()
         document.getElementById("local-settings-send-seen").checked = g_send_seen_receipts;
         document.getElementById("local-settings-auto-scroll").checked = g_auto_scroll_chat_to_end;
         document.getElementById("local-settings-hide-mic").checked = g_hide_microphone_button;
+        // provide access when the toolbar hides both admin controls
+        const has_server_button = document.getElementById("enter-server-settings").offsetWidth || document.getElementById("show-admin-password-entry").offsetWidth;
+        document.getElementById("local-settings-server").hidden = !g_is_authenticated || !main__is_current_theme_for_phones() || !!has_server_button;
         document.getElementById("local-settings-hide-mobile-mic").checked = g_hide_mobile_microphone_button;
         document.getElementById("local-settings-show-mp3-button").checked = !document.body.classList.contains("hide-mp3-button");
         document.getElementById("local-settings-sound-effects").checked = g_are_sound_effects_enabled;
@@ -1545,6 +1613,7 @@ async function main__window_onload()
                 panel.style.left = Math.max(0, Math.round((utils__viewport_css_width() - panel.offsetWidth) / 2)) + "px";
                 panel.style.top = Math.max(0, Math.round((utils__viewport_css_height() - panel.offsetHeight) / 2)) + "px";
             }
+            panel.focus({ preventScroll: true });
         }
         else
         {
@@ -1561,6 +1630,14 @@ async function main__window_onload()
     function close_local_settings()
     {
         let panel = document.getElementById("local-settings-container");
+        if (panel.classList.contains("closing"))
+        {
+            return;
+        }
+        if (panel.contains(document.activeElement))
+        {
+            document.getElementById("local-settings-button").focus({ preventScroll: true });
+        }
         panel.classList.add("closing");
 
         window.setTimeout(function()
@@ -1582,9 +1659,16 @@ async function main__window_onload()
         document.getElementById("local-settings-ptt-key").value = g_push_to_talk_key_label;
         document.getElementById("local-settings-ptt-disable-while-typing").checked = g_is_push_to_talk_disabled_while_typing;
 
-        // the key applies only in push to talk mode
-        document.getElementById("local-settings-ptt-key-row").style.display = g_is_continuous_mic_mode ? "none" : "";
-        document.getElementById("local-settings-ptt-disable-while-typing-row").style.display = g_is_continuous_mic_mode ? "none" : "";
+        // phones use the microphone button
+        const hide_key = g_is_client_running_under_touch_device || g_is_continuous_mic_mode;
+        document.getElementById("local-settings-ptt-key-row").style.display = hide_key ? "none" : "";
+        document.getElementById("local-settings-ptt-disable-while-typing-row").style.display = hide_key ? "none" : "";
+        if (g_is_client_running_under_touch_device)
+        {
+            document.getElementById("local-settings-mic-hint").textContent = g_is_continuous_mic_mode ?
+                "Tap the mic to start or stop. Quiet pauses use less data." :
+                "Hold the microphone button to speak. Release it to stop.";
+        }
 
         let segments = document.querySelectorAll("#local-settings-mic-mode-segmented .local-settings-segment");
 
@@ -1592,6 +1676,7 @@ async function main__window_onload()
         {
             let is_selected = (segments[x].getAttribute("data-mic-mode") === "continuous") === g_is_continuous_mic_mode;
             segments[x].classList.toggle("segment-selected", is_selected);
+            segments[x].setAttribute("aria-pressed", String(is_selected));
         }
     }
 
@@ -1700,6 +1785,11 @@ async function main__window_onload()
      */
     function apply_mic_mode(is_continuous)
     {
+        if (g_is_client_running_under_touch_device && g_is_continuous_mic_mode !== is_continuous &&
+            (g_is_continuous_transmission_active || g_last_sent_value_microphone_usage === 1))
+        {
+            voice__stop_channel_microphone();
+        }
         g_is_continuous_mic_mode = is_continuous;
         utils__storage_set("lemon_continuous_mic", g_is_continuous_mic_mode ? "1" : "0");
 
@@ -1714,9 +1804,24 @@ async function main__window_onload()
         render_mic_mode_controls();
     }
 
-    // settings apply immediately. save closes the panel
+    // settings apply immediately
+    document.getElementById("local-settings-container").addEventListener("keydown", function(event)
+    {
+        if (event.key !== "Escape" || event.defaultPrevented || event.target.closest("dialog[open]"))
+        {
+            return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        close_local_settings();
+    });
     document.getElementById("local-settings-close-button").onclick = close_local_settings;
     document.getElementById("local-settings-x-button").onclick = close_local_settings;
+    document.getElementById("local-settings-server").onclick = function(event)
+    {
+        close_local_settings();
+        UI.enter_server_settings_onclick(event);
+    };
 
     // keep the settings and toolbar controls on the same member list preferences
     document.getElementById("local-settings-member-list-vertical").onchange = function()
@@ -1752,9 +1857,11 @@ async function main__window_onload()
 
         close_local_settings();
 
-        let forwarded_event = { stopPropagation: function()
-        {
-        }, currentTarget: null, which: null };
+        let forwarded_event = {
+            stopPropagation: function() {},
+            currentTarget: null,
+            which: null
+        };
         UI.connected_user_onmousedown(forwarded_event, true, window.innerWidth - 190, 48, local_row, false);
     };
 
@@ -1765,7 +1872,7 @@ async function main__window_onload()
 
         if (this.checked == false)
         {
-            document.getElementById("textarea-log").style.display = "none";
+            document.getElementById("client-log-window").style.display = "none";
         }
 
         utils__storage_set("lemon_show_log_button", this.checked ? "1" : "0");
@@ -1979,9 +2086,7 @@ async function main__window_onload()
                     localStorage.setItem("lemon_ptt_key_code", g_push_to_talk_key_code);
                     localStorage.setItem("lemon_ptt_key_label", g_push_to_talk_key_label);
                 }
-                catch (e)
-                {
-                }
+                catch (e) {}
             }
 
             key_button.value = g_push_to_talk_key_label;
@@ -2028,6 +2133,7 @@ async function main__window_onload()
     {
         document.getElementById("microphone-push-to-talk-button-touch-device").addEventListener("touchstart", UI.toggle_microphone_onclick);
         document.getElementById("microphone-push-to-talk-button-touch-device").addEventListener("touchend", UI.toggle_microphone_onclick);
+        document.getElementById("microphone-push-to-talk-button-touch-device").addEventListener("touchcancel", UI.toggle_microphone_onclick);
     }
     else
     {
@@ -2050,33 +2156,23 @@ async function main__window_onload()
         };
     }
 
-
-    // keep resized identity dialogs inside the viewport without losing their dragged position
+    const fitted_dialogs = document.querySelectorAll(".identity-dialog, #container-2, #client-log-window");
     /**
-     * @brief moves visible dragged identity dialogs back inside the viewport
-     *
-     * @return void
+     * @brief keeps floating windows visible after a resize
      */
-    let fit_identity_dialogs = function()
+    const fit_dialogs = function()
     {
-        for (let dialog of document.querySelectorAll(".identity-dialog"))
+        for (const dialog of fitted_dialogs)
         {
-            if (dialog.offsetWidth === 0 || dialog.style.position !== "fixed")
-            {
-                continue;
-            }
-            let max_left = Math.max(12, utils__viewport_css_width() - dialog.offsetWidth - 12);
-            let max_top = Math.max(12, utils__viewport_css_height() - dialog.offsetHeight - 12);
-            dialog.style.left = Math.min(Math.max(12, dialog.offsetLeft), max_left) + "px";
-            dialog.style.top = Math.min(Math.max(12, dialog.offsetTop), max_top) + "px";
+            layout__fit_dialog_to_viewport(dialog, dialog.id === "container-2" ? 8 : 12);
         }
     };
-    let identity_dialog_resize_observer = new ResizeObserver(fit_identity_dialogs);
-    for (let dialog of document.querySelectorAll(".identity-dialog"))
+    const dialog_resize_observer = new ResizeObserver(fit_dialogs);
+    for (const dialog of fitted_dialogs)
     {
-        identity_dialog_resize_observer.observe(dialog);
+        dialog_resize_observer.observe(dialog);
     }
-    window.addEventListener("resize", fit_identity_dialogs);
+    window.addEventListener("resize", fit_dialogs);
 
     // drag popups by their title bars. recenter them when reopened
     (function()
@@ -2084,7 +2180,8 @@ async function main__window_onload()
         let dragging = null;
         let ox = 0;
         let oy = 0;
-        let bars = document.querySelectorAll('[id="menu-bar-container"], #server-info-header, .groups-titlebar');
+        let top_inset = 0;
+        let bars = document.querySelectorAll('[id="menu-bar-container"], #server-info-header, #client-log-titlebar, .groups-titlebar');
         let i = 0;
         let dialog = null;
 
@@ -2140,7 +2237,7 @@ async function main__window_onload()
         for (i = 0; i < bars.length; i++)
         {
             dialog = bars[i].parentElement;
-            if (dialog.tagName !== "DIALOG")
+            if (dialog.tagName !== "DIALOG" && dialog.dataset.recenterOnOpen !== "false")
             {
                 dialog.setAttribute("data-recenter-on-open", "true");
                 if (dialog.parentElement != null)
@@ -2148,12 +2245,11 @@ async function main__window_onload()
                     recenter_observer.observe(dialog.parentElement, { attributes: true, attributeFilter: ["style"] });
                 }
             }
-
-            else
+            else if (dialog.tagName === "DIALOG")
             {
                 dialog.addEventListener("close", function()
                 {
-                    clear_drag_pin(this);
+                    layout__after_dialog_close(this, () => clear_drag_pin(this));
                 });
             }
 
@@ -2180,6 +2276,7 @@ async function main__window_onload()
                     return;
                 }
                 dragging = dialog;
+                top_inset = parseFloat(getComputedStyle(dialog).getPropertyValue("--dialog-top-inset")) || 0;
                 ox = e.clientX - rect.left;
                 oy = e.clientY - rect.top;
                 dialog.style.position = "fixed";
@@ -2205,15 +2302,16 @@ async function main__window_onload()
             }
             left = e.clientX - ox;
             top = e.clientY - oy;
-            if (dragging.tagName === "DIALOG")
+            if (dragging.tagName === "DIALOG" && !dragging.open)
             {
-                if (!dragging.open)
-                {
-                    dragging = null;
-                    return;
-                }
+                dragging = null;
+                return;
+            }
+            if (dragging.tagName === "DIALOG" || dragging.hasAttribute("data-window-panel"))
+            {
                 left = Math.max(0, Math.min(left, utils__viewport_width() - dragging.offsetWidth * g_position_scale));
-                top = Math.max(0, Math.min(top, utils__viewport_height() - dragging.offsetHeight * g_position_scale));
+                top = Math.min(top, utils__viewport_height() - dragging.offsetHeight * g_position_scale);
+                top = Math.max(top_inset * g_position_scale, top);
             }
             dragging.style.left = utils__position_px(left);
             dragging.style.top = utils__position_px(top);
@@ -2236,7 +2334,7 @@ async function main__window_onload()
             {
                 let dialog = bar.parentElement;
                 let rect = dialog.getBoundingClientRect();
-                if (dialog.tagName === "DIALOG" && dialog.open && dialog.style.left !== "")
+                if (dialog.style.position === "fixed" && dialog.style.left !== "" && rect.width > 0 && rect.height > 0)
                 {
                     dialog.style.left = utils__position_px(Math.max(0, Math.min(rect.left, utils__viewport_width() - dialog.offsetWidth * g_position_scale)));
                     dialog.style.top = utils__position_px(Math.max(0, Math.min(rect.top, utils__viewport_height() - dialog.offsetHeight * g_position_scale)));
@@ -2325,7 +2423,7 @@ async function main__window_onload()
 
     const saved_identity = persist_identity_enabled
         ? identity_file__read_saved(utils__storage_get("lemon_identity_record_v1"), utils__storage_get("lemon_identity_string"))
-        : {kind: "missing", passphrase: null};
+        : { kind: "missing", passphrase: null };
 
     // complete normal page initialization even when the saved identity needs recovery
     // no old seed or corrupt record is silently replaced with a newly generated identity
@@ -2345,7 +2443,8 @@ async function main__window_onload()
         }
     }
 
-    g_minimp3_worker.postMessage({
+    g_minimp3_worker.postMessage(
+    {
         type: "init"
     });
 
@@ -2353,7 +2452,7 @@ async function main__window_onload()
 
     for (let i = 0; i < document.getElementsByClassName("style-theme-html-element").length; i++)
     {
-        document.getElementsByClassName("style-theme-html-element")[i].setAttribute("media","max-width: 1px");
+        document.getElementsByClassName("style-theme-html-element")[i].setAttribute("media", "max-width: 1px");
     }
 
     if (g_is_client_running_under_touch_device)
@@ -2369,6 +2468,10 @@ async function main__window_onload()
 
     // apply Android mode after restoring the theme
     main__apply_theme_for_app_mode();
+    if (member_conversations.inbox && g_are_server_details_predefined && !g_is_running_in_android_webview && saved_identity.kind === "missing")
+    {
+        start_page__welcome();
+    }
 
     // restore the flat channel preference before theme changes can expose it
     g_is_channel_list_flattened = (utils__storage_get("lemon_channels_flat") == "1");
@@ -2401,7 +2504,8 @@ async function main__window_onload()
         document.getElementById("import-identity-button").style.display = "none";
 
         // show the toolbar settings button while connected. confirm before changing connection details
-        document.getElementById("android-settings-button").onclick = function() {
+        document.getElementById("android-settings-button").onclick = function()
+        {
             if (g_is_authenticated)
             {
                 document.getElementById("android-settings-warning-container").style.display = "block";
@@ -2410,7 +2514,8 @@ async function main__window_onload()
             Android.JavaExportGoToSettings();
         }
 
-        document.getElementById("android-settings-warning-continue-button").onclick = function() {
+        document.getElementById("android-settings-warning-continue-button").onclick = function()
+        {
             document.getElementById("android-settings-warning-container").style.display = "none";
             Android.JavaExportGoToSettings();
         }
@@ -2420,7 +2525,8 @@ async function main__window_onload()
          *
          * @return void
          */
-        let close_settings_warning = function() {
+        let close_settings_warning = function()
+        {
             document.getElementById("android-settings-warning-container").style.display = "none";
         }
         document.getElementById("android-settings-warning-cancel-button").onclick = close_settings_warning;
@@ -2428,7 +2534,8 @@ async function main__window_onload()
 
         // show connection settings on the disconnected page
         document.getElementById("android-server-settings-container").style.display = "";
-        document.getElementById("android-server-settings-button").onclick = function() {
+        document.getElementById("android-server-settings-button").onclick = function()
+        {
             Android.JavaExportGoToSettings();
         }
 
@@ -2632,7 +2739,7 @@ return {
             peer_states: chat__snapshot_peer_states(),
             channel_counts: Object.keys(g_channel_unread_counts).map(function(key)
             {
-                return {channel_id: Number(key), unread_count: g_channel_unread_counts[key]};
+                return { channel_id: Number(key), unread_count: g_channel_unread_counts[key] };
             }),
             clients: g_client_list,
             channels: g_channel_list

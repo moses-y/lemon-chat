@@ -18,7 +18,7 @@ set(NO_WEBSOCKET ON CACHE BOOL "" FORCE)
 set(USE_MBEDTLS ON CACHE BOOL "" FORCE)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-add_subdirectory("${THIRD}/mbedtls-3.6.6" mbedtls EXCLUDE_FROM_ALL)
+add_subdirectory("${THIRD}/mbedtls-3.6.8" mbedtls EXCLUDE_FROM_ALL)
 
 # mbedtls reads random bytes with the getrandom system call. A kernel older than 3.17 has no getrandom, and
 # mbedtls then reads /dev/random, which blocks on such a kernel until the kernel has collected enough entropy;
@@ -27,7 +27,7 @@ add_subdirectory("${THIRD}/mbedtls-3.6.6" mbedtls EXCLUDE_FROM_ALL)
 target_compile_definitions(mbedcrypto PRIVATE MBEDTLS_PLATFORM_DEV_RANDOM="/dev/urandom")
 add_library(MbedTLS::MbedTLS INTERFACE IMPORTED GLOBAL)
 set_target_properties(MbedTLS::MbedTLS PROPERTIES INTERFACE_LINK_LIBRARIES "mbedtls;mbedx509;mbedcrypto")
-add_subdirectory("${THIRD}/libdatachannel-0.24.2" datachannel EXCLUDE_FROM_ALL)
+add_subdirectory("${THIRD}/libdatachannel-0.25.0" datachannel EXCLUDE_FROM_ALL)
 add_subdirectory("${THIRD}/libtom/libtommath" tommath EXCLUDE_FROM_ALL)
 set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
@@ -40,7 +40,7 @@ add_library(android_violet STATIC
     "${THIRD}/libviolet-0.5.4/src/options.c"
     "${THIRD}/libviolet-0.5.4/src/utils.c")
 target_link_libraries(android_violet PUBLIC LibJuice::LibJuiceStatic)
-target_include_directories(android_violet PRIVATE "${THIRD}/libdatachannel-0.24.2/deps/libjuice/include")
+target_include_directories(android_violet PRIVATE "${THIRD}/libdatachannel-0.25.0/deps/libjuice/include")
 
 # The vendored MaxMind library uses autotools on desktop. Its two portable
 # sources need no configure-generated host config on Android (API 26+).

@@ -1,3 +1,5 @@
+// this file validates chat text and queues edits to existing messages
+
 #include "session/session_internal.h"
 #include "platform/memory.h"
 
@@ -38,13 +40,15 @@ boole desktop_chat__valid_id(const char *id)
  */
 boole desktop_chat__valid_text(const char *text)
 {
-    int64 length = clib__string_length(text, DESKTOP_CHAT_CAPACITY);
+    int64 length = 0;
     int64 index = 0;
     int64 remaining = 0;
     uint64 codepoint = 0;
     uint64 minimum = 0;
     ubyte byte = 0;
     boole visible = FALSE;
+
+    length = clib__string_length(text, DESKTOP_CHAT_CAPACITY);
 
     // check the length
     if (length <= 0)
@@ -199,5 +203,7 @@ boole desktop_session__edit(desktop_session_t *session, uint64 sequence, uint64 
     // unlock and erase command
     desktop_mutex__unlock(session->mutex);
     desktop_memory__erase(&command, sizeof(command));
+
+    DBG_DESKTOP_LOG(queued ? "Chat edit request queued." : "Chat edit request refused.");
     return queued;
 }

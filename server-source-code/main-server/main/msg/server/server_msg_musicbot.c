@@ -1,7 +1,7 @@
-#include "../../util.h"
-#include "../../clib/clib.h"
 // this file sends music bot audio keys, song lists and playback notices
 
+#include "../../util.h"
+#include "../../clib/clib.h"
 #include "server_msg.h"
 #include "../../base.h"
 #include "../../../third-party/rxi-log/log.h"
@@ -20,10 +20,12 @@
 void server_msg__musicbot__add_keys(cJSON *object, client_t *receiver, client_t *bot)
 {
     cJSON *keys = NULL_POINTER;
-    music_bot_audio_keys_t *audio_keys = bot->music_bot_client_extension.audio_keys;
+    music_bot_audio_keys_t *audio_keys = NULL_POINTER;
     char key_hex[65] = { 0 };
     uint64 i = 0;
     uint64 j = 0;
+
+    audio_keys = bot->music_bot_client_extension.audio_keys;
 
     // check bot and keys
     if (bot->is_music_bot == FALSE || audio_keys == NULL_POINTER)
@@ -223,16 +225,17 @@ void server_msg__musicbot__send_stop_song_stream_message_to_clients_in_same_chan
 }
 
 /**
- * @brief sends song list of music bot to single_client
+ * @brief sends a music bot playlist and any notice about the last edit
  *
- * @param client_t* receiver -> the admin that asked for the list
- * @param client_t* music_bot -> the music bot whose song list is sent
+ * @param client_t* receiver -> client requesting the list
+ * @param client_t* music_bot -> bot whose playlist is sent
+ * @param cstring notice -> optional message about a stale edit
  *
- * @attention clients read lock held by the caller, who has checked that the receiver is an admin and the bot a live music bot
+ * @attention the caller must hold at least the clients read lock
  *
  * @return void
  */
-void server_msg__musicbot__send_song_list_to_single_client(client_t *receiver, client_t *music_bot)
+void server_msg__musicbot__send_song_list_to_single_client(client_t *receiver, client_t *music_bot, cstring notice)
 {
     cJSON *song = NULL_POINTER;
     cJSON *root = NULL_POINTER;
@@ -240,6 +243,7 @@ void server_msg__musicbot__send_song_list_to_single_client(client_t *receiver, c
     cJSON *json_songs_array = NULL_POINTER;
     music_bot_single_song_data_t *single_song_in_loop = NULL_POINTER;
     uint64 loop_index = 0;
+    char generation[21] = { 0 };
 
     // write the debug log
     DBG_SERVER_MESSAGE_HIGH_LVL_PERSPECTIVE log_info("%s", __func__);
@@ -248,9 +252,13 @@ void server_msg__musicbot__send_song_list_to_single_client(client_t *receiver, c
     root = server_msg__delivery__new_message("music_bot_song_list", &message);
     cJSON_AddNumberToObject(message, "bot_id", (double)music_bot->client_id);
     cJSON_AddBoolToObject(message, "is_paused", atomic_load(&music_bot->music_bot_client_extension.is_playback_paused));
+    if (notice != NULL_POINTER)
+    {
+        cJSON_AddStringToObject(message, "notice", notice);
+    }
     json_songs_array = cJSON_CreateArray();
 
-    // create array of clients
+    // list occupied slots
     for (loop_index = 0; loop_index < MUSIC_BOT_MAX_FILE_COUNT; loop_index++)
     {
         song = NULL_POINTER;
@@ -263,8 +271,10 @@ void server_msg__musicbot__send_song_list_to_single_client(client_t *receiver, c
             continue;
         }
 
-        // add one song
+        // preserve all generation digits
+        snprintf(generation, sizeof(generation), "%llu", single_song_in_loop->generation);
         song = cJSON_CreateObject();
+        cJSON_AddStringToObject(song, "generation", generation);
         cJSON_AddStringToObject(song, "name", single_song_in_loop->song_name);
         cJSON_AddNumberToObject(song, "id", loop_index);
         cJSON_AddNumberToObject(song, "duration_seconds", single_song_in_loop->length_seconds);

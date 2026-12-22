@@ -1,4 +1,25 @@
-#ifndef MYTYPEDEF_H
+// this file defines shared server types, settings and limits
+
+#ifndef LEMON_INTEGER_TYPES_DEFINED
+#define LEMON_INTEGER_TYPES_DEFINED
+
+typedef unsigned char uint8;
+typedef signed char int8;
+typedef unsigned short uint16;
+typedef signed short int16;
+typedef unsigned int uint32;
+typedef signed int int32;
+typedef unsigned long long uint64;
+typedef signed long long int64;
+
+// older test sources .
+typedef uint8 ubyte;
+typedef uint32 uint;
+
+#endif
+
+// WebSocket headers also serve standalone C and C++ callers .
+#if !defined(MYTYPEDEF_H) && !defined(LEMON_INTEGER_TYPES_ONLY)
 #define MYTYPEDEF_H
 
 // server-wide limits and data types shared by the main modules
@@ -24,41 +45,39 @@
 
 // --- Basic types ---
 
-typedef signed char boole;
-typedef unsigned char ubyte;
-typedef unsigned int uint;
-typedef unsigned short ushort;
-typedef unsigned long long uint64;
-typedef signed long long int64;
+typedef int8 boole;
 // match the compiled target's address width
 #if defined(_WIN64) || (defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8)
-typedef unsigned long long nuint;
-typedef signed long long nint;
+typedef uint64 nuint;
+typedef int64 nint;
 #elif defined(_WIN32) || (defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 4)
-typedef unsigned int nuint;
-typedef signed int nint;
+typedef uint32 nuint;
+typedef int32 nint;
 #elif (defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 2)
-typedef unsigned short nuint;
-typedef signed short nint;
+typedef uint16 nuint;
+typedef int16 nint;
 #else
 #error Unsupported target address width
 #endif
-typedef unsigned long long timestamp;
+typedef uint64 timestamp;
 typedef const char *cstring;
 
 // wire integers and audio samples have the same widths on every supported target
-_Static_assert(CHAR_BIT == 8 && sizeof(ushort) == 2 && sizeof(short) == 2 && sizeof(uint) == 4 && sizeof(int) == 4 && sizeof(uint64) == 8 && sizeof(int64) == 8, "Unsupported integer widths");
+_Static_assert(CHAR_BIT == 8 && sizeof(uint8) == 1 && sizeof(int8) == 1, "Unsupported 8-bit integers");
+_Static_assert(sizeof(uint16) == 2 && sizeof(int16) == 2, "Unsupported 16-bit integers");
+_Static_assert(sizeof(uint32) == 4 && sizeof(int32) == 4, "Unsupported 32-bit integers");
+_Static_assert(sizeof(uint64) == 8 && sizeof(int64) == 8, "Unsupported 64-bit integers");
 _Static_assert(sizeof(nuint) == sizeof(void *) && sizeof(nint) == sizeof(void *), "Native integers must match pointer width");
 
 typedef union safe_byte_t
 {
-    signed char safe1;
-    ubyte saf2;
+    int8 safe1;
+    uint8 saf2;
 } safe_byte_t;
 
 // --- Server dependencies ---
 
-#include "../third-party/theldus-websocket/include/ws.h"
+#include "../third-party/theldus-websocket/ws.h"
 #include "clib/clib_rwlock.h"
 
 // --- Basic values ---
@@ -80,14 +99,66 @@ typedef union safe_byte_t
 #define SERVER_CLOSE_KICKED 4001
 #define SERVER_CLOSE_BANNED 4002
 
+// file operations
+#ifdef WIN32
+#define PLATFORM_FILE_SEEK _fseeki64
+#define PLATFORM_FILE_TELL _ftelli64
+#define PLATFORM_FILE_SYNC(file) _commit(_fileno(file))
+#define PLATFORM_FDOPEN _fdopen
+#define PLATFORM_CLOSE_FD _close
+#else
+#define PLATFORM_FILE_SEEK fseeko
+#define PLATFORM_FILE_TELL ftello
+#define PLATFORM_FILE_SYNC(file) fsync(fileno(file))
+#define PLATFORM_FDOPEN fdopen
+#define PLATFORM_CLOSE_FD close
+#endif
+
 // --- Debug and release switches ---
 
 // these blocks are independent so debug and release can enable different logs
-// each DBG_* macro is a guard; set it to if (1) to enable that log category
+// set a guard to if (1) to enable its category
 #define DBG_CONNECTION_PROGRESS if (0)
+
+#ifdef DEBUG_THELDUS_WEBSOCKET
+#define DBG_THELDUS_WEBSOCKET if (1)
+#else
+#define DBG_THELDUS_WEBSOCKET if (0)
+#endif
+
+// allocation tracking
+#ifndef LEMON_TRACK_ALLOCATIONS
+#ifdef NDEBUG
+#define LEMON_TRACK_ALLOCATIONS 0
+#else
+#define LEMON_TRACK_ALLOCATIONS 1
+#endif
+#endif
+#define RUNTIME_TRACK_ALLOCATIONS if (LEMON_TRACK_ALLOCATIONS)
+
+// platform guards
+#ifdef WIN32
+#define RUNTIME_NON_WINDOWS if (0)
+#else
+#define RUNTIME_NON_WINDOWS if (1)
+#endif
+
+#ifdef _WIN32
+#define RUNTIME_WINDOWS if (1)
+#else
+#define RUNTIME_WINDOWS if (0)
+#endif
+
+#ifdef __ANDROID__
+#define RUNTIME_ANDROID if (1)
+#else
+#define RUNTIME_ANDROID if (0)
+#endif
 
 #ifdef DEBUG_ACTIVE
 // debug build
+#define RUNTIME_RELEASE if (0)
+#define DBG_GENERAL if (1)
 #define DBG_DLLMAIN if (0)
 #define DBG_CLIENT_MESSAGE if (0)
 #define DBG_CLIENT_MESSAGE_MAIN_FUNCTION if (0)
@@ -115,6 +186,7 @@ typedef union safe_byte_t
 #define DBG_VIDEO_WEBSOCKET if (0)
 #define DBG_VIDEO_WEBRTC if (0)
 #define DBG_HTTP_SERVER if (0)
+#define DBG_URL_PREVIEW if (0)
 #define DBG_SETTINGS if (0)
 #define DBG_FIRST_TIME_SETUP if (0)
 #define DBG_SERVER_LOGS if (0)
@@ -122,6 +194,8 @@ typedef union safe_byte_t
 
 #else
 // release build
+#define RUNTIME_RELEASE if (1)
+#define DBG_GENERAL if (0)
 #define DBG_DLLMAIN if (0)
 #define DBG_CLIENT_MESSAGE if (0)
 #define DBG_CLIENT_MESSAGE_MAIN_FUNCTION if (0)
@@ -149,6 +223,7 @@ typedef union safe_byte_t
 #define DBG_VIDEO_WEBSOCKET if (0)
 #define DBG_VIDEO_WEBRTC if (0)
 #define DBG_HTTP_SERVER if (0)
+#define DBG_URL_PREVIEW if (0)
 #define DBG_SETTINGS if (0)
 #define DBG_FIRST_TIME_SETUP if (0)
 #define DBG_SERVER_LOGS if (0)
@@ -165,7 +240,7 @@ typedef union safe_byte_t
 // allow several music bots in one channel
 // #define MUSICBOT_DEBUG_ALLOW_MULTIPLE_BOTS_PER_CHANNEL 1
 
-// assign a random real ISO country code instead of using GeoIP
+// cycle through test country codes without GeoIP
 // #define DEBUG_ASSIGN_RANDOM_COUNTRY_CODE 1
 
 // --- Server and client capacity ---
@@ -211,6 +286,7 @@ typedef union safe_byte_t
 #define UNAUTH_HANDSHAKE_MAX_LENGTH (5 * SHARED_SECRET_LENGTH + MAX_PUBLIC_KEY_LENGTH + 2048)
 #define CHALLENGE_STRING_LENGTH 128
 #define CHALLENGE_STRING_SIZE 100
+#define ADMIN_PASSWORD_MIN_LENGTH 10
 #define ADMIN_PASSWORD_MAX_LENGTH 50
 
 // --- Groups, bans and country rules ---
@@ -333,7 +409,7 @@ typedef struct lemon_session_policy
 typedef struct lemon_session_layer
 {
     int64 type;
-    ubyte bytes[32];
+    uint8 bytes[32];
 } lemon_session_layer;
 
 typedef struct lemon_session_keys
@@ -341,8 +417,8 @@ typedef struct lemon_session_keys
     uint64 count;
     lemon_session_layer client_to_server[LEMON_MAX_CONNECTION_LAYERS];
     lemon_session_layer server_to_client[LEMON_MAX_CONNECTION_LAYERS];
-    ubyte client_mac[32];
-    ubyte server_mac[32];
+    uint8 client_mac[32];
+    uint8 server_mac[32];
 } lemon_session_keys;
 
 // encryption key types use the cipher IDs above
@@ -365,9 +441,9 @@ typedef struct crypto_key
     crypto_key_type_t type;
     union
     {
-        ubyte raw[32];
-        ubyte aes_256_ctr[32];
-        ubyte hmac_sha256[32];
+        uint8 raw[32];
+        uint8 aes_256_ctr[32];
+        uint8 hmac_sha256[32];
     } material;
 } crypto_key_t;
 
@@ -528,6 +604,7 @@ typedef struct server_settings
     // default name and administrator login
     char default_client_name[30];
     char admin_password[ADMIN_PASSWORD_MAX_LENGTH];
+    boole is_admin_password_login_enabled;
     boole is_admin_password_initial;
 
     // process restart
@@ -593,6 +670,7 @@ typedef struct server_settings
 
     // inline chat pictures; on by default, never a setup question, the upload intents enforce it
     boole is_chat_picture_allowed;
+    char chat_picture_scope[8];
 
     // country and RSA admission rules
     // refuse joins whose ip resolves to a listed country (per connection, works with flags off);
@@ -667,26 +745,26 @@ typedef struct music_bot_single_song_data_t
     char song_name[SONG_NAME_MAX_LENGTH];
     boole is_this_song_scheduled_for_deletion;
     boole is_currently_playing;
+    boole is_skip_requested;
     uint64 playback_buffered_until_ms;
-    ubyte *mp3_data_buffer;
+    uint8 *mp3_data_buffer;
     uint64 mp3_data_buffer_length;
 } music_bot_single_song_data_t;
 
 typedef struct music_bot_audio_keys_t
 {
-    ubyte keys[4][32];
+    uint8 keys[4][32];
     uint64 packet_counter;
 } music_bot_audio_keys_t;
 
 typedef struct music_bot_client_extension_t
 {
     music_bot_audio_keys_t *audio_keys;
-    uint64 music_bot_pthread_handle;
+    pthread_t music_bot_pthread_handle;
     _Atomic(boole) is_music_bot_running;
     _Atomic(boole) is_restore_pending;
     uint64 next_song_generation;
     _Atomic(boole) is_playback_paused;
-    _Atomic(boole) is_skip_requested;
     uint64 music_bot_songs_count;
     uint64 pending_song_uploads; // pins the song table until detached upload workers finish
     music_bot_single_song_data_t *songs; // allocated once for an actual music bot
@@ -696,11 +774,13 @@ typedef struct music_bot_client_extension_t
 
 typedef struct client_file_upload_extension_t
 {
-    ubyte *file_upload_buffer; // stores the base64 content of the file
+    uint8 *file_upload_buffer; // stores the base64 content of the file
     uint64 buffer_cursor;
     uint64 expected_file_length;
     uint64 started_ms;
     uint64 last_progress_ms;
+    uint64 channel_id; // channel at upload start
+    uint64 local_message_id; // pending attachment ID
     char intent[31];
 } client_file_upload_extension_t;
 
@@ -779,6 +859,9 @@ typedef struct client_t
 
     // values are defined by audio_state_e
     int64 audio_state;
+    // one mute flag per sender ID for this listener. zero capacity means no array is allocated
+    uint8 *local_audio_mutes;
+    uint64 local_audio_mutes_capacity;
 
     // activity and channel-key reset voting
     uint64 timestamp_connected;
@@ -836,8 +919,12 @@ typedef struct client_t
     boole is_video_viewer_allowed;
     boole is_video_viewer_watching;
 
+    // one viewing permission for this channel stream
+    uint64 video_viewer_id;
+    _Atomic(uint64) timestamp_last_video_feedback_ms;
+
     // group membership and optional client extensions
-    int *group_ids; // must be int because a function of another library depends on this being int
+    int32 *group_ids; // must be int because a function of another library depends on this being int
     music_bot_client_extension_t music_bot_client_extension;
     client_file_upload_extension_t file_upload_extension;
 } client_t;
@@ -987,6 +1074,8 @@ typedef enum permission_t
     PERMISSION_SEND_POKES,
     PERMISSION_VIEW_CHANNEL_MEMBERS,
     PERMISSION_VIEW_CHANNEL_DESCRIPTIONS,
+    PERMISSION_CHANGE_ADMIN_PASSWORD,
+    PERMISSION_MANAGE_ADMIN_PASSWORD_LOGIN,
     PERMISSION_COUNT
 } permission_t;
 
@@ -1156,6 +1245,7 @@ typedef enum memory_manager_allocation_type_e
     MEMALLOC_OPUS_DATA_BUFFER_ENTRY,
     MEMALLOC_WEBRTC_PEERS,
     MEMALLOC_AUDIOCHANNEL_ONMESSAGE,
+    MEMALLOC_LOCAL_AUDIO_MUTES,
     MEMALLOC_VIDEOCHANNEL_ONMESSAGE,
     MEMALLOC_MUSICBOT_AUDIOCHANNEL_ONMESSAGE,
     MEMALLOC_MUSICBOT_SONG,
@@ -1176,11 +1266,11 @@ typedef enum memory_manager_allocation_type_e
 typedef struct webrtc_peer_t
 {
     struct webrtc_teardown_arg_t *teardown;
-    int peer_connection_handle;
-    int data_channel_handle;
+    int32 peer_connection_handle;
+    int32 data_channel_handle;
 
     // the second, reliable channel of this peer (VIDEO_DATACHANNEL_LABEL); 0 while not created
-    int video_data_channel_handle;
+    int32 video_data_channel_handle;
     boole is_video_channel_connected; // its open callback fired and its close callback has not
     boole connected;
     audio_state_e last_sent_audio_state;
